@@ -1,6 +1,11 @@
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include "login_network.h"
 #include "battle_runtime.h"
 #include "battle_exit.h"
+#include "battle_settlement.h"
 #include "network_socket.h"
 #include "protocol_fields.h"
 #include "character_growth.h"
@@ -16,6 +21,9 @@
 static int receive_party(cg_login_network *network, int slot, char *packet, const int32_t current_time[2]);
 static int addressbook_presence(cg_login_network *network, int slot, int online);
 static int publish_gold_rank(cg_login_network *network, int slot, cg_character_runtime *owner);
+static int write_logout_bundle(cg_login_network *network, int slot,
+                                  const cg_character_logout_context *context,
+                                  uint32_t current_time, cg_character_bundle **out);
 static void profile_contact_closed(void *context, cg_character_runtime *recipient,
                                     const cg_character_runtime *departing);
 static int apply_addressbook_reply(cg_login_network *network, const char *status,
@@ -69,6 +77,8 @@ static int receive_npc_window(cg_login_network *network, int slot, const char *p
 static int receive_watch_start(cg_login_network *network, int slot, char *packet, const int32_t current_time[2]);
 static int receive_battle_command(cg_login_network *network, int slot, char *packet);
 static int receive_house_event(cg_login_network *network, int slot, const char *packet,
+                                const int32_t current_time[2]);
+static int receive_warp_event(cg_login_network *network, int slot, const char *packet,
                                 const int32_t current_time[2]);
 static int party_network_leave_character(cg_login_network *network, cg_character_pool *pool,
                                             cg_character_runtime *owner, int notify);
@@ -2475,6 +2485,8 @@ static int prepare_logout(void *context, const cg_character_runtime *character,
             int result;
 
             if (!connection->session.closing || !connection->disconnect_cleanup_done) {
+                cg_character_pool_release_stall_position(connection->character_pool, character->number);
+                remove_channel_member(network, (int)i);
                 if (!binding->cleanup(binding->context, character, current_time)) return 0;
                 if (connection->session.closing) connection->disconnect_cleanup_done = 1;
             }
@@ -2484,13 +2496,68 @@ static int prepare_logout(void *context, const cg_character_runtime *character,
             connection->house_saved_floor = parameters.house_item_floor;
             parameters.house_saved_objects = connection->house_saved_objects;
             parameters.house_saved_count = &connection->house_saved_count;
-            result = cg_character_pool_logout_write(connection->character_pool, connection->character_number,
-                                                     &parameters, current_time, out);
+            result = write_logout_bundle(network, (int)i, &parameters, current_time, out);
             if (result) connection->house_saved_bundle = *out;
             return result;
         }
     }
     return 0;
+}
+
+int cg_login_network_battle_resource(cg_login_network *network, int slot, int category, uint32_t resource)
+{
+    char packet[128];
+    size_t length;
+
+    if (network == NULL || network->connections == NULL || slot < 0 || (size_t)slot >= network->count) return 0;
+    network->connections[slot].work_c19c = 0;
+    if (!cg_world_protocol_battle_resource(category, resource, packet, sizeof(packet), &length)) return 0;
+    return cg_login_network_emit(network, slot, packet, length);
+}
+
+int cg_login_network_logout_battle(cg_login_network *network, int slot)
+{
+    cg_login_connection *connection;
+    cg_character_runtime *owner;
+    const cg_battle_runtime_context *runtime;
+    const cg_battle_exit_context *exit;
+    cg_battle_exit_result result;
+    int number;
+
+    if (network == NULL || network->connections == NULL || slot < 0 || (size_t)slot >= network->count) return -1;
+    connection = network->connections + slot;
+    if (!connection->session.active || connection->session.connection_type != 2 ||
+        connection->session.phase != 1) return -1;
+    owner = cg_character_pool_get(connection->character_pool, connection->character_number);
+    if (owner == NULL || owner->state.integers[0] != 1 || owner->source != connection->loaded_character ||
+        connection->world_character != &owner->state) return -1;
+    runtime = network->battle_runtime;
+    if (runtime != NULL && runtime->battles != NULL && runtime->finishes != NULL &&
+        runtime->characters != NULL && runtime->characters->characters == connection->character_pool) {
+        for (size_t battle = 0; battle < runtime->count; ++battle) {
+            for (int side = 0; side < 2; ++side) {
+                for (int position = 0; position < 10; ++position) {
+                    const cg_battle_exit_progress *pending = &runtime->battles[battle].exits[side][position];
+
+                    if (pending->stage == 0 || pending->character != owner->number) continue;
+                    exit = runtime->finishes[battle].exit;
+                    if (exit == NULL || exit->death == NULL ||
+                        exit->death->battle != &runtime->battles[battle] ||
+                        exit->death->characters != runtime->characters) return -1;
+                    return cg_battle_exit_complete(owner->number, exit, &result);
+                }
+            }
+        }
+    }
+    if (owner->work_698 == 0 || owner->work_69c < 0) return 0;
+    number = owner->work_69c;
+    if (runtime == NULL || runtime->battles == NULL || (size_t)number >= runtime->count ||
+        runtime->finishes == NULL || runtime->characters == NULL ||
+        runtime->characters->characters != connection->character_pool) return -1;
+    exit = runtime->finishes[number].exit;
+    if (exit == NULL || exit->death == NULL || exit->death->battle != runtime->battles + number ||
+        exit->death->characters != runtime->characters) return -1;
+    return cg_battle_exit_logout(owner->number, exit, &result);
 }
 
 int cg_login_network_bind_logout(cg_login_network *network, const cg_login_logout_binding *binding)
@@ -2606,7 +2673,17 @@ int cg_login_network_spawn_npc(cg_login_network *network, cg_character_pool *poo
             else if (result != CG_MAP_NOT_FOUND) return -1;
         }
     }
-    number = cg_character_pool_spawn_npc(pool, definition);
+    if (type != NULL && strcmp(type, "Warp") == 0) {
+        uint32_t now = network->current_time != 0 ? (uint32_t)network->current_time : (uint32_t)time(NULL);
+
+        if (network->world == NULL || network->house_sign_maps == NULL ||
+            network->house_sign_maps != network->world->maps) return -1;
+        number = cg_character_pool_spawn_warp(pool, definition, network->house_sign_maps, now);
+    } else if (type != NULL && strcmp(type, "MineMaster") == 0) {
+        uint32_t now = network->current_time != 0 ? (uint32_t)network->current_time : (uint32_t)time(NULL);
+
+        number = cg_character_pool_spawn_mine_master(pool, definition, now);
+    } else number = cg_character_pool_spawn_npc(pool, definition);
     if (number < 0) return -1;
     if (type != NULL && strcmp(type, "Itemshop2") == 0) {
         const cg_login_inventory_action_context *actions = network->inventory_actions;
@@ -2627,7 +2704,8 @@ int cg_login_network_spawn_npc(cg_login_network *network, cg_character_pool *poo
         entry->npc_timer_origin[1] = now;
         entry->npc_timers_initialized = 1;
     }
-    if (type != NULL && (strcmp(type, "Event") == 0 || strcmp(type, "Itemshop2") == 0)) {
+    if (type != NULL && (strcmp(type, "Event") == 0 || strcmp(type, "Itemshop2") == 0 ||
+        strcmp(type, "Warp") == 0 || strcmp(type, "StandEnemy") == 0 || strcmp(type, "MineMaster") == 0)) {
         cg_character_runtime *entry = cg_character_pool_get(pool, number);
         uint32_t now = network->current_time != 0 ? (uint32_t)network->current_time : (uint32_t)time(NULL);
         size_t index;
@@ -2651,11 +2729,13 @@ int cg_login_network_spawn_npc(cg_login_network *network, cg_character_pool *poo
             pools[index] = pool;
             network->npc_event_pool_count = index + 1;
         }
-        entry->work_804 = entry->state.integers[1];
-        entry->state.integers[9] = game_npc_event_enabled(definition, now);
-        if (entry->state.integers[9] == 0) {
-            entry->state.integers[1] = 0;
-            entry->state.integers[2] = 0;
+        if (strcmp(type, "Warp") != 0 && strcmp(type, "StandEnemy") != 0 && strcmp(type, "MineMaster") != 0) {
+            entry->work_804 = entry->state.integers[1];
+            entry->state.integers[9] = game_npc_event_enabled(definition, now);
+            if (entry->state.integers[9] == 0) {
+                entry->state.integers[1] = 0;
+                entry->state.integers[2] = 0;
+            }
         }
     }
     if (type != NULL && strcmp(type, "HouseMaster") == 0) {
@@ -2698,11 +2778,15 @@ static int game_npc_world_display(void *context, const cg_character_login_state 
         base->object_display(base->object_context, viewer, object, output, capacity);
 }
 
-int cg_login_network_spawn_game_npcs(cg_login_network *network, cg_character_pool *pool,
-                                     const cg_game_data *data, size_t *spawned)
+static int spawn_game_npcs(cg_login_network *network, cg_character_pool *pool,
+                              const cg_game_data *data, size_t *cursor, size_t *spawned)
 {
     const cg_npc_table *table;
     size_t capacity;
+    uint32_t creation_time[2];
+    size_t index;
+    size_t attempts = 0;
+    struct timespec started;
 
     if (spawned == NULL) return 0;
     *spawned = 0;
@@ -2721,8 +2805,19 @@ int cg_login_network_spawn_game_npcs(cg_login_network *network, cg_character_poo
         (network->house_sign_maps != NULL && network->house_sign_maps != data->maps->maps) ||
         (network->house_rooms != NULL && network->house_rooms != data->house_rooms)) return 0;
     table = data->maps->npcs;
-    if (table == NULL || table->base_count > table->count ||
-        (table->base_count != 0 && table->entries == NULL)) return 0;
+    if (table == NULL || table->base_count > table->count || table->count > table->capacity ||
+        (table->capacity != 0 && table->entries == NULL)) return 0;
+    index = cursor == NULL || *cursor >= table->capacity ? 0 : *cursor;
+    if (cursor != NULL && clock_gettime(CLOCK_MONOTONIC, &started) != 0) return 0;
+    creation_time[0] = (uint32_t)network->current_time;
+    creation_time[1] = (uint32_t)network->current_microseconds;
+    if (network->current_time == 0) {
+        struct timeval now;
+
+        if (gettimeofday(&now, NULL) != 0) return 0;
+        creation_time[0] = (uint32_t)now.tv_sec;
+        creation_time[1] = (uint32_t)now.tv_usec;
+    }
     network->npc_messages = data->messages;
     network->npc_recipes = data->items == NULL ? NULL : data->items->recipes;
     network->npc_harbors = data->harbors;
@@ -2742,11 +2837,30 @@ int cg_login_network_spawn_game_npcs(cg_login_network *network, cg_character_poo
         network->world = &network->npc_world;
     }
     capacity = cg_character_pool_capacity(pool);
-    for (size_t i = 0; i < table->base_count; ++i) {
+    for (size_t scanned = 0; scanned < table->capacity; ++scanned) {
+        size_t i = index;
         const cg_npc_record *definition = table->entries + i;
         size_t slot;
+        uint32_t active = 0;
+        uint32_t elapsed;
 
-        if (cg_npc_fixed_runtime_kind(definition) == 0) continue;
+        if (cursor != NULL) {
+            if (attempts >= 500) break;
+            if (scanned != 0 && (scanned & 15u) == 0) {
+                struct timespec now;
+                int64_t elapsed_time;
+
+                if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return 0;
+                elapsed_time = ((int64_t)now.tv_sec - (int64_t)started.tv_sec) * INT64_C(1000000) +
+                               ((int64_t)now.tv_nsec - (int64_t)started.tv_nsec) / INT64_C(1000);
+                if (elapsed_time >= 5000) break;
+            }
+        }
+        index = i + 1 == table->capacity ? 0 : i + 1;
+        if (cursor != NULL) *cursor = index;
+        if (cg_npc_fixed_runtime_kind(definition) == 0 ||
+            definition->fields[19] < 0 || definition->fields[20] <= 0 ||
+            definition->created_count >= (uint32_t)definition->fields[20]) continue;
         for (slot = 0; slot < capacity; ++slot) {
             const cg_character_runtime *entry = cg_character_pool_get(pool, (int)slot);
 
@@ -2756,14 +2870,37 @@ int cg_login_network_spawn_game_npcs(cg_login_network *network, cg_character_poo
                 if (object == NULL || object->fields[0] != 1 || object->fields[1] != entry->number ||
                     object->fields[2] != entry->state.integers[3] || object->fields[5] != entry->state.integers[4] ||
                     object->fields[3] != entry->state.integers[5] || object->fields[4] != entry->state.integers[6]) return 0;
-                break;
+                ++active;
             }
         }
-        if (slot < capacity) continue;
-        if (cg_login_network_spawn_npc(network, pool, definition, data->messages) < 0) return 0;
+        if (active > definition->created_count) table->entries[i].created_count = active;
+        if (definition->created_count >= (uint32_t)definition->fields[20]) continue;
+        elapsed = (creation_time[0] - definition->creation_time[0]) * UINT32_C(1000000) +
+                  creation_time[1] - definition->creation_time[1];
+        if ((uint32_t)definition->fields[19] * UINT32_C(1000) >= elapsed) continue;
+        memcpy(table->entries[i].creation_time, creation_time, sizeof(creation_time));
+        ++attempts;
+        if (cg_login_network_spawn_npc(network, pool, definition, data->messages) < 0) continue;
+        ++table->entries[i].created_count;
         ++*spawned;
     }
     return 1;
+}
+
+int cg_login_network_spawn_game_npcs(cg_login_network *network, cg_character_pool *pool,
+                                     const cg_game_data *data, size_t *spawned)
+{
+    return spawn_game_npcs(network, pool, data, NULL, spawned);
+}
+
+int cg_login_network_step_npc_generation(cg_login_network *network, cg_character_pool *pool,
+                                           const cg_game_data *data, size_t *cursor, size_t *spawned)
+{
+    if (cursor == NULL) {
+        if (spawned != NULL) *spawned = 0;
+        return 0;
+    }
+    return spawn_game_npcs(network, pool, data, cursor, spawned);
 }
 
 int cg_login_network_bind_character(cg_login_network *network, int slot, int32_t serial,
@@ -4637,6 +4774,9 @@ static int send_skill_slots(cg_login_network *network, int slot, int32_t serial,
     cg_character_runtime *character;
     cg_character_skill_display_context formatting;
     cg_character_skill_view_context current_view;
+    cg_character_login_calculation_context calculation = {0};
+    const cg_character_login_calculation_context *configured = &calculation;
+    int equipment;
     char packet[8216];
     size_t i;
 
@@ -4659,6 +4799,13 @@ static int send_skill_slots(cg_login_network *network, int slot, int32_t serial,
     formatting.count = character->active_suit_count;
     current_view = *view;
     current_view.level_limit = character->level_limit;
+    calculation.jobs = view->jobs;
+    if (network->inventory_actions != NULL && network->inventory_actions->selection != NULL &&
+        network->inventory_actions->selection->calculation != NULL) {
+        configured = network->inventory_actions->selection->calculation;
+    }
+    if (!cg_character_pool_riding_level(connection->character_pool, character->number, configured, &equipment)) return 0;
+    current_view.equipment_limit = equipment;
     for (i = 0; i < character->skill_count; ++i) {
         cg_world_skill_level *levels;
         size_t count;
@@ -6287,7 +6434,62 @@ typedef struct {
     cg_login_network *network;
     const cg_character_walk_effect_context *base;
     cg_character_walk_area_context area;
+    const cg_character_walk_context *base_walk;
+    cg_character_walk_context walk;
+    cg_character_pool *pool;
 } walk_riding_binding;
+
+static int walk_npc_event(void *context, int number, int *kind, int *event)
+{
+    walk_riding_binding *binding = context;
+
+    return binding->base_walk->character_event(binding->base_walk->context, number, kind, event);
+}
+
+static int walk_npc_talk_ready(void *context, int number)
+{
+    walk_riding_binding *binding = context;
+
+    return binding->base_walk->talk_ready(binding->base_walk->context, number);
+}
+
+static void walk_npc_talk(void *context, int number, cg_character_runtime *owner)
+{
+    walk_riding_binding *binding = context;
+
+    binding->base_walk->talk(binding->base_walk->context, number, owner);
+}
+
+static void walk_npc_action(void *context, cg_character_runtime *owner, int event, int include_self)
+{
+    walk_riding_binding *binding = context;
+
+    binding->base_walk->broadcast_action(binding->base_walk->context, owner, event, include_self);
+}
+
+static void walk_npc_broadcast(void *context, cg_character_runtime *owner, int32_t speed)
+{
+    walk_riding_binding *binding = context;
+
+    binding->base_walk->broadcast_walk(binding->base_walk->context, owner, speed);
+}
+
+static void walk_npc_block(void *context, int number, cg_character_runtime *owner)
+{
+    walk_riding_binding *binding = context;
+    cg_login_network *network = binding->network;
+    const cg_character_runtime *npc = cg_character_pool_get(binding->pool, number);
+
+    if (npc == NULL || npc->state.integers[0] != 40 || npc->work_830 != 2 ||
+        cg_character_pool_get(binding->pool, owner->number) != owner) return;
+    for (size_t slot = 0; slot < network->count; ++slot) {
+        if (network->connections[slot].character_pool == binding->pool &&
+            item_target_character(network, (int)slot) == owner) {
+            cg_login_network_encounter_npc(network, (int)slot, npc, 1);
+            break;
+        }
+    }
+}
 
 static void walk_battle_encounter(void *context, cg_character_runtime *owner)
 {
@@ -6352,6 +6554,21 @@ static void bind_walk_riding(cg_login_network *network, cg_character_walk_queue_
     }
     if (queue->player_step == NULL) return;
     *step = *queue->player_step;
+    binding->network = network;
+    if (step->walk != NULL && step->walk->special_block == NULL) {
+        binding->base_walk = step->walk;
+        binding->walk = *step->walk;
+        binding->pool = step->pool;
+        binding->walk.context = binding;
+        binding->walk.character_event = step->walk->character_event == NULL ? NULL : walk_npc_event;
+        binding->walk.talk_ready = step->walk->talk_ready == NULL ? NULL : walk_npc_talk_ready;
+        binding->walk.talk = step->walk->talk == NULL ? NULL : walk_npc_talk;
+        binding->walk.broadcast_action = step->walk->broadcast_action == NULL ? NULL : walk_npc_action;
+        binding->walk.broadcast_walk = step->walk->broadcast_walk == NULL ? NULL : walk_npc_broadcast;
+        binding->walk.special_block = walk_npc_block;
+        step->walk = &binding->walk;
+    }
+    queue->player_step = step;
     if (network->battle_encounter != NULL && step->area != NULL && step->area->encounter == NULL) {
         binding->area = *step->area;
         binding->area.encounter = walk_battle_encounter;
@@ -7391,7 +7608,7 @@ static void item_activation_warp_move(void *context, cg_character_runtime *membe
     item_activation_warp_chain(context, member, destination, NULL, 1);
 }
 
-static void network_warp_character(cg_login_network *network, cg_character_runtime *character,
+static int network_warp_character(cg_login_network *network, cg_character_runtime *character,
                                    const int32_t destination[4], int follow_linked)
 {
     size_t slot;
@@ -7405,9 +7622,26 @@ static void network_warp_character(cg_login_network *network, cg_character_runti
                                                         connection->session.serial, network->current_time, 1};
 
             item_activation_warp_chain(&binding, character, destination, NULL, follow_linked);
-            return;
+            return binding.success;
         }
     }
+    return 0;
+}
+
+int cg_login_network_character_warp(cg_login_network *network, cg_character_pool *pool, int number,
+                                       const int32_t destination[4])
+{
+    cg_character_runtime *character;
+
+    if (network == NULL || pool == NULL || destination == NULL || network->connections == NULL ||
+        network->world == NULL || network->world->maps == NULL || network->world->objects == NULL ||
+        network->inventory_actions == NULL || network->inventory_actions->state == NULL ||
+        !cg_character_pool_uses_objects(pool, network->world->objects) ||
+        !cg_map_registry_contains(network->world->maps, (unsigned)destination[0],
+            destination[1], destination[2], destination[3])) return 0;
+    character = cg_character_pool_get(pool, number);
+    if (character == NULL || character->state.integers[0] != 1) return 0;
+    return network_warp_character(network, character, destination, 1);
 }
 
 static void walk_linked_warp(void *context, cg_character_runtime *character, const int32_t destination[4])
@@ -7980,10 +8214,17 @@ static void key_inventory_updated(void *context, cg_character_runtime *owner, in
     if (keys->inventory_updated != NULL) keys->inventory_updated(keys->context, owner, slot);
 }
 
+static const cg_character_box_loot_context *key_loot_source(const item_activation_notifications *binding)
+{
+    if (binding->base != NULL && binding->base->keys != NULL && binding->base->keys->boxes != NULL &&
+        binding->base->keys->boxes->loot != NULL) return binding->base->keys->boxes->loot;
+    return binding->network->npc_box_loot;
+}
+
 static void key_loot_inventory_updated(void *context, cg_character_runtime *owner, int slot)
 {
     item_activation_notifications *binding = context;
-    const cg_character_box_loot_context *loot = binding->base->keys->boxes->loot;
+    const cg_character_box_loot_context *loot = key_loot_source(binding);
 
     key_send_inventory(binding, owner, slot);
     if (loot->inventory_updated != NULL) loot->inventory_updated(loot->context, owner, slot);
@@ -8068,7 +8309,7 @@ static void key_box_removed(void *context, const cg_map_object *object)
 static void key_item_awarded(void *context, cg_character_runtime *owner, const cg_character_item *item)
 {
     item_activation_notifications *binding = context;
-    const cg_character_box_loot_context *loot = binding->base->keys->boxes->loot;
+    const cg_character_box_loot_context *loot = key_loot_source(binding);
     const char *name;
     char message[256];
     int written;
@@ -8077,7 +8318,9 @@ static void key_item_awarded(void *context, cg_character_runtime *owner, const c
         loot->item_awarded(loot->context, owner, item);
         return;
     }
-    if (binding->base->audited != NULL) binding->base->audited(binding->base->context, owner, item, "GetBossBox");
+    if (binding->base != NULL && binding->base->audited != NULL) {
+        binding->base->audited(binding->base->context, owner, item, "GetBossBox");
+    }
     name = cg_character_item_display_name(item);
     if (name == NULL || memchr(name, '\0', 32) == NULL) {
         binding->success = 0;
@@ -8091,7 +8334,7 @@ static void key_item_awarded(void *context, cg_character_runtime *owner, const c
 static void key_gold_awarded(void *context, cg_character_runtime *owner, int32_t amount)
 {
     item_activation_notifications *binding = context;
-    const cg_character_box_loot_context *loot = binding->base->keys->boxes->loot;
+    const cg_character_box_loot_context *loot = key_loot_source(binding);
     char message[256];
     int written;
 
@@ -8107,7 +8350,7 @@ static void key_gold_awarded(void *context, cg_character_runtime *owner, int32_t
 static void key_owner_updated(void *context, cg_character_runtime *owner, uint32_t mask)
 {
     item_activation_notifications *binding = context;
-    const cg_character_box_loot_context *loot = binding->base->keys->boxes->loot;
+    const cg_character_box_loot_context *loot = key_loot_source(binding);
     size_t i;
 
     if (loot->owner_updated != NULL) {
@@ -8125,6 +8368,29 @@ static void key_owner_updated(void *context, cg_character_runtime *owner, uint32
     }
 }
 
+static int prepare_box_loot(item_activation_notifications *binding, cg_character_box_loot_context *loot)
+{
+    const cg_login_inventory_action_context *actions = binding->network->inventory_actions;
+    const cg_character_box_loot_context *source = key_loot_source(binding);
+
+    if (source == NULL || actions == NULL || actions->state == NULL ||
+        actions->state->inventory == NULL || actions->state->status == NULL) return -1;
+    *loot = *source;
+    if (loot->factory == NULL && binding->base != NULL) loot->factory = binding->base->factory;
+    if (loot->random == NULL && binding->base != NULL) {
+        loot->random = binding->base->random;
+        loot->random_context = binding->base->random_context;
+    }
+    if (loot->catalog == NULL || loot->factory == NULL || loot->random == NULL || loot->maximum_items < 0) return -1;
+    loot->current_time = (uint32_t)binding->current_time;
+    loot->inventory_updated = key_loot_inventory_updated;
+    loot->item_awarded = key_item_awarded;
+    loot->gold_awarded = key_gold_awarded;
+    loot->owner_updated = key_owner_updated;
+    loot->context = binding;
+    return 1;
+}
+
 static int prepare_item_boxes(item_activation_notifications *binding,
                                 cg_character_box_open_context *boxes, cg_character_box_loot_context *loot)
 {
@@ -8136,19 +8402,7 @@ static int prepare_item_boxes(item_activation_notifications *binding,
     base = binding->base->keys;
     if (base->boxes == NULL || base->boxes->loot == NULL || base->boxes->encounter == NULL) return -1;
     *boxes = *base->boxes;
-    *loot = *base->boxes->loot;
-    if (loot->factory == NULL) loot->factory = binding->base->factory;
-    if (loot->random == NULL) {
-        loot->random = binding->base->random;
-        loot->random_context = binding->base->random_context;
-    }
-    if (loot->catalog == NULL || loot->factory == NULL || loot->random == NULL || loot->maximum_items < 0) return -1;
-    loot->current_time = (uint32_t)binding->current_time;
-    loot->inventory_updated = key_loot_inventory_updated;
-    loot->item_awarded = key_item_awarded;
-    loot->gold_awarded = key_gold_awarded;
-    loot->owner_updated = key_owner_updated;
-    loot->context = binding;
+    if (prepare_box_loot(binding, loot) != 1) return -1;
     boxes->loot = loot;
     boxes->opened = key_box_opened;
     boxes->encounter = key_box_encounter;
@@ -8770,9 +9024,8 @@ int cg_login_network_riding_extra_cost(void *context, cg_character_runtime *char
     return 0;
 }
 
-int cg_login_network_dismount(void *context, cg_character_runtime *character)
+static int dismount_character(cg_login_network *network, cg_character_runtime *character, int allow_closing)
 {
-    cg_login_network *network = context;
     const cg_character_riding_skill_context *configured;
     cg_character_pet_dismount_context dismount;
     riding_notifications notifications;
@@ -8783,7 +9036,13 @@ int cg_login_network_dismount(void *context, cg_character_runtime *character)
     for (slot = 0; slot < network->count; ++slot) {
         cg_login_connection *connection = network->connections + slot;
 
-        if (connection->socket_fd < 0 || item_target_character(network, (int)slot) != character) continue;
+        if (allow_closing && connection->session.closing) {
+            if (!connection->session.active || connection->session.connection_type != 2 ||
+                connection->session.phase != 1 ||
+                cg_character_pool_get(connection->character_pool, connection->character_number) != character ||
+                character->state.integers[0] != 1 || character->source != connection->loaded_character ||
+                connection->world_character != &character->state) continue;
+        } else if (connection->socket_fd < 0 || item_target_character(network, (int)slot) != character) continue;
         notifications.network = network;
         notifications.owner = character;
         notifications.configuration = network->riding;
@@ -8801,6 +9060,29 @@ int cg_login_network_dismount(void *context, cg_character_runtime *character)
         return 1;
     }
     return -1;
+}
+
+int cg_login_network_dismount(void *context, cg_character_runtime *character)
+{
+    return dismount_character(context, character, 0);
+}
+
+int cg_login_network_logout_dismount(cg_login_network *network, int slot)
+{
+    cg_login_connection *connection;
+    cg_character_runtime *owner;
+
+    if (network == NULL || network->connections == NULL || slot < 0 || (size_t)slot >= network->count) return -1;
+    connection = network->connections + slot;
+    if (!connection->session.active || connection->session.connection_type != 2 ||
+        connection->session.phase != 1) return -1;
+    owner = cg_character_pool_get(connection->character_pool, connection->character_number);
+    if (owner == NULL || owner->state.integers[0] != 1 || owner->source != connection->loaded_character ||
+        connection->world_character != &owner->state) return -1;
+    if (owner->work_7d8 == -1) return 0;
+    if (riding_dismount_ready(network)) return dismount_character(network, owner, 1);
+    if (network->pet_actions == NULL || network->pet_actions->dismount == NULL) return -1;
+    return cg_character_pool_dismount(connection->character_pool, owner->number, network->pet_actions->dismount);
 }
 
 void cg_login_network_character_dismount(void *context, cg_character_runtime *character)
@@ -10373,7 +10655,7 @@ static int item_drop_dismount(void *context, cg_character_runtime *owner)
         return notifications->base->dismount(notifications->base->notification_context, owner);
     }
     if (notifications->network->pet_actions->dismount == NULL && notifications->network->riding != NULL) {
-        return cg_login_network_dismount(notifications->network, owner);
+        return dismount_character(notifications->network, owner, connection->session.closing);
     }
     return cg_character_pool_dismount(connection->character_pool, owner->number,
                                         notifications->network->pet_actions->dismount);
@@ -11476,6 +11758,65 @@ done:
     return result;
 }
 
+static int pickup_boss_box(void *context, cg_character_runtime *owner, const cg_map_object *object)
+{
+    pet_pickup_notifications *notifications = context;
+    cg_login_network *network = notifications->network;
+    cg_character_pool *pool = network->connections[notifications->slot].character_pool;
+    const cg_character_runtime *npc = object->fields[0] == 1 ?
+                                        cg_character_pool_get(pool, object->fields[1]) : NULL;
+    cg_character_box_loot_context loot;
+    item_activation_notifications binding = {network, owner, network->item_activation,
+        notifications->slot, notifications->serial, network->current_time, 1};
+    int members[5];
+    int32_t destination[4];
+    int notification;
+    int count;
+
+    if (npc == NULL || npc->state.integers[0] != 41 || npc->npc_definition == NULL ||
+        npc->map_object != object->number) {
+        return notifications->pickup->other == NULL ? 0 :
+            notifications->pickup->other(notifications->pickup->context, owner, object);
+    }
+    count = cg_character_pool_party_members(pool, owner->number, members);
+    if (count < 1 || prepare_box_loot(&binding, &loot) != 1) {
+        notifications->success = 0;
+        return 1;
+    }
+    memcpy(destination, npc->npc_boss_box.fields + 2, sizeof(destination));
+    notification = npc->npc_boss_box.fields[1];
+    if (cg_character_pool_box_loot(pool, members, (size_t)count, 18002,
+                                    npc->npc_boss_box.fields[0], &loot) != 1) notifications->success = 0;
+    for (int i = 0; i < count; ++i) {
+        cg_character_runtime *member = cg_character_pool_get(pool, members[i]);
+
+        if (member == NULL) continue;
+        if (notification > 0) {
+            char packet[128];
+            size_t length;
+
+            if (!cg_world_protocol_wib(notification, packet, sizeof(packet), &length)) notifications->success = 0;
+            else {
+                for (size_t slot = 0; slot < network->count; ++slot) {
+                    if (network->connections[slot].character_pool == pool &&
+                        item_target_character(network, (int)slot) == member) {
+                        if (!cg_login_network_emit(network, (int)slot, packet, length)) notifications->success = 0;
+                        break;
+                    }
+                }
+            }
+        }
+        network_warp_character(network, member, destination, 0);
+    }
+    if (owner->work_82c != 0 && count > 0) {
+        cg_character_runtime *leader = cg_character_pool_get(pool, members[0]);
+
+        if (leader != NULL) cg_login_network_character_party(network, leader);
+    }
+    if (!binding.success) notifications->success = 0;
+    return 1;
+}
+
 static int receive_pickup(cg_login_network *network, int slot, char *packet, uint32_t current_time)
 {
     cg_login_connection *connection = network->connections + slot;
@@ -11578,6 +11919,8 @@ static int receive_pickup(cg_login_network *network, int slot, char *packet, uin
     pet.picked = pet_pickup_completed;
     pet.context = &notifications;
     current = *actions->pickup_actions;
+    current.other = pickup_boss_box;
+    current.context = &notifications;
     current.rejected = pet_pickup_rejected;
     current.turned = pickup_context_turned;
     current.notification_context = &notifications;
@@ -12802,6 +13145,7 @@ static int login_network_step(cg_login_network *network, int draining)
                 if (handled < 0) handled = receive_shovel_window(network, (int)slot, packet, walk_time);
                 if (handled < 0) handled = receive_profile_window(network, (int)slot, packet, walk_time);
                 if (handled < 0) handled = receive_npc_window(network, (int)slot, packet, walk_time);
+                if (handled < 0) handled = receive_warp_event(network, (int)slot, packet, walk_time);
                 if (handled < 0) handled = receive_house_event(network, (int)slot, packet, walk_time);
                 if (handled < 0) handled = receive_bank_window(network, (int)slot, packet, walk_time);
                 if (handled < 0) handled = receive_bank_page(network, (int)slot, packet);
@@ -12958,11 +13302,7 @@ int cg_login_network_send_work_result(cg_login_network *network, int slot, int32
     return result;
 }
 
-typedef struct {
-    cg_login_network *network;
-    cg_character_pool *pool;
-    int success;
-} party_network_notifications;
+typedef cg_login_party_leave_binding party_network_notifications;
 
 static int party_network_slot(party_network_notifications *binding, const cg_character_runtime *member)
 {
@@ -13085,6 +13425,33 @@ static void party_network_step(void *context, cg_character_runtime *member, int 
     else cg_character_pool_walk_step(queue.player_step, member, direction, 0);
 }
 
+int cg_login_network_bind_party_leave(cg_login_network *network, cg_character_pool *pool,
+                                         cg_login_party_leave_binding *binding,
+                                         cg_character_party_leave_context *configuration)
+{
+    cg_character_party_leave_context pending;
+
+    if (network == NULL || pool == NULL || binding == NULL || configuration == NULL ||
+        (network->count != 0 && network->connections == NULL) || network->world == NULL ||
+        network->world->objects == NULL || !cg_character_pool_uses_objects(pool, network->world->objects) ||
+        network->world->object_display == NULL || network->walk_actions == NULL ||
+        network->walk_actions->queue == NULL || (network->walk_actions->queue->step == NULL &&
+            network->walk_actions->queue->player_step == NULL)) return 0;
+    pending.left = party_network_left;
+    pending.leader_removed = party_network_removed;
+    pending.member_updated = party_network_member;
+    pending.message = party_network_message;
+    pending.sound = party_network_sound;
+    pending.appearance_updated = party_network_appearance;
+    pending.step = party_network_step;
+    pending.context = binding;
+    binding->network = network;
+    binding->pool = pool;
+    binding->success = 1;
+    *configuration = pending;
+    return 1;
+}
+
 int cg_login_network_join_party(cg_login_network *network, int slot, int32_t serial, int target)
 {
     cg_character_runtime *owner;
@@ -13128,6 +13495,22 @@ static int party_network_leave_character(cg_login_network *network, cg_character
     context.context = &binding;
     result = cg_character_pool_leave_party(pool, owner->number, notify, &context);
     return result == 1 && !binding.success ? -1 : result;
+}
+
+int cg_login_network_character_leave_party(cg_login_network *network, cg_character_pool *pool,
+                                             int number, int notify)
+{
+    cg_character_runtime *owner;
+
+    if (network == NULL || pool == NULL || (network->count != 0 && network->connections == NULL) ||
+        network->world == NULL || network->world->objects == NULL ||
+        !cg_character_pool_uses_objects(pool, network->world->objects) ||
+        network->world->object_display == NULL || network->walk_actions == NULL ||
+        network->walk_actions->queue == NULL || (network->walk_actions->queue->step == NULL &&
+            network->walk_actions->queue->player_step == NULL)) return -1;
+    owner = cg_character_pool_get(pool, number);
+    if (owner == NULL || owner->state.integers[0] != 1) return -1;
+    return party_network_leave_character(network, pool, owner, notify);
 }
 
 int cg_login_network_leave_party(cg_login_network *network, int slot, int32_t serial, int notify)
@@ -13175,6 +13558,64 @@ static int party_verify_position(cg_login_network *network, int slot, cg_charact
         return cg_character_pool_verify_walk(network->connections[slot].character_pool, owner->number, x, y, &queue);
     }
     return 0;
+}
+
+static int receive_warp_event(cg_login_network *network, int slot, const char *packet,
+                                const int32_t current_time[2])
+{
+    static const int directions[8][2] = {
+        {0, -1}, {1, -1}, {1, 0}, {1, 1}, {0, 1}, {-1, 1}, {-1, 0}, {-1, -1}
+    };
+    cg_login_connection *connection = network->connections + slot;
+    cg_character_runtime *owner;
+    cg_character_pool *pool;
+    const cg_map_object *object;
+    char *parts[7];
+    char copy[128];
+    char reply[128];
+    size_t count;
+    size_t length;
+    unsigned direction;
+    int x;
+    int y;
+    int handled = 0;
+
+    if (network->world == NULL || network->world->objects == NULL ||
+        strncmp(packet, "pg", 2) != 0 || (packet[2] != ' ' && packet[2] != '\x17')) return -1;
+    length = strlen(packet);
+    if (length >= sizeof(copy)) return -1;
+    memcpy(copy, packet, length + 1);
+    if (!cg_protocol_fields_split(copy, parts, sizeof(parts) / sizeof(parts[0]), &count) ||
+        count != 6 || cg_protocol_integer_decode(parts[1]) != 3) return -1;
+    owner = item_target_character(network, slot);
+    if (owner == NULL) return 1;
+    if (!party_verify_position(network, slot, owner, cg_protocol_integer_decode(parts[3]),
+                                cg_protocol_integer_decode(parts[4]), current_time)) return 0;
+    direction = (unsigned)cg_protocol_integer_decode(parts[5]);
+    x = owner->state.integers[5];
+    y = owner->state.integers[6];
+    if (direction < 8) {
+        x = walk_signed_value((uint32_t)x + (uint32_t)directions[direction][0]);
+        y = walk_signed_value((uint32_t)y + (uint32_t)directions[direction][1]);
+    }
+    pool = network->npc_world_pool == NULL ? connection->character_pool : network->npc_world_pool;
+    object = cg_map_objects_first(network->world->objects, (unsigned)owner->state.integers[3],
+                                    owner->state.integers[4], x, y);
+    while (object != NULL) {
+        const cg_character_runtime *npc = object->fields[0] == 1 ?
+                                            cg_character_pool_get(pool, object->fields[1]) : NULL;
+
+        if (npc != NULL && npc->npc_definition != NULL && npc->map_object == object->number &&
+            npc->state.integers[0] == 7 && npc->state.integers[9] == 3) {
+            handled = cg_login_network_execute_warp(network, slot, &npc->npc_warp) == 1;
+            break;
+        }
+        object = object->next == SIZE_MAX || object->next > INT_MAX ? NULL :
+                    cg_map_objects_get(network->world->objects, (int)object->next);
+    }
+    return cg_world_protocol_map_event_reply(cg_protocol_integer_decode(parts[2]), handled,
+                                            reply, sizeof(reply), &length) &&
+            cg_login_network_emit(network, slot, reply, length);
 }
 
 static int receive_house_event(cg_login_network *network, int slot, const char *packet,
@@ -18421,6 +18862,67 @@ static int login_gate_prepare_drop(cg_login_network *network, int slot,
     return 1;
 }
 
+static int write_logout_bundle(cg_login_network *network, int slot,
+                                  const cg_character_logout_context *context,
+                                  uint32_t current_time, cg_character_bundle **out)
+{
+    cg_login_connection *connection = network->connections + slot;
+    cg_character_runtime *owner = cg_character_pool_get(connection->character_pool, connection->character_number);
+    cg_character_logout_context prepared = *context;
+    cg_character_item_drop_context drop;
+    cg_character_item_ground_context ground;
+    item_drop_notifications notifications = {0};
+    cg_character_party_leave_context party;
+    cg_character_pet_state_context empty_pet_states = {0};
+    cg_character_pet_state_context pet_states;
+    pet_state_notifications pet_notifications = {0};
+    party_network_notifications party_notifications = {network, connection->character_pool, 1};
+
+    if (owner == NULL || owner->inventory_count > INT_MAX) return 0;
+    if (prepared.pets == NULL) {
+        pet_notifications.network = network;
+        pet_notifications.character = owner;
+        pet_notifications.slot = slot;
+        pet_notifications.success = 1;
+        pet_notifications.base = network->pet_actions != NULL && network->pet_actions->states != NULL ?
+                                 network->pet_actions->states : &empty_pet_states;
+        pet_states = *pet_notifications.base;
+        pet_states.object_removed = pet_state_object_removed;
+        pet_states.pet_updated = pet_state_updated;
+        pet_states.notification_context = &pet_notifications;
+        prepared.pets = &pet_states;
+    }
+    if (owner->work_82c != 0 && prepared.party == NULL) {
+        if (network->world == NULL || network->world->objects == NULL || network->world->object_display == NULL ||
+            network->walk_actions == NULL || network->walk_actions->queue == NULL ||
+            (network->walk_actions->queue->step == NULL && network->walk_actions->queue->player_step == NULL)) return 0;
+        party.left = party_network_left;
+        party.leader_removed = party_network_removed;
+        party.member_updated = party_network_member;
+        party.message = party_network_message;
+        party.sound = party_network_sound;
+        party.appearance_updated = party_network_appearance;
+        party.step = party_network_step;
+        party.context = &party_notifications;
+        prepared.party = &party;
+    }
+    if (prepared.drop == NULL && (owner->state.data_flags & (UINT32_C(1) << 9)) == 0) {
+        for (size_t i = 0; i < owner->inventory_count; ++i) {
+            const cg_character_inventory_entry *item = cg_character_pool_inventory_item(
+                connection->character_pool, owner->number, 0, (int)i);
+
+            if (item == NULL || item->item.fields[52] != 1) continue;
+            if (!login_gate_prepare_drop(network, slot, &drop, &ground, &notifications)) return 0;
+            notifications.inventory.current_time = current_time;
+            drop.current_time = current_time;
+            prepared.drop = &drop;
+            break;
+        }
+    }
+    return cg_character_pool_logout_write(connection->character_pool, owner->number,
+                                             &prepared, current_time, out);
+}
+
 static int receive_login_gate(cg_login_network *network, int slot, char *packet)
 {
     cg_character_runtime *owner;
@@ -18551,7 +19053,8 @@ static int npc_dialogue_reachable(const cg_character_runtime *shop, const cg_cha
         owner->state.integers[3] != shop->state.integers[3] ||
         owner->state.integers[4] != shop->state.integers[4]) return 0;
     if (dx == directions[facing][0] && dy == directions[facing][1]) return 1;
-    if (shop->state.integers[0] == 45) return 0;
+    if (shop->state.integers[0] == 45 || shop->state.integers[0] == 44 ||
+        shop->state.integers[0] == 42) return 0;
     return dx == directions[facing][0] * 2 && dy == directions[facing][1] * 2 &&
             (shop_facing == ((facing + 4u) & 7u) ||
              (shop->state.integers[0] == 29 && shop->npc_definition->fields[17] > 7));
@@ -20243,6 +20746,873 @@ static int npc_event_now_time(uint32_t now)
     return time < 4800u ? 1 : 2;
 }
 
+static void refresh_npc_cell(cg_login_network *network, const int32_t location[4])
+{
+    for (size_t i = 0; i < network->count; ++i) {
+        const cg_character_runtime *viewer = item_target_character(network, (int)i);
+        int64_t dx;
+        int64_t dy;
+
+        if (viewer == NULL || viewer->state.integers[3] != location[0] ||
+            viewer->state.integers[4] != location[1]) continue;
+        dx = (int64_t)location[2] - viewer->state.integers[5];
+        dy = (int64_t)location[3] - viewer->state.integers[6];
+        if (dx >= -13 && dx <= 13 && dy >= -13 && dy <= 13) {
+            cg_world_map_service_send_cell_at(network->world, location, (int)i, cg_login_network_emit, network);
+        }
+    }
+}
+
+int cg_login_network_clone_dungeon_npc(cg_login_network *network, cg_character_pool *pool,
+                                        const cg_game_data *data, int template_number, int number,
+                                        const cg_map_file *map, int x, int y, int direction)
+{
+    size_t index;
+    int entity;
+
+    if (network == NULL || network->world == NULL || data == NULL || data->maps == NULL ||
+        data->maps->npcs == NULL || map == NULL || map->id == 0 || map->id > INT_MAX ||
+        network->world->maps != data->maps->maps ||
+        !cg_character_pool_uses_objects(pool, network->world->objects) ||
+        cg_map_registry_find(data->maps->maps, 1, (int)map->id) != map) return -1;
+    if (cg_npc_clone_dungeon(data->maps->npcs, template_number, number, map->sequence,
+                                map, x, y, direction, &index) != CG_MAP_OK) return -1;
+    entity = cg_login_network_spawn_npc(network, pool, data->maps->npcs->entries + index, data->messages);
+    if (entity < 0) cg_npc_release_dungeon(data->maps->npcs, index);
+    else ++data->maps->npcs->entries[index].created_count;
+    return entity;
+}
+
+int cg_login_network_spawn_dungeon_boss(cg_login_network *network, cg_character_pool *pool,
+                                         const cg_game_data *data, const cg_dungeon_config *config,
+                                         const cg_map_file *map, int direction,
+                                         const int32_t destination[4], int32_t template_floor,
+                                         const int32_t template_position[2])
+{
+    cg_npc_record *definition;
+    unsigned char *argument;
+    char text[512];
+    size_t index;
+    size_t length;
+    int entity;
+
+    if (network == NULL || network->world == NULL || data == NULL || data->maps == NULL ||
+        data->maps->npcs == NULL || config == NULL || config->fields[94] == 0 ||
+        map == NULL || map->id == 0 || map->id > INT_MAX || destination == NULL || template_position == NULL ||
+        network->world->maps != data->maps->maps ||
+        !cg_character_pool_uses_objects(pool, network->world->objects) ||
+        cg_map_registry_find(data->maps->maps, 1, (int)map->id) != map) return -1;
+    if (cg_npc_clone_dungeon(data->maps->npcs, config->fields[94], config->fields[0], map->sequence,
+                                map, 9, 5, direction, &index) != CG_MAP_OK) return -1;
+    definition = data->maps->npcs->entries + index;
+    if (!cg_npc_stand_enemy_dungeon_argument((const char *)definition->argument, destination,
+                template_floor, template_position, template_floor > 0 ? config->fields[114] : 0,
+                text, sizeof(text))) goto fail;
+    length = strlen(text);
+    argument = malloc(length + 1);
+    if (argument == NULL) goto fail;
+    memcpy(argument, text, length + 1);
+    free(definition->argument);
+    definition->argument = argument;
+    entity = cg_login_network_spawn_npc(network, pool, definition, data->messages);
+    if (entity >= 0) {
+        ++definition->created_count;
+        return entity;
+    }
+
+fail:
+    cg_npc_release_dungeon(data->maps->npcs, index);
+    return -1;
+}
+
+int cg_login_network_spawn_dungeon_pilot(cg_login_network *network, cg_character_pool *pool,
+                                          const cg_game_data *data, const cg_dungeon_config *config,
+                                          const cg_map_file *map, int x, int y,
+                                          cg_dungeon_mt_random *random, int *condition_item)
+{
+    const cg_boss_npc_record *selected;
+    cg_npc_record *definition;
+    cg_npc_table *table;
+    char text[128];
+    unsigned char *argument;
+    size_t index;
+    size_t length;
+    int item;
+    int direction;
+    int entity;
+
+    if (network == NULL || network->world == NULL || data == NULL || data->maps == NULL ||
+        data->maps->npcs == NULL || data->items == NULL || data->boss_npcs == NULL ||
+        config == NULL || map == NULL || random == NULL || condition_item == NULL ||
+        map->id == 0 || map->id > INT_MAX || network->world->maps != data->maps->maps ||
+        !cg_character_pool_uses_objects(pool, network->world->objects) ||
+        cg_map_registry_find(data->maps->maps, 1, (int)map->id) != map) return -1;
+    table = data->maps->npcs;
+    if (cg_npc_clone_dungeon(table, 770012, config->fields[0], map->sequence,
+                                map, x, y, 0, &index) != CG_MAP_OK) return -1;
+    if (cg_boss_npc_prepare_argument(data->boss_npcs, config->fields[97], data->items->templates,
+                                        random, &selected, &item, text) != CG_MAP_OK ||
+        !cg_dungeon_mt_range_between(random, 0, 7, &direction)) goto fail;
+    length = strlen(text);
+    argument = malloc(length + 1);
+    if (argument == NULL) goto fail;
+    memcpy(argument, text, length + 1);
+    definition = table->entries + index;
+    free(definition->argument);
+    definition->argument = argument;
+    definition->fields[18] = selected->fields[1];
+    definition->fields[17] = direction;
+    memcpy(definition->name, selected->name, sizeof(definition->name));
+    entity = cg_login_network_spawn_npc(network, pool, definition, data->messages);
+    if (entity >= 0) {
+        ++definition->created_count;
+        *condition_item = item;
+        return entity;
+    }
+
+fail:
+    cg_npc_release_dungeon(table, index);
+    return -1;
+}
+
+static int release_dungeon_definition(cg_login_network *network, cg_character_pool *pool,
+                                         cg_npc_table *table, size_t index)
+{
+    const cg_npc_record *definition = table->entries + index;
+    size_t capacity = cg_character_pool_capacity(pool);
+
+    for (size_t slot = 0; slot < capacity; ++slot) {
+        cg_character_runtime *npc = cg_character_pool_get(pool, (int)slot);
+        int32_t location[4];
+        int refresh;
+
+        if (npc == NULL || npc->npc_definition != definition) continue;
+        refresh = npc->state.integers[0] == 40 ? npc->work_830 != 0 : npc->state.integers[9] != 0;
+        memcpy(location, npc->state.integers + 3, sizeof(location));
+        broadcast_remove_object(network, npc);
+        if (!cg_character_pool_release(pool, npc->number)) return 0;
+        if (refresh) refresh_npc_cell(network, location);
+    }
+    return cg_npc_release_dungeon(table, index);
+}
+
+int cg_login_network_release_dungeon_npcs(cg_login_network *network, cg_character_pool *pool,
+                                            cg_npc_table *table, const cg_map_file *map)
+{
+    if (network == NULL || network->world == NULL || table == NULL || map == NULL ||
+        map->id == 0 || map->id > INT_MAX || table->base_count > table->count ||
+        table->count > table->capacity || (table->count != 0 && table->entries == NULL) ||
+        !cg_character_pool_uses_objects(pool, network->world->objects) ||
+        cg_map_registry_find(network->world->maps, 1, (int)map->id) != map) return 0;
+    for (size_t i = table->base_count; i < table->count; ++i) {
+        const cg_npc_record *definition = table->entries + i;
+
+        if (definition->argument == NULL || definition->fields[0] != 1 || definition->fields[5] != 1 ||
+            definition->fields[6] != (int)map->id || definition->fields[2] != map->sequence) continue;
+        if (!release_dungeon_definition(network, pool, table, i)) return 0;
+    }
+    return 1;
+}
+
+int cg_login_network_spawn_dungeon_warps(cg_login_dungeon_npc_context *binding, int number, int sequence)
+{
+    cg_map_warps *warps;
+    cg_npc_table *table;
+
+    if (binding == NULL || binding->network == NULL || binding->data == NULL || binding->data->maps == NULL ||
+        binding->network->world == NULL || binding->network->world->maps != binding->data->maps->maps ||
+        !cg_character_pool_uses_objects(binding->pool, binding->network->world->objects)) return 0;
+    warps = binding->data->maps->warps;
+    table = binding->data->maps->npcs;
+    if (warps == NULL || table == NULL || warps->count > warps->capacity ||
+        (warps->count != 0 && warps->entries == NULL) || table->base_count > table->count ||
+        table->count > table->capacity || (table->count != 0 && table->entries == NULL)) return 0;
+    for (size_t i = 0; i < warps->count; ++i) {
+        const cg_map_warp *warp = warps->entries + i;
+        cg_npc_warp_config expected = {0};
+        size_t slot;
+        size_t capacity = cg_character_pool_capacity(binding->pool);
+        size_t index;
+        int fresh = 0;
+
+        if (!warp->dynamic || warp->sequence != sequence) continue;
+        expected.fields[0] = (int32_t)warp->destination_group;
+        expected.fields[1] = warp->destination_floor;
+        expected.fields[2] = warp->destination_x;
+        expected.fields[3] = warp->destination_y;
+        if (warp->condition_item > 0) {
+            expected.fields[5] = warp->condition_item;
+            expected.fields[6] = warp->condition_flags[0] != 0;
+            expected.fields[7] = warp->condition_flags[1] != 0;
+        }
+        if (warp->source_flag > 0) expected.fields[8] = warp->source_flag;
+        for (index = 0; index < table->count; ++index) {
+            const cg_npc_record *definition = table->entries + index;
+            cg_npc_warp_config current;
+
+            if (definition->argument == NULL || definition->type != 0 || definition->fields[0] != 1 ||
+                definition->fields[1] != number || definition->fields[2] != sequence ||
+                definition->fields[5] != (int)warp->source_group || definition->fields[6] != warp->source_floor ||
+                definition->fields[7] != warp->source_x || definition->fields[8] != warp->source_y ||
+                definition->fields[18] != warp->source_image) continue;
+            if (cg_npc_warp_parse((const char *)definition->argument, &current) &&
+                memcmp(current.fields, expected.fields, sizeof(expected.fields)) == 0) break;
+        }
+        if (index < table->count) {
+            const cg_npc_record *definition = table->entries + index;
+
+            if (definition->fields[19] < 0 || definition->fields[20] <= 0 ||
+                definition->created_count >= (uint32_t)definition->fields[20]) continue;
+        } else {
+            if (cg_npc_register_dungeon_warp(table, warp, number, &index) != CG_MAP_OK) return 0;
+            fresh = 1;
+        }
+        for (slot = 0; slot < capacity; ++slot) {
+            const cg_character_runtime *npc = cg_character_pool_get(binding->pool, (int)slot);
+
+            if (npc != NULL && npc->npc_definition == table->entries + index) break;
+        }
+        if (slot < capacity) continue;
+        if (cg_login_network_spawn_npc(binding->network, binding->pool, table->entries + index,
+                                        binding->data->messages) < 0) {
+            if (fresh) cg_npc_release_dungeon(table, index);
+            return 0;
+        }
+        ++table->entries[index].created_count;
+    }
+    return 1;
+}
+
+static int lock_dungeon_npcs(cg_login_dungeon_npc_context *binding)
+{
+    return binding != NULL && binding->data != NULL && binding->data->maps != NULL &&
+        cg_map_registry_lock(binding->data->maps->maps);
+}
+
+static void unlock_dungeon_npcs(cg_login_dungeon_npc_context *binding)
+{
+    cg_map_registry_unlock(binding->data->maps->maps);
+}
+
+static int dungeon_npc_complete(void *context, const cg_dungeon_config *config,
+                                   const cg_dungeon_workspace *workspace)
+{
+    cg_login_dungeon_npc_context *binding = context;
+    int result;
+
+    if (!lock_dungeon_npcs(binding)) return 0;
+    if (binding->base_hooks.complete != NULL &&
+        !binding->base_hooks.complete(binding->base_user, config, workspace)) {
+        unlock_dungeon_npcs(binding);
+        return 0;
+    }
+    result = cg_login_network_spawn_dungeon_warps(binding, config->fields[0], workspace->sequence);
+    unlock_dungeon_npcs(binding);
+    return result;
+}
+
+static int dungeon_npc_position(void *context, unsigned group, int floor, int x, int y)
+{
+    cg_login_dungeon_npc_context *binding = context;
+    int result;
+
+    if (!lock_dungeon_npcs(binding)) return 0;
+    if (binding->base_hooks.position != NULL) {
+        result = binding->base_hooks.position(binding->base_user, group, floor, x, y);
+    } else {
+        const cg_map_file *map = cg_map_registry_find(binding->data->maps->maps, group, floor);
+
+        result = cg_map_cell_walkable(map, binding->data->maps->tiles, x, y, -1);
+    }
+    unlock_dungeon_npcs(binding);
+    return result;
+}
+
+static void dungeon_npc_ready(void *context, int floor, const cg_dungeon_config *config,
+                                const cg_dungeon_plan *plan, const cg_dungeon_floor_context *generated)
+{
+    cg_login_dungeon_npc_context *binding = context;
+
+    if (!lock_dungeon_npcs(binding)) return;
+    if (binding->base_hooks.ready != NULL) {
+        binding->base_hooks.ready(binding->base_user, floor, config, plan, generated);
+    } else if (config != NULL && plan != NULL && generated != NULL && generated->map != NULL) {
+        if (floor == 0) binding->condition_item = -1;
+        if (plan->special_floors[0] == floor + 1) {
+            cg_login_network_spawn_dungeon_pilot(binding->network, binding->pool, binding->data,
+                config, generated->map, generated->special_positions[0], generated->special_positions[1],
+                generated->shuffle_random, &binding->condition_item);
+        }
+        for (int i = 1; i < 9; ++i) {
+            int direction;
+
+            if (plan->special_floors[i] != floor + 1 ||
+                !cg_dungeon_mt_range_between(generated->shuffle_random, 0, 7, &direction)) continue;
+            cg_login_network_clone_dungeon_npc(binding->network, binding->pool, binding->data,
+                config->fields[98 + (i - 1) * 2], config->fields[0], generated->map,
+                generated->special_positions[i * 2], generated->special_positions[i * 2 + 1], direction);
+        }
+    }
+    unlock_dungeon_npcs(binding);
+}
+
+static int dungeon_npc_fixed_create(void *context, cg_dungeon_fixed_floor_kind kind,
+                                      const cg_dungeon_config *config, const cg_map_file *map)
+{
+    cg_login_dungeon_npc_context *binding = context;
+    int result;
+
+    if (!lock_dungeon_npcs(binding)) return 0;
+    result = binding->base_hooks.fixed_hooks == NULL ?
+        cg_login_network_create_fixed_npc(binding, kind, config, map) :
+        binding->base_hooks.fixed_hooks->create(binding->base_user, kind, config, map);
+    unlock_dungeon_npcs(binding);
+    return result;
+}
+
+static void dungeon_npc_fixed_destroy(void *context, const cg_map_file *map)
+{
+    cg_login_dungeon_npc_context *binding = context;
+
+    if (!lock_dungeon_npcs(binding)) return;
+    if (binding->base_hooks.fixed_hooks == NULL) cg_login_network_destroy_fixed_npcs(binding, map);
+    else binding->base_hooks.fixed_hooks->destroy(binding->base_user, map);
+    unlock_dungeon_npcs(binding);
+}
+
+static int create_dungeon_template_npc(void *context, const cg_dungeon_config *config,
+                                         const cg_map_file *map, const cg_dungeon_template *selected)
+{
+    cg_login_dungeon_npc_context *binding = context;
+    cg_npc_table *table;
+    cg_npc_record *definition;
+    unsigned char *argument;
+    char text[128];
+    size_t index;
+    size_t length;
+    int entity;
+
+    if (binding->base_hooks.template_hooks != NULL) {
+        return binding->base_hooks.template_hooks->create(binding->base_user, config, map, selected);
+    }
+    if (map == NULL || selected == NULL || config == NULL || map->id == 0 || map->id > INT_MAX ||
+        selected->x < 0 || selected->y < 0 || selected->x >= map->width - 1 || selected->y >= map->height - 1 ||
+        cg_map_registry_find(binding->data->maps->maps, 1, (int)map->id) != map ||
+        !cg_dungeon_template_argument(selected, (int)map->id, config->fields[6],
+            binding->workspace->plan.positions[0], binding->workspace->plan.positions[1], text)) return 0;
+    table = binding->data->maps->npcs;
+    if (!cg_login_network_spawn_dungeon_warps(binding, 0, map->sequence)) return 0;
+    if (cg_npc_clone_dungeon(table, 770014, 0, map->sequence, map,
+                                selected->x + 1, selected->y + 1, 5, &index) != CG_MAP_OK) return 0;
+    definition = table->entries + index;
+    length = strlen(text);
+    argument = malloc(length + 1);
+    if (argument == NULL) {
+        cg_npc_release_dungeon(table, index);
+        return 0;
+    }
+    memcpy(argument, text, length + 1);
+    free(definition->argument);
+    definition->argument = argument;
+    entity = cg_login_network_spawn_npc(binding->network, binding->pool, definition, binding->data->messages);
+    if (entity >= 0) {
+        ++definition->created_count;
+        return 1;
+    }
+    cg_npc_release_dungeon(table, index);
+    return 0;
+}
+
+static int dungeon_npc_template_create(void *context, const cg_dungeon_config *config,
+                                         const cg_map_file *map, const cg_dungeon_template *selected)
+{
+    cg_login_dungeon_npc_context *binding = context;
+    int result;
+
+    if (!lock_dungeon_npcs(binding)) return 0;
+    result = create_dungeon_template_npc(context, config, map, selected);
+    unlock_dungeon_npcs(binding);
+    return result;
+}
+
+static void dungeon_npc_template_destroy(void *context, const cg_map_file *map)
+{
+    cg_login_dungeon_npc_context *binding = context;
+
+    if (!lock_dungeon_npcs(binding)) return;
+    if (binding->base_hooks.template_hooks == NULL) cg_login_network_destroy_fixed_npcs(binding, map);
+    else binding->base_hooks.template_hooks->destroy(binding->base_user, map);
+    unlock_dungeon_npcs(binding);
+}
+
+int cg_login_network_bind_dungeon_npcs(cg_login_dungeon_npc_context *binding,
+                                         cg_login_network *network, cg_character_pool *pool,
+                                         const cg_game_data *data, cg_dungeon_generation_job *job)
+{
+    if (binding == NULL || network == NULL || data == NULL || data->maps == NULL || job == NULL ||
+        job->data != data->maps || job->workspace == NULL || job->hooks == NULL ||
+        job->hooks == &binding->hooks || job->hooks->specials == NULL ||
+        network->world == NULL ||
+        network->world->maps != data->maps->maps ||
+        !cg_character_pool_uses_objects(pool, network->world->objects) ||
+        (job->hooks->fixed_hooks != NULL && (job->hooks->fixed_hooks->create == NULL ||
+                                            job->hooks->fixed_hooks->destroy == NULL)) ||
+        (job->hooks->template_hooks != NULL && job->hooks->template_hooks->create == NULL)) return 0;
+    binding->network = network;
+    binding->pool = pool;
+    binding->data = data;
+    binding->workspace = job->workspace;
+    binding->specials = job->hooks->specials;
+    binding->base_hooks = *job->hooks;
+    binding->base_user = job->user;
+    binding->hooks = *job->hooks;
+    binding->condition_item = -1;
+    if (binding->base_hooks.ready == NULL) binding->hooks.condition_item = &binding->condition_item;
+    binding->hooks.position = dungeon_npc_position;
+    binding->hooks.ready = dungeon_npc_ready;
+    binding->hooks.complete = dungeon_npc_complete;
+    binding->fixed_hooks.create = dungeon_npc_fixed_create;
+    binding->fixed_hooks.destroy = dungeon_npc_fixed_destroy;
+    binding->hooks.fixed_hooks = &binding->fixed_hooks;
+    binding->template_hooks.create = dungeon_npc_template_create;
+    binding->template_hooks.destroy = binding->base_hooks.template_hooks != NULL &&
+        binding->base_hooks.template_hooks->destroy == NULL ? NULL : dungeon_npc_template_destroy;
+    binding->hooks.template_hooks = &binding->template_hooks;
+    job->hooks = &binding->hooks;
+    job->user = binding;
+    return 1;
+}
+
+int cg_login_network_create_fixed_npc(void *context, cg_dungeon_fixed_floor_kind kind,
+                                        const cg_dungeon_config *config, const cg_map_file *map)
+{
+    cg_login_dungeon_npc_context *binding = context;
+    cg_npc_table *table;
+    int template_number;
+    int direction;
+    size_t source;
+    size_t index;
+    cg_npc_record *definition;
+    unsigned char *argument;
+    char text[256];
+    int floor;
+    int x;
+    int y;
+    int rank;
+    int written;
+    int entity;
+
+    if (binding == NULL || binding->network == NULL || binding->data == NULL ||
+        binding->data->maps == NULL || binding->data->maps->npcs == NULL ||
+        binding->workspace == NULL || binding->specials == NULL || config == NULL || map == NULL ||
+        binding->network->world == NULL || binding->network->world->maps != binding->data->maps->maps ||
+        map->id == 0 || map->id > INT_MAX ||
+        cg_map_registry_find(binding->data->maps->maps, 1, (int)map->id) != map ||
+        !cg_character_pool_uses_objects(binding->pool, binding->network->world->objects) ||
+        (kind != CG_DUNGEON_NPC_FLOOR && kind != CG_DUNGEON_BOSS_FLOOR)) return 0;
+    table = binding->data->maps->npcs;
+    if (table->count > table->capacity || (table->count != 0 && table->entries == NULL)) return 0;
+    template_number = kind == CG_DUNGEON_BOSS_FLOOR ? config->fields[94] : 770011;
+    for (source = 0; source < table->count; ++source) {
+        if (table->entries[source].argument != NULL && table->entries[source].fields[1] == template_number) break;
+    }
+    if (source == table->count) return 0;
+    direction = table->entries[source].fields[17];
+    if (kind == CG_DUNGEON_BOSS_FLOOR) {
+        return cg_login_network_spawn_dungeon_boss(binding->network, binding->pool, binding->data,
+            config, map, direction, binding->specials->return_position, binding->specials->template_floor,
+            binding->specials->template_position) >= 0;
+    }
+    floor = config->fields[6];
+    x = binding->workspace->plan.positions[0];
+    y = binding->workspace->plan.positions[1];
+    if (config->fields[11] != 0) {
+        floor = config->fields[11];
+        x = config->fields[13];
+        y = config->fields[14];
+    }
+    rank = config->fields[48] / 10 + 1;
+    if (rank > 10) rank = 10;
+    written = snprintf(text, sizeof(text), "%d|0,%d,%d,%d|%d|", rank, floor, x, y, config->fields[114]);
+    if (written < 0 || (size_t)written >= sizeof(text) ||
+        cg_npc_clone_dungeon(table, template_number, config->fields[0], map->sequence,
+                                map, 5, 5, direction, &index) != CG_MAP_OK) return 0;
+    definition = table->entries + index;
+    argument = malloc((size_t)written + 1);
+    if (argument == NULL) {
+        cg_npc_release_dungeon(table, index);
+        return 0;
+    }
+    memcpy(argument, text, (size_t)written + 1);
+    free(definition->argument);
+    definition->argument = argument;
+    entity = cg_login_network_spawn_npc(binding->network, binding->pool, definition, binding->data->messages);
+    if (entity >= 0) {
+        ++definition->created_count;
+        return 1;
+    }
+    cg_npc_release_dungeon(table, index);
+    return 0;
+}
+
+void cg_login_network_destroy_fixed_npcs(void *context, const cg_map_file *map)
+{
+    cg_login_dungeon_npc_context *binding = context;
+
+    if (binding == NULL || binding->data == NULL || binding->data->maps == NULL) return;
+    cg_login_network_release_dungeon_npcs(binding->network, binding->pool, binding->data->maps->npcs, map);
+}
+
+int cg_login_network_warn_dungeon(cg_login_dungeon_npc_context *binding,
+                                     const cg_dungeon_runtime_entry *entry)
+{
+    char text[256];
+    char packet[536];
+    size_t length;
+    int written;
+    int sent = 1;
+
+    if (binding == NULL || binding->network == NULL || binding->network->connections == NULL ||
+        binding->data == NULL || entry == NULL || !entry->active ||
+        memchr(entry->text, '\0', sizeof(entry->text)) == NULL || !lock_dungeon_npcs(binding)) return 0;
+    written = snprintf(text, sizeof(text), cg_localized_message_get(binding->data->localized_messages, 1392),
+                           entry->text);
+    if (written < 0 || (size_t)written >= sizeof(text) ||
+        !cg_world_protocol_zd(text, packet, sizeof(packet), &length)) {
+        unlock_dungeon_npcs(binding);
+        return 0;
+    }
+    for (size_t i = 0; i < binding->network->count; ++i) {
+        const cg_login_connection *connection = binding->network->connections + i;
+        const cg_character_runtime *owner;
+        const cg_map_file *map;
+
+        if (connection->character_pool != binding->pool) continue;
+        owner = item_target_character(binding->network, (int)i);
+        if (owner == NULL || owner->state.integers[3] != 1) continue;
+        map = cg_map_registry_find(binding->data->maps->maps, 1, owner->state.integers[4]);
+        if (map != NULL && map->sequence == entry->second &&
+            !cg_login_network_emit(binding->network, (int)i, packet, length)) sent = 0;
+    }
+    unlock_dungeon_npcs(binding);
+    return sent;
+}
+
+int cg_login_network_evacuate_dungeon_players(cg_login_dungeon_npc_context *binding,
+                                                const cg_dungeon_runtime_entry *entry)
+{
+    cg_login_network *network;
+    char text[256];
+    char packet[536];
+    size_t length;
+    size_t capacity;
+    int written;
+
+    if (binding == NULL || binding->network == NULL || binding->data == NULL || entry == NULL ||
+        !entry->active || memchr(entry->text, '\0', sizeof(entry->text)) == NULL) return 0;
+    network = binding->network;
+    if (network->connections == NULL || network->world == NULL || binding->data->maps == NULL ||
+        network->world->maps != binding->data->maps->maps || network->inventory_actions == NULL ||
+        network->inventory_actions->state == NULL || network->inventory_actions->state->encounters == NULL ||
+        !cg_character_pool_uses_objects(binding->pool, network->world->objects) ||
+        !lock_dungeon_npcs(binding)) return 0;
+    written = snprintf(text, sizeof(text), cg_localized_message_get(binding->data->localized_messages, 1391),
+                           entry->text);
+    if (written < 0 || (size_t)written >= sizeof(text) ||
+        !cg_world_protocol_zd(text, packet, sizeof(packet), &length)) {
+        unlock_dungeon_npcs(binding);
+        return 0;
+    }
+    capacity = cg_character_pool_capacity(binding->pool);
+    for (size_t i = 0; i < capacity; ++i) {
+        cg_character_runtime *owner = cg_character_pool_get(binding->pool, (int)i);
+        const cg_map_file *map;
+        size_t slot;
+
+        if (owner == NULL || owner->state.integers[0] != 1 || owner->work_784 != 1 ||
+            owner->state.integers[3] != 1) continue;
+        map = cg_map_registry_find(binding->data->maps->maps, 1, owner->state.integers[4]);
+        if (map == NULL || map->dungeon_config_id != entry->first || map->sequence != entry->second) continue;
+        if (entry->fields[1] < 0 ||
+            !cg_map_registry_contains(binding->data->maps->maps, (unsigned)entry->fields[1],
+                                          entry->fields[2], entry->fields[3], entry->fields[4])) {
+            unlock_dungeon_npcs(binding);
+            return 0;
+        }
+        for (slot = 0; slot < network->count; ++slot) {
+            if (network->connections[slot].character_pool == binding->pool &&
+                network->connections[slot].character_number == owner->number) break;
+        }
+        if (slot == network->count) {
+            unlock_dungeon_npcs(binding);
+            return 0;
+        }
+        if (entry->fields[5] > 0) {
+            char notification[64];
+            size_t notification_length;
+
+            if (cg_world_protocol_wib(entry->fields[5], notification, sizeof(notification), &notification_length)) {
+                cg_login_network_emit(network, (int)slot, notification, notification_length);
+            }
+        }
+        cg_login_network_emit(network, (int)slot, packet, length);
+        {
+            item_activation_notifications movement = {network, owner, network->item_activation, (int)slot,
+                network->connections[slot].session.serial, network->current_time, 1};
+
+            item_activation_warp_chain(&movement, owner, entry->fields + 1, NULL, 0);
+        }
+        if (memcmp(owner->state.integers + 3, entry->fields + 1, sizeof(int32_t) * 4) != 0) {
+            unlock_dungeon_npcs(binding);
+            return 0;
+        }
+    }
+    unlock_dungeon_npcs(binding);
+    return 1;
+}
+
+int cg_login_network_cleanup_dungeon_items(cg_login_dungeon_npc_context *binding,
+                                             const cg_dungeon_runtime_entry *entry,
+                                             cg_item_box_runtime *boxes)
+{
+    cg_map_objects *objects;
+    cg_item_pool *items;
+    size_t capacity;
+
+    if (binding == NULL || binding->network == NULL || binding->network->world == NULL ||
+        binding->data == NULL || binding->data->maps == NULL || entry == NULL || !entry->active ||
+        boxes == NULL || binding->network->world->maps != binding->data->maps->maps) return 0;
+    objects = binding->network->world->objects;
+    items = cg_character_pool_items(binding->pool);
+    if (objects == NULL || items == NULL || !cg_character_pool_uses_objects(binding->pool, objects) ||
+        !lock_dungeon_npcs(binding)) return 0;
+    capacity = cg_map_objects_capacity(objects);
+    for (size_t i = 0; i < capacity; ++i) {
+        const cg_map_object *object = cg_map_objects_get(objects, (int)i);
+        const cg_map_file *map;
+        const cg_character_inventory_entry *item;
+        int number;
+
+        if (object == NULL || object->fields[0] != 2 || object->fields[2] != 1) continue;
+        map = cg_map_registry_find(binding->data->maps->maps, 1, object->fields[5]);
+        if (map == NULL || map->dungeon_config_id != entry->first || map->sequence != entry->second) continue;
+        number = object->fields[1];
+        item = cg_item_pool_get(items, number);
+        if (item == NULL || cg_item_pool_object(items, number) != (int)i) {
+            unlock_dungeon_npcs(binding);
+            return 0;
+        }
+        if (cg_character_pool_get(binding->pool, cg_item_pool_owner(items, number)) != NULL) continue;
+        if (item->item.fields[3] == 27) {
+            cg_item_box_runtime_remove(boxes, 1, entry->second);
+        }
+        if (!cg_map_objects_remove(objects, (int)i) || !cg_character_pool_release_item(binding->pool, number)) {
+            unlock_dungeon_npcs(binding);
+            return 0;
+        }
+    }
+    unlock_dungeon_npcs(binding);
+    return 1;
+}
+
+int cg_login_network_cleanup_dungeon_pets(cg_login_dungeon_npc_context *binding,
+                                            const cg_dungeon_runtime_entry *entry)
+{
+    cg_login_network *network;
+    cg_map_objects *objects;
+    size_t capacity;
+
+    if (binding == NULL || binding->network == NULL || binding->network->world == NULL ||
+        binding->data == NULL || binding->data->maps == NULL || entry == NULL || !entry->active ||
+        binding->network->world->maps != binding->data->maps->maps) return 0;
+    network = binding->network;
+    objects = network->world->objects;
+    if (objects == NULL || !cg_character_pool_uses_objects(binding->pool, objects) ||
+        !lock_dungeon_npcs(binding)) return 0;
+    capacity = cg_map_objects_capacity(objects);
+    for (size_t i = 0; i < capacity; ++i) {
+        const cg_map_object *object = cg_map_objects_get(objects, (int)i);
+        const cg_map_file *map;
+        cg_character_pet_slot *pet;
+        int number;
+
+        if (object == NULL || object->fields[0] != 1 || object->fields[2] != 1) continue;
+        map = cg_map_registry_find(binding->data->maps->maps, 1, object->fields[5]);
+        if (map == NULL || map->dungeon_config_id != entry->first || map->sequence != entry->second) continue;
+        number = object->fields[1];
+        pet = cg_character_pool_pet_by_number(binding->pool, number);
+        if (pet == NULL || pet->map_object != (int)i) continue;
+        if (pet->pet.fields[70] == 3) {
+            cg_character_runtime *owner = cg_character_pool_pet_owner(binding->pool, number);
+            int pet_slot;
+
+            if (owner == NULL) goto fail;
+            for (pet_slot = 0; pet_slot < 5; ++pet_slot) {
+                if (cg_character_pool_pet(binding->pool, owner->number, 0, pet_slot) == pet) break;
+            }
+            if (pet_slot == 5) goto fail;
+            cg_login_network_pet_mail_removed(network, object);
+            if (!cg_character_pool_recall_pet(binding->pool, owner->number, pet_slot, NULL, NULL, NULL)) goto fail;
+            for (size_t slot = 0; slot < network->count; ++slot) {
+                if (network->connections[slot].character_pool == binding->pool &&
+                    network->connections[slot].character_number == owner->number) {
+                    cg_login_network_send_pet_status(network, (int)slot,
+                        network->connections[slot].session.serial, pet_slot, -1, NULL, 0, 0);
+                    break;
+                }
+            }
+        } else if (pet->pet.fields[56] == 0) {
+            cg_login_network_pet_mail_removed(network, object);
+            if (!cg_character_pool_release_ground_pet(binding->pool, number)) goto fail;
+        } else {
+            const cg_character_pet_mail_tick_context *tick = network->pet_mail_tick;
+            const cg_character_pet_mail_center_context *configured = NULL;
+            cg_character_pet_mail_center_context center;
+
+            if (tick != NULL && tick->returning != NULL) configured = tick->returning->center_config;
+            if (configured == NULL && tick != NULL && tick->waiting != NULL) configured = tick->waiting->center_config;
+            if (configured == NULL || configured->maps != binding->data->maps->maps) goto fail;
+            center = *configured;
+            center.current_time = (uint32_t)network->current_time;
+            if (cg_character_pool_center_mail_pet(binding->pool, number, 0, &center) != 1) goto fail;
+            pet = cg_character_pool_pet_by_number(binding->pool, number);
+            object = pet == NULL ? NULL : cg_map_objects_get(objects, pet->map_object);
+            if (object != NULL && object->fields[2] == 1) {
+                map = cg_map_registry_find(binding->data->maps->maps, 1, object->fields[5]);
+                if (map != NULL && map->dungeon_config_id == entry->first && map->sequence == entry->second) goto fail;
+            }
+        }
+    }
+    unlock_dungeon_npcs(binding);
+    return 1;
+
+fail:
+    unlock_dungeon_npcs(binding);
+    return 0;
+}
+
+static int cleanup_dungeon_npcs(void *context, const cg_dungeon_runtime_entry *entry)
+{
+    cg_login_dungeon_npc_context *binding = context;
+    cg_npc_table *table;
+
+    if (binding == NULL || binding->data == NULL || binding->data->maps == NULL ||
+        binding->network == NULL || binding->network->world == NULL || entry == NULL || !entry->active ||
+        binding->network->world->maps != binding->data->maps->maps ||
+        !cg_character_pool_uses_objects(binding->pool, binding->network->world->objects)) return 0;
+    table = binding->data->maps->npcs;
+    if (table == NULL || table->base_count > table->count || table->count > table->capacity ||
+        (table->count != 0 && table->entries == NULL)) return 0;
+    if (binding->network->battle_encounter != NULL) {
+        const cg_battle_encounter_create_context *creation = binding->network->battle_encounter;
+
+        if (creation->count != 0 && creation->battles == NULL) return 0;
+        for (size_t i = 0; i < creation->count; ++i) {
+            cg_battle_runtime *battle = creation->battles + i;
+
+            if (battle->active && battle->event_dungeon_sequence == entry->second) {
+                battle->completion = NULL;
+                battle->completion_context = NULL;
+            }
+        }
+    }
+    for (size_t i = table->base_count; i < table->count; ++i) {
+        const cg_npc_record *definition = table->entries + i;
+        const cg_map_file *map;
+
+        if (definition->argument == NULL || definition->fields[0] != 1 ||
+            definition->fields[2] != entry->second) continue;
+        if (definition->fields[5] == 1) {
+            map = cg_map_registry_find(binding->data->maps->maps, 1, definition->fields[6]);
+        } else {
+            cg_npc_warp_config warp;
+
+            if (definition->type != 0 ||
+                !cg_npc_warp_parse((const char *)definition->argument, &warp) || warp.fields[0] != 1) continue;
+            map = cg_map_registry_find(binding->data->maps->maps, 1, warp.fields[1]);
+        }
+        if (map == NULL || map->sequence != entry->second) return 0;
+        if (map->dungeon_config_id != entry->first) continue;
+        if (!release_dungeon_definition(binding->network, binding->pool, table, i)) return 0;
+    }
+    return 1;
+}
+
+int cg_login_network_cleanup_dungeon_npcs(void *context, const cg_dungeon_runtime_entry *entry)
+{
+    cg_login_dungeon_npc_context *binding = context;
+    int result;
+
+    if (!lock_dungeon_npcs(binding)) return 0;
+    result = cleanup_dungeon_npcs(context, entry);
+    unlock_dungeon_npcs(binding);
+    return result;
+}
+
+static void mine_master_tick(cg_login_network *network, cg_character_pool *pool,
+                                cg_character_runtime *npc)
+{
+    static const int names[3] = {848, 849, 850};
+    const cg_npc_mine_master_config *config = &npc->npc_mine_master;
+    cg_item_pool *items = cg_character_pool_items(pool);
+    const cg_character_inventory_entry *marker;
+    const cg_map_object *object;
+    const cg_localized_messages *messages;
+    int32_t destination[4];
+    int number;
+    uint32_t now = (uint32_t)network->current_time;
+
+    if (!npc->npc_timers_initialized || now - npc->npc_timer_origin[0] < 10u ||
+        network->world == NULL || network->world->objects == NULL) return;
+    npc->npc_timer_origin[0] = now;
+    number = cg_npc_mine_master_find_marker(config, network->world->objects, items);
+    marker = cg_item_pool_get(items, number);
+    if (marker == NULL) return;
+    npc->npc_timers_initialized = 0;
+    if (npc->state.integers[3] != 1) return;
+    memcpy(destination, config->positions[2], sizeof(destination));
+    object = cg_map_objects_first(network->world->objects, 1, npc->state.integers[4],
+                                    npc->state.integers[5], npc->state.integers[6]);
+    while (object != NULL) {
+        cg_character_runtime *warp = object->fields[0] == 1 ?
+                                        cg_character_pool_get(pool, object->fields[1]) : NULL;
+
+        if (warp != NULL && warp != npc && warp->state.integers[0] == 7 &&
+            warp->map_object == object->number) {
+            int32_t previous[4];
+
+            memcpy(previous, warp->state.integers + 3, sizeof(previous));
+            broadcast_remove_object(network, warp);
+            if (cg_character_pool_relocate(pool, warp->number, destination)) {
+                refresh_npc_cell(network, previous);
+                refresh_npc_cell(network, destination);
+            }
+            broadcast_entry_object(network, warp);
+            break;
+        }
+        object = object->next == SIZE_MAX || object->next > INT_MAX ? NULL :
+                    cg_map_objects_get(network->world->objects, (int)object->next);
+    }
+    memcpy(npc->npc_mine_owner, marker->item.strings[2], sizeof(npc->npc_mine_owner));
+    npc->npc_mine_owner[sizeof(npc->npc_mine_owner) - 1] = '\0';
+    messages = network->inventory_actions == NULL || network->inventory_actions->state == NULL ||
+               network->inventory_actions->state->inventory == NULL ? NULL :
+               network->inventory_actions->state->inventory->messages;
+    if (messages != NULL && config->mode >= 0 && config->mode < 3) {
+        snprintf(npc->npc_mine_name, sizeof(npc->npc_mine_name),
+            cg_localized_message_get(messages, 846), npc->npc_mine_owner,
+            cg_localized_message_get(messages, names[config->mode]));
+        if (network->house_sign_maps != NULL && network->house_sign_maps == network->world->maps) {
+            cg_map_registry_set_name(network->house_sign_maps, 1, config->positions[0][1], npc->npc_mine_name);
+        }
+    }
+    destination[2] = walk_signed_value((uint32_t)destination[2] - 1u);
+    destination[3] = walk_signed_value((uint32_t)destination[3] - 1u);
+    broadcast_remove_object(network, npc);
+    cg_character_pool_relocate(pool, npc->number, destination);
+    broadcast_entry_object(network, npc);
+}
+
 static void game_npc_event_tick_pool(cg_login_network *network, cg_character_pool *pool)
 {
     size_t capacity = cg_character_pool_capacity(pool);
@@ -20251,16 +21621,48 @@ static void game_npc_event_tick_pool(cg_login_network *network, cg_character_poo
         cg_character_runtime *npc = cg_character_pool_get(pool, (int)i);
         int enabled;
 
-        if (npc == NULL || (npc->state.integers[0] != 29 && npc->state.integers[0] != 25) ||
-            npc->npc_definition == NULL) continue;
+        if (npc == NULL || npc->npc_definition == NULL) continue;
+        if (npc->state.integers[0] == 44) {
+            mine_master_tick(network, pool, npc);
+            continue;
+        }
+        if (npc->state.integers[0] == 7) {
+            uint32_t now = (uint32_t)network->current_time;
+
+            if (!npc->npc_timers_initialized || now - npc->npc_timer_origin[0] < 60u) continue;
+            npc->npc_timer_origin[0] = now;
+            if (cg_npc_warp_expired(&npc->npc_warp, walk_signed_value(now))) {
+                int32_t location[4];
+                int refresh = npc->state.integers[9] != 0;
+
+                memcpy(location, npc->state.integers + 3, sizeof(location));
+                broadcast_remove_object(network, npc);
+                cg_character_pool_release(pool, npc->number);
+                if (refresh) refresh_npc_cell(network, location);
+                continue;
+            }
+            enabled = cg_npc_warp_enabled(&npc->npc_warp, now) ? 3 : 0;
+            if (npc->state.integers[9] != enabled) {
+                npc->state.integers[9] = enabled;
+                refresh_npc_cell(network, npc->state.integers + 3);
+            }
+            continue;
+        }
+        if (npc->state.integers[0] != 29 && npc->state.integers[0] != 25 &&
+            npc->state.integers[0] != 40) continue;
         if (npc->npc_battle_respawning) {
             if (npc->npc_battle_respawn_time > walk_signed_value((uint32_t)network->current_time)) continue;
             npc->state.integers[1] = npc->npc_battle_respawn_image;
             npc->state.integers[2] = npc->npc_battle_respawn_image;
             npc->npc_battle_respawning = 0;
+            if (npc->state.integers[0] == 40 && npc->work_830 == 5) {
+                npc->work_830 = 2;
+                refresh_npc_cell(network, npc->state.integers + 3);
+            }
             broadcast_entry_object(network, npc);
             continue;
         }
+        if (npc->state.integers[0] == 40) continue;
         enabled = game_npc_event_enabled(npc->npc_definition, (uint32_t)network->current_time);
         if (npc->state.integers[9] == enabled) continue;
         if (enabled) {
@@ -22400,6 +23802,101 @@ static int npc_event_warp(cg_login_network *network, int slot, const char *text)
     return binding.success ? 1 : -1;
 }
 
+typedef struct {
+    cg_login_network *network;
+    int slot;
+    int success;
+} warp_notifications;
+
+static int warp_connection(const warp_notifications *binding, const cg_character_runtime *character)
+{
+    for (size_t i = 0; i < binding->network->count; ++i) {
+        if (item_target_character(binding->network, (int)i) == character) return (int)i;
+    }
+    return -1;
+}
+
+static int warp_move(void *context, cg_character_runtime *character, const int32_t destination[4])
+{
+    warp_notifications *binding = context;
+    cg_login_network *network = binding->network;
+    item_activation_notifications movement = {network, character, network->item_activation, binding->slot,
+        network->connections[binding->slot].session.serial, (int32_t)network->current_time, 1};
+
+    item_activation_warp_chain(&movement, character, destination, NULL, 0);
+    if (!movement.success) binding->success = 0;
+    return movement.success;
+}
+
+static void warp_consumed(void *context, cg_character_runtime *character, int item_slot,
+                            const cg_character_inventory_entry *removed)
+{
+    warp_notifications *binding = context;
+    cg_login_network *network = binding->network;
+    const cg_login_inventory_context *inventory = network->inventory_actions->state->inventory;
+    const cg_localized_messages *messages = inventory->effects == NULL ? NULL : inventory->effects->messages;
+    const cg_character_item_activation_context *activation = network->item_activation;
+    char message[256];
+    char packet[1024];
+    size_t length;
+    int written;
+    int slot = warp_connection(binding, character);
+
+    if (activation != NULL && activation->audited != NULL) {
+        activation->audited(activation->context, character, &removed->item, "EventWarpDel");
+    }
+    if (slot < 0 || character->work_4148 != 0) return;
+    if (memchr(removed->item.strings[1], '\0', sizeof(removed->item.strings[1])) == NULL) {
+        binding->success = 0;
+        return;
+    }
+    written = snprintf(message, sizeof(message), cg_localized_message_get(messages, 1214), removed->item.strings[1]);
+    if (written < 0 || (size_t)written >= sizeof(message) ||
+        !cg_world_protocol_zd(message, packet, sizeof(packet), &length) ||
+        !cg_login_network_emit(network, slot, packet, length)) binding->success = 0;
+    if (!cg_login_network_send_inventory(network, slot, network->connections[slot].session.serial,
+                                            &item_slot, 1, inventory)) binding->success = 0;
+}
+
+static void warp_sound(void *context, cg_character_runtime *character, int id)
+{
+    warp_notifications *binding = context;
+    int slot = warp_connection(binding, character);
+
+    if (slot >= 0 && !send_sound(binding->network, slot, id)) binding->success = 0;
+}
+
+static void warp_finished(void *context, cg_character_runtime *character)
+{
+    warp_notifications *binding = context;
+
+    cg_login_network_character_party(binding->network, character);
+}
+
+int cg_login_network_execute_warp(cg_login_network *network, int slot, const cg_npc_warp_config *config)
+{
+    cg_login_connection *connection;
+    warp_notifications binding = {network, slot, 1};
+    cg_npc_warp_execution_context execution = {0};
+    int result;
+
+    if (network == NULL || network->connections == NULL || config == NULL || slot < 0 ||
+        (size_t)slot >= network->count || network->world == NULL || network->inventory_actions == NULL ||
+        network->inventory_actions->selection == NULL || network->inventory_actions->state == NULL ||
+        network->inventory_actions->state->inventory == NULL || network->inventory_actions->state->encounters == NULL) return 0;
+    connection = network->connections + slot;
+    if (connection->socket_fd < 0 || !connection->session.active || connection->session.closing ||
+        connection->character_pool == NULL || item_target_character(network, slot) == NULL) return 0;
+    execution.maximum_items = network->inventory_actions->selection->maximum_items;
+    execution.move = warp_move;
+    execution.consumed = warp_consumed;
+    execution.sound = warp_sound;
+    execution.finished = warp_finished;
+    execution.context = &binding;
+    result = cg_npc_warp_execute(config, connection->character_pool, connection->character_number, &execution);
+    return result == 1 && !binding.success ? -1 : result;
+}
+
 static int npc_event_ship_warp(cg_login_network *network, int slot, const char *text)
 {
     const cg_world_map_service *world = network->world;
@@ -22530,7 +24027,10 @@ static void npc_event_encounter_won(int number, void *context)
             npc->npc_battle_respawn_image = battle->event_npc_image;
             npc->state.integers[1] = 0;
             npc->state.integers[2] = 0;
-            if (battle->event_encounter_mode == 3) npc->work_830 = 5;
+            if (battle->event_encounter_mode == 1 || battle->event_encounter_mode == 3) {
+                npc->work_830 = 5;
+                if (npc->state.integers[0] == 40) refresh_npc_cell(network, npc->state.integers + 3);
+            }
             broadcast_remove_object(network, npc);
         }
     }
@@ -22595,7 +24095,7 @@ static void npc_event_encounter_message(cg_login_network *network, cg_character_
 }
 
 static int npc_event_encounter(cg_login_network *network, cg_character_pool *pool,
-                               int number, const cg_character_runtime *npc, char *text)
+                               int number, const cg_character_runtime *npc, char *text, int trigger)
 {
     cg_battle_encounter_create_context creation;
     cg_battle_list_encounter list = {0};
@@ -22631,7 +24131,7 @@ static int npc_event_encounter(cg_login_network *network, cg_character_pool *poo
         if (next != NULL) *next++ = '\0';
         if (i == 0) {
             if (!itemshop2_read_number(&value, &mode) || *value != '\0' ||
-                (mode != 2 && mode != 3)) return 0;
+                (npc->state.integers[0] != 40 && mode != 2 && mode != 3)) return 0;
         } else if ((i == 1 || i == 18) && *value != '\0') {
             for (int j = 0; j < 4; ++j) {
                 int coordinate;
@@ -22643,7 +24143,8 @@ static int npc_event_encounter(cg_login_network *network, cg_character_pool *poo
         } else if (i == 2 && *value != '\0') {
             if (!itemshop2_read_number(&value, &required_item) || *value != '\0') return 0;
         } else if (i == 3 && *value != '\0') {
-            if (strcmp(value, "-1") == 0) consume_item = 1;
+            if (npc->state.integers[0] == 40) consume_item = strtoll(value, NULL, 10) == -1;
+            else if (strcmp(value, "-1") == 0) consume_item = 1;
             else if (strcmp(value, "0") != 0) return 0;
         } else if (i == 4 && *value != '\0') {
             for (int j = 0; ; ++j) {
@@ -22669,8 +24170,8 @@ static int npc_event_encounter(cg_login_network *network, cg_character_pool *poo
 
             if (!npc_event_read_integer(&value, &setting) || *value != '\0') return 0;
             if (i == 19) {
-                mine = 1;
-                consume_item = 1;
+                mine = setting != 0;
+                if (mine) consume_item = 1;
             } else mine_mark_floor = setting;
         } else if (i == 21 && *value != '\0') {
             int32_t setting;
@@ -22683,6 +24184,9 @@ static int npc_event_encounter(cg_login_network *network, cg_character_pool *poo
             if (*value != '\0') return 0;
         } else if (i == 22 && *value != '\0') {
             if (!npc_event_read_integer(&value, &win_notification) || *value != '\0') return 0;
+        } else if (i >= 23 && npc->state.integers[0] == 40) {
+            field = next;
+            continue;
         } else if (i == 8 && *value != '\0') {
             if (!npc_event_read_integer(&value, &respawn_minutes) || *value != '\0') return 0;
         } else if (i == 9) {
@@ -22738,6 +24242,15 @@ static int npc_event_encounter(cg_login_network *network, cg_character_pool *poo
                 }
                 return 0;
             }
+        }
+    }
+    if (npc->state.integers[0] == 40) {
+        if (owner->work_82c == 2) return 0;
+        if (trigger == 2 ? mode != 2 && mode != 3 : mode != 1 && mode != 3) {
+            if (repeat_message > 0) {
+                npc_event_encounter_message(network, pool, number, npc, repeat_message, colors[1], modes[1]);
+            }
+            return 0;
         }
     }
     {
@@ -22823,6 +24336,53 @@ static int npc_event_encounter(cg_login_network *network, cg_character_pool *poo
         }
     }
     return 1;
+}
+
+int cg_login_network_encounter_npc(cg_login_network *network, int slot,
+                                    const cg_character_runtime *npc, int trigger)
+{
+    cg_login_connection *connection;
+    cg_character_runtime *owner;
+    char *argument;
+    size_t length;
+    int result;
+
+    if (network == NULL || network->connections == NULL || network->world == NULL ||
+        network->world->objects == NULL || npc == NULL || slot < 0 ||
+        (size_t)slot >= network->count || (trigger != 1 && trigger != 2) ||
+        npc->state.integers[0] != 40 || npc->npc_definition == NULL || npc->npc_definition->argument == NULL) return 0;
+    connection = network->connections + slot;
+    owner = item_target_character(network, slot);
+    if (owner == NULL || connection->session.closing ||
+        cg_character_pool_get(connection->character_pool, npc->number) != npc ||
+        (trigger == 2 && !npc_dialogue_reachable(npc, owner))) return 0;
+    if (owner->work_698 != 0 || npc->state.integers[1] == 0) return 0;
+    if (trigger == 2) {
+        static const int directions[3][3] = {{7, 0, 1}, {6, -1, 2}, {5, 4, 3}};
+        cg_character_runtime *entry = cg_character_pool_get(connection->character_pool, npc->number);
+        const cg_map_object *object = cg_map_objects_get(network->world->objects, npc->map_object);
+        int column = owner->state.integers[5] < npc->state.integers[5] ? 0 :
+                     owner->state.integers[5] == npc->state.integers[5] ? 1 : 2;
+        int row = owner->state.integers[6] < npc->state.integers[6] ? 0 :
+                  owner->state.integers[6] == npc->state.integers[6] ? 1 : 2;
+        char record[128];
+        size_t record_length;
+
+        if (object == NULL || object->fields[0] != 1 || object->fields[1] != npc->number) return 0;
+        if (row != 1 || column != 1) entry->state.integers[7] = directions[row][column];
+        if (!cg_world_protocol_action_record(object->number, object->fields[3], object->fields[4],
+                50, entry->state.integers[7], record, sizeof(record), &record_length) ||
+            !dispatch_character_event(network, connection->character_pool, entry, object,
+                                        50, 0, record, record_length)) return 0;
+    }
+    length = strlen((const char *)npc->npc_definition->argument);
+    if (length == SIZE_MAX) return 0;
+    argument = malloc(length + 1);
+    if (argument == NULL) return 0;
+    memcpy(argument, npc->npc_definition->argument, length + 1);
+    result = npc_event_encounter(network, connection->character_pool, owner->number, npc, argument, trigger);
+    free(argument);
+    return result;
 }
 
 static int npc_event_give_pet(cg_login_network *network, int slot, int id)
@@ -24149,7 +25709,7 @@ static int npc_event_run(cg_login_network *network, int slot, cg_character_runti
                     id, npc->state.integers[7], record, sizeof(record), &length) ||
                 !dispatch_character_event(network, pool, npc, object, id, 1, record, length)) goto done;
         } else if (strncmp(line, "encount", 7) == 0) {
-            if (!npc_event_encounter(network, pool, number, npc, line + 7)) goto done;
+            if (!npc_event_encounter(network, pool, number, npc, line + 7, 2)) goto done;
         } else if (strncmp(line, "changepal", 9) == 0) {
             int32_t fields[2] = {0, 1};
             char packet[64];
@@ -24353,6 +25913,191 @@ done:
     return result;
 }
 
+static int pilot_message(cg_login_network *network, int slot,
+                            const cg_character_runtime *npc, const char *text)
+{
+    char packet[4144];
+    size_t length;
+
+    return text != NULL &&
+        cg_world_protocol_chat_message(npc->map_object, npc->state.name, text, NULL, 0, 0,
+                                          packet, sizeof(packet), &length) &&
+        cg_login_network_emit(network, slot, packet, length);
+}
+
+static int pilot_talk(cg_login_network *network, int slot, cg_character_runtime *npc)
+{
+    const cg_login_inventory_action_context *actions = network->inventory_actions;
+    const cg_character_item_activation_context *activation = network->item_activation;
+    cg_login_connection *connection = network->connections + slot;
+    cg_character_pool *pool = connection->character_pool;
+    cg_character_runtime *owner = item_target_character(network, slot);
+    const cg_npc_pilot_config *config = &npc->npc_pilot;
+    cg_npc_pilot_party_plan plan;
+    const cg_login_inventory_context *inventory;
+    const cg_localized_messages *messages;
+    const cg_character_item_factory *factory;
+    int slots[5];
+    int sent = 1;
+
+    if (owner == NULL || !npc_dialogue_reachable(npc, owner)) return 1;
+    {
+        static const int directions[3][3] = {{7, 0, 1}, {6, -1, 2}, {5, 4, 3}};
+        const cg_map_object *object;
+        int column = owner->state.integers[5] < npc->state.integers[5] ? 0 :
+                     owner->state.integers[5] == npc->state.integers[5] ? 1 : 2;
+        int row = owner->state.integers[6] < npc->state.integers[6] ? 0 :
+                  owner->state.integers[6] == npc->state.integers[6] ? 1 : 2;
+        char record[128];
+        size_t length;
+
+        if (network->world == NULL || network->world->objects == NULL) return 0;
+        object = cg_map_objects_get(network->world->objects, npc->map_object);
+        if (object == NULL || object->fields[0] != 1 || object->fields[1] != npc->number) return 0;
+        npc->work_77c = 50;
+        if (row != 1 || column != 1) npc->state.integers[7] = directions[row][column];
+        if (!cg_world_protocol_action_record(object->number, object->fields[3], object->fields[4],
+                50, npc->state.integers[7], record, sizeof(record), &length) ||
+            !dispatch_character_event(network, pool, npc, object, 50, 0, record, length)) sent = 0;
+    }
+    if (actions == NULL || actions->selection == NULL || actions->state == NULL ||
+        actions->state->inventory == NULL || network->npc_messages == NULL ||
+        !cg_character_pool_pilot_plan(pool, owner->number, config,
+                                         actions->selection->maximum_items, &plan)) return 0;
+    inventory = actions->state->inventory;
+    messages = inventory->effects == NULL ? NULL : inventory->effects->messages;
+    factory = actions->selection->item_factory;
+    if (factory == NULL || cg_character_pool_items(pool) == NULL) return 0;
+    for (int i = 0; i < plan.count; ++i) {
+        slots[i] = -1;
+        for (size_t j = 0; j < network->count; ++j) {
+            if (network->connections[j].character_pool == pool &&
+                item_target_character(network, (int)j) == cg_character_pool_get(pool, plan.members[i])) {
+                slots[i] = (int)j;
+                break;
+            }
+        }
+    }
+    if (plan.action != CG_NPC_PILOT_EXCHANGE) {
+        const char *text = plan.action == CG_NPC_PILOT_NO_SPACE ?
+            cg_localized_message_get(messages, 1215) : cg_message_file_get(network->npc_messages,
+                plan.action == CG_NPC_PILOT_COMPLETE ? config->complete_message : config->request_message);
+        char request[512];
+
+        if (plan.action == CG_NPC_PILOT_REQUEST) {
+            int written;
+
+            if (text == NULL) return 0;
+            written = snprintf(request, sizeof(request), text, "");
+            if (written < 0 || (size_t)written >= sizeof(request)) return 0;
+            text = request;
+        }
+
+        for (int i = 0; i < plan.count; ++i) {
+            char packet[4144];
+            size_t length;
+
+            if (slots[i] < 0) continue;
+            if (plan.action == CG_NPC_PILOT_NO_SPACE) {
+                if (!cg_world_protocol_zd(text, packet, sizeof(packet), &length) ||
+                    !cg_login_network_emit(network, slots[i], packet, length)) sent = 0;
+            } else if (!pilot_message(network, slots[i], npc, text)) sent = 0;
+        }
+        return sent;
+    }
+    if (actions->selection->calculation == NULL || actions->state->status == NULL) return 0;
+    for (int i = 0; i < plan.count; ++i) {
+        int physical = plan.exchange_slots[i];
+        cg_character_runtime *member = cg_character_pool_get(pool, plan.members[i]);
+        cg_character_inventory_entry removed;
+        int number;
+        char text[512];
+        char packet[1048];
+        size_t length;
+        int written;
+        const char *name;
+
+        if (physical < 0) continue;
+        number = cg_character_pool_inventory_number(pool, member->number, 0, physical);
+        if (cg_character_pool_detach_inventory(pool, member->number, physical, &removed) != 1) return 0;
+        if (activation != NULL && activation->audited != NULL) {
+            activation->audited(activation->context, member, &removed.item, "AutoEventDel");
+        }
+        if (!cg_character_pool_release_item(pool, number)) return 0;
+        name = cg_character_item_display_name(&removed.item);
+        if (name == NULL) return 0;
+        written = snprintf(text, sizeof(text), cg_localized_message_get(messages, 526),
+                               name);
+        if (slots[i] >= 0) {
+            if (written < 0 || (size_t)written >= sizeof(text) ||
+                !cg_world_protocol_zd(text, packet, sizeof(packet), &length) ||
+                !cg_login_network_emit(network, slots[i], packet, length)) sent = 0;
+            if (!npc_send_physical_inventory(network, slots[i], network->connections[slots[i]].session.serial,
+                                                 &physical, 1, inventory)) sent = 0;
+        }
+    }
+    for (int i = 0; i < plan.count; ++i) {
+        cg_character_runtime *member = cg_character_pool_get(pool, plan.members[i]);
+        int number = cg_item_pool_generate(cg_character_pool_items(pool), factory, config->reward_item,
+                                              (uint32_t)network->current_time);
+        cg_character_inventory_entry *item = cg_item_pool_get(cg_character_pool_items(pool), number);
+        int limit = member->state.integers[32] < actions->selection->maximum_items ?
+                        member->state.integers[32] : actions->selection->maximum_items;
+        int physical = -1;
+        int start = walk_signed_value((uint32_t)member->inventory_page * 20u + 8u);
+
+        if (item == NULL) continue;
+        for (int j = start < 8 ? limit : start; j < limit; ++j) {
+            if (cg_character_pool_inventory_number(pool, member->number, 0, j) < 0) {
+                physical = j;
+                break;
+            }
+        }
+        for (int j = 8; physical < 0 && j < limit; ++j) {
+            if (cg_character_pool_inventory_number(pool, member->number, 0, j) < 0) {
+                physical = j;
+                break;
+            }
+        }
+        if (physical < 0 || !cg_character_pool_attach_inventory(pool, member->number, physical, number)) {
+            cg_character_pool_release_item(pool, number);
+            if (slots[i] >= 0 && !pilot_message(network, slots[i], npc,
+                    cg_localized_message_get(messages, 507))) sent = 0;
+            continue;
+        }
+        if (item->item.fields[63] != 0 && item->item.fields[16] != 0) {
+            if (!cg_character_pool_recalculate_login(pool, member->number,
+                                                        actions->selection->calculation)) return 0;
+            if (slots[i] >= 0 &&
+                (!cg_login_network_send_status_mask(network, slots[i], 0x7ff1c1e, actions->state->status) ||
+                 !cg_login_network_send_detail_mask(network, slots[i], -1))) sent = 0;
+            cg_login_network_character_party(network, member);
+        }
+        if (slots[i] >= 0) {
+            char text[512];
+            char packet[1048];
+            size_t length;
+            int written;
+            const char *name;
+
+            if (!npc_send_physical_inventory(network, slots[i], network->connections[slots[i]].session.serial,
+                                                 &physical, 1, inventory)) sent = 0;
+            if (config->reward_message > 0 && !pilot_message(network, slots[i], npc,
+                    cg_message_file_get(network->npc_messages, config->reward_message))) sent = 0;
+            name = cg_character_item_display_name(&item->item);
+            if (name == NULL) return 0;
+            written = snprintf(text, sizeof(text), cg_localized_message_get(messages, 525), name);
+            if (written < 0 || (size_t)written >= sizeof(text) ||
+                !cg_world_protocol_zd(text, packet, sizeof(packet), &length) ||
+                !cg_login_network_emit(network, slots[i], packet, length)) sent = 0;
+        }
+        if (activation != NULL && activation->audited != NULL) {
+            activation->audited(activation->context, member, &item->item, "AutoEventAdd");
+        }
+    }
+    return sent;
+}
+
 static int chat_has_handler(void *context, const cg_character_runtime *recipient)
 {
     chat_notifications *binding = context;
@@ -24360,6 +26105,8 @@ static int chat_has_handler(void *context, const cg_character_runtime *recipient
     if (recipient->state.integers[0] == 1) return 1;
     if (recipient->npc_definition != NULL) {
         return recipient->state.integers[0] == 25 || recipient->state.integers[0] == 29 ||
+               recipient->state.integers[0] == 40 || recipient->state.integers[0] == 42 ||
+               recipient->state.integers[0] == 44 ||
                recipient->state.integers[0] == 45;
     }
     return binding->base != NULL && binding->base->has_handler != NULL &&
@@ -24375,6 +26122,30 @@ static void chat_deliver(void *context, cg_character_runtime *recipient,
     size_t length;
     size_t slot;
 
+    if (recipient->npc_definition != NULL && recipient->state.integers[0] == 42) {
+        if (!pilot_talk(binding->network, binding->sender_slot, recipient)) binding->success = 0;
+        return;
+    }
+    if (recipient->npc_definition != NULL && recipient->state.integers[0] == 44) {
+        static const int names[3] = {848, 851, 852};
+        int mode = recipient->npc_mine_master.mode;
+        char text[256];
+        int written;
+
+        if (!npc_dialogue_reachable(recipient, sender) || sender->work_698 != 0) return;
+        if (mode < 0 || mode > 2) return;
+        written = snprintf(text, sizeof(text), cg_localized_message_get(binding->messages, 847),
+            recipient->npc_mine_name, cg_localized_message_get(binding->messages, names[mode]),
+            recipient->npc_mine_owner);
+        if (written < 0 || (size_t)written >= sizeof(text) ||
+            !cg_world_protocol_window(0, 1, 0, recipient->map_object, text, packet, sizeof(packet), &length) ||
+            !cg_login_network_emit(binding->network, binding->sender_slot, packet, length)) binding->success = 0;
+        return;
+    }
+    if (recipient->npc_definition != NULL && recipient->state.integers[0] == 40) {
+        cg_login_network_encounter_npc(binding->network, binding->sender_slot, recipient, 2);
+        return;
+    }
     if (recipient->npc_definition != NULL && recipient->state.integers[0] == 45) {
         if (npc_dialogue_reachable(recipient, sender) &&
             !house_master_send_status(binding->network, binding->sender_slot, recipient, sender)) binding->success = 0;
@@ -24431,6 +26202,124 @@ static void chat_deliver(void *context, cg_character_runtime *recipient,
         return;
     }
     if (!cg_login_network_emit(binding->network, (int)slot, packet, length)) binding->success = 0;
+}
+
+int cg_login_network_npc_talk_ready(void *context, int number)
+{
+    cg_login_network *network = context;
+    const cg_character_runtime *npc;
+    int kind;
+
+    if (network == NULL || network->npc_world_pool == NULL) return 0;
+    npc = cg_character_pool_get(network->npc_world_pool, number);
+    if (npc == NULL || npc->npc_definition == NULL) return 0;
+    kind = npc->state.integers[0];
+    return kind == 25 || kind == 29 || kind == 40 || kind == 42 || kind == 44 || kind == 45;
+}
+
+void cg_login_network_npc_talk(void *context, int number, cg_character_runtime *owner)
+{
+    cg_login_network *network = context;
+    cg_character_runtime *npc;
+    cg_character_chat_request request = {0};
+    chat_notifications binding = {0};
+    size_t slot;
+
+    if (network == NULL || network->connections == NULL || owner == NULL ||
+        !cg_login_network_npc_talk_ready(context, number) ||
+        cg_character_pool_get(network->npc_world_pool, owner->number) != owner) return;
+    for (slot = 0; slot < network->count; ++slot) {
+        if (network->connections[slot].character_pool == network->npc_world_pool &&
+            item_target_character(network, (int)slot) == owner) break;
+    }
+    if (slot == network->count) return;
+    npc = cg_character_pool_get(network->npc_world_pool, number);
+    binding.network = network;
+    binding.pool = network->npc_world_pool;
+    binding.base = network->chat == NULL ? NULL : network->chat->distribution;
+    binding.messages = network->chat == NULL ? NULL : network->chat->messages;
+    binding.sender_slot = (int)slot;
+    binding.success = 1;
+    request.mode = 1;
+    chat_deliver(&binding, npc, owner, &request);
+}
+
+static int npc_walk_event(void *context, int number, int *kind, int *event)
+{
+    cg_login_npc_walk_binding *binding = context;
+
+    return binding->base.character_event == NULL ? cg_character_pool_npc_event(binding->pool, number, kind, event) :
+        binding->base.character_event(binding->base.context, number, kind, event);
+}
+
+static void npc_walk_action(void *context, cg_character_runtime *owner, int event, int include_self)
+{
+    cg_login_npc_walk_binding *binding = context;
+
+    if (binding->base.broadcast_action != NULL) {
+        binding->base.broadcast_action(binding->base.context, owner, event, include_self);
+    } else cg_login_network_character_action(binding->network, owner, event, include_self);
+}
+
+static void npc_walk_broadcast(void *context, cg_character_runtime *owner, int32_t speed)
+{
+    cg_login_npc_walk_binding *binding = context;
+
+    if (binding->base.broadcast_walk != NULL) binding->base.broadcast_walk(binding->base.context, owner, speed);
+    else cg_login_network_character_walk(binding->network, owner, speed);
+}
+
+static int npc_walk_talk_ready(void *context, int number)
+{
+    cg_login_npc_walk_binding *binding = context;
+
+    return binding->base.talk_ready == NULL ? cg_login_network_npc_talk_ready(binding->network, number) :
+        binding->base.talk_ready(binding->base.context, number);
+}
+
+static void npc_walk_talk(void *context, int number, cg_character_runtime *owner)
+{
+    cg_login_npc_walk_binding *binding = context;
+
+    if (binding->base.talk != NULL) binding->base.talk(binding->base.context, number, owner);
+    else cg_login_network_npc_talk(binding->network, number, owner);
+}
+
+static void npc_walk_block(void *context, int number, cg_character_runtime *owner)
+{
+    cg_login_npc_walk_binding *binding = context;
+
+    binding->base.special_block(binding->base.context, number, owner);
+}
+
+int cg_login_network_bind_npc_walk(cg_login_npc_walk_binding *binding, cg_login_network *network,
+                                     cg_character_pool *pool, const cg_game_data *data,
+                                     const cg_character_walk_context *configuration)
+{
+    cg_login_npc_walk_binding pending = {0};
+
+    if (binding == NULL || network == NULL || network->world == NULL || data == NULL || data->maps == NULL ||
+        data->maps->maps == NULL || data->maps->tiles == NULL || network->world->maps != data->maps->maps ||
+        !cg_character_pool_uses_objects(pool, network->world->objects)) return 0;
+    if (configuration != NULL) pending.base = *configuration;
+    if ((pending.base.maps != NULL && pending.base.maps != data->maps->maps) ||
+        (pending.base.tiles != NULL && pending.base.tiles != data->maps->tiles) ||
+        (pending.base.talk_ready == NULL) != (pending.base.talk == NULL) ||
+        configuration == &binding->walk) return 0;
+    pending.network = network;
+    pending.pool = pool;
+    pending.walk = pending.base;
+    pending.walk.maps = data->maps->maps;
+    pending.walk.tiles = data->maps->tiles;
+    pending.walk.character_event = npc_walk_event;
+    pending.walk.broadcast_action = npc_walk_action;
+    pending.walk.broadcast_walk = npc_walk_broadcast;
+    pending.walk.talk_ready = npc_walk_talk_ready;
+    pending.walk.talk = npc_walk_talk;
+    pending.walk.special_block = pending.base.special_block == NULL ? NULL : npc_walk_block;
+    *binding = pending;
+    binding->walk.context = binding;
+    return 1;
 }
 
 static int chat_battle(void *context, cg_character_runtime *sender,

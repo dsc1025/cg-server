@@ -267,6 +267,8 @@ typedef struct cg_battle_dispatch_execution_context {
     cg_battle_action_fever_context *fever;
     cg_battle_skill_experience_context *experience;
     uint32_t current_time;
+    /* Keeps borrowed AI clocks current when the outer execution context is copied. */
+    uint32_t *time_mirror;
 } cg_battle_dispatch_execution_context;
 
 int cg_battle_dispatch_set_time(cg_battle_dispatch_execution_context *context, uint32_t current_time);

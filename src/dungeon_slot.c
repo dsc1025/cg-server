@@ -29,7 +29,44 @@ int cg_dungeon_slot_release(int *slots, size_t count, size_t index)
     return 1;
 }
 
-cg_map_result cg_dungeon_slot_publish(int *slots, size_t count, size_t index,
+static int reserve_slot(int *slots, size_t count, cg_map_registry *registry, size_t *index)
+{
+    int result;
+
+    if (!cg_map_registry_lock(registry)) return 0;
+    result = cg_dungeon_slot_reserve(slots, count, index);
+    cg_map_registry_unlock(registry);
+    return result;
+}
+
+static int release_slot(int *slots, size_t count, cg_map_registry *registry, size_t index)
+{
+    int result;
+
+    if (!cg_map_registry_lock(registry)) return 0;
+    result = cg_dungeon_slot_release(slots, count, index);
+    cg_map_registry_unlock(registry);
+    return result;
+}
+
+static void remove_map_slot(int *slots, cg_map_registry *registry, size_t index)
+{
+    if (!cg_map_registry_lock(registry)) return;
+    cg_map_registry_remove_dungeon(registry, index);
+    slots[index] = -1;
+    cg_map_registry_unlock(registry);
+}
+
+static void remove_warp_map_slot(int *slots, cg_map_registry *registry,
+                                    cg_map_warps *warps, int sequence, size_t index)
+{
+    if (!cg_map_registry_lock(registry)) return;
+    cg_map_warps_release_dungeon(warps, sequence, (int)index);
+    remove_map_slot(slots, registry, index);
+    cg_map_registry_unlock(registry);
+}
+
+static cg_map_result publish_slot(int *slots, size_t count, size_t index,
                                       cg_map_registry *registry, cg_map_file *map)
 {
     cg_map_result result;
@@ -46,7 +83,18 @@ cg_map_result cg_dungeon_slot_publish(int *slots, size_t count, size_t index,
     return CG_MAP_OK;
 }
 
-int cg_dungeon_slot_destroy(int *slots, size_t count, size_t index,
+cg_map_result cg_dungeon_slot_publish(int *slots, size_t count, size_t index,
+                                      cg_map_registry *registry, cg_map_file *map)
+{
+    cg_map_result result;
+
+    if (!cg_map_registry_lock(registry)) return CG_MAP_INVALID_ARGUMENT;
+    result = publish_slot(slots, count, index, registry, map);
+    cg_map_registry_unlock(registry);
+    return result;
+}
+
+static int destroy_slot(int *slots, size_t count, size_t index,
                              cg_map_registry *registry, cg_encounter_file *encounters,
                              cg_map_warps *warps)
 {
@@ -71,7 +119,7 @@ int cg_dungeon_slot_destroy(int *slots, size_t count, size_t index,
     return 1;
 }
 
-cg_map_result cg_dungeon_slots_destroy(int *slots, size_t count,
+static cg_map_result destroy_slots(int *slots, size_t count,
                                          cg_map_registry *registry,
                                          cg_encounter_file *encounters,
                                          cg_tech_area_table *areas, cg_map_warps *warps,
@@ -89,8 +137,7 @@ cg_map_result cg_dungeon_slots_destroy(int *slots, size_t count,
         (encounters->count != 0 && encounters->entries == NULL) ||
         (encounters->count > encounters->base_count && encounters->active == NULL) ||
         (areas->count != 0 && areas->entries == NULL) ||
-        warps->count > warps->capacity ||
-        (warps->capacity != 0 && warps->entries == NULL)) return CG_MAP_INVALID_ARGUMENT;
+        !cg_map_warps_valid(warps, registry)) return CG_MAP_INVALID_ARGUMENT;
     if (!cg_map_registry_dungeon_slots_valid(registry, slots, count)) return CG_MAP_INVALID_FORMAT;
     result = cg_encounter_file_release_sequence(encounters, config_id, sequence,
                                                   &released_encounters);
@@ -124,6 +171,40 @@ cg_map_result cg_dungeon_slots_destroy(int *slots, size_t count,
     return CG_MAP_OK;
 }
 
+int cg_dungeon_slot_destroy(int *slots, size_t count, size_t index,
+                             cg_map_registry *registry, cg_encounter_file *encounters,
+                             cg_map_warps *warps)
+{
+    int result;
+
+    if (!cg_map_registry_lock(registry)) return 0;
+    if (!cg_encounter_file_lock(encounters)) {
+        cg_map_registry_unlock(registry);
+        return 0;
+    }
+    result = destroy_slot(slots, count, index, registry, encounters, warps);
+    cg_encounter_file_unlock(encounters);
+    cg_map_registry_unlock(registry);
+    return result;
+}
+
+cg_map_result cg_dungeon_slots_destroy(int *slots, size_t count, cg_map_registry *registry,
+                                         cg_encounter_file *encounters, cg_tech_area_table *areas,
+                                         cg_map_warps *warps, int config_id, int sequence, size_t *removed)
+{
+    cg_map_result result;
+
+    if (!cg_map_registry_lock(registry)) return CG_MAP_INVALID_ARGUMENT;
+    if (!cg_encounter_file_lock(encounters)) {
+        cg_map_registry_unlock(registry);
+        return CG_MAP_INVALID_ARGUMENT;
+    }
+    result = destroy_slots(slots, count, registry, encounters, areas, warps, config_id, sequence, removed);
+    cg_encounter_file_unlock(encounters);
+    cg_map_registry_unlock(registry);
+    return result;
+}
+
 int cg_dungeon_slot_generate_template(int *slots, size_t slot_count,
                                        cg_map_registry *registry, int template_floor,
                                        const cg_encounter_file *encounters,
@@ -139,10 +220,10 @@ int cg_dungeon_slot_generate_template(int *slots, size_t slot_count,
         (encounters->count != 0 && encounters->entries == NULL)) return -1;
     source = cg_map_registry_find(registry, 0, template_floor);
     if (source == NULL) return -1;
-    if (!cg_dungeon_slot_reserve(slots, slot_count, &slot)) return 0;
+    if (!reserve_slot(slots, slot_count, registry, &slot)) return 0;
     if (slot > INT_MAX ||
         cg_map_file_clone_dungeon(source, (uint32_t)slot, &map) != CG_MAP_OK) {
-        cg_dungeon_slot_release(slots, slot_count, slot);
+        release_slot(slots, slot_count, registry, slot);
         return -1;
     }
     map->sequence = sequence;
@@ -157,17 +238,25 @@ int cg_dungeon_slot_generate_template(int *slots, size_t slot_count,
             }
         }
     }
-    if (cg_tech_area_clone_floor(areas, template_floor, sequence, (int)slot) < 0) {
+    if (!cg_map_registry_lock(registry)) {
         cg_map_file_free(map);
-        cg_dungeon_slot_release(slots, slot_count, slot);
+        release_slot(slots, slot_count, registry, slot);
+        return -1;
+    }
+    if (cg_tech_area_clone_floor(areas, template_floor, sequence, (int)slot) < 0) {
+        cg_map_registry_unlock(registry);
+        cg_map_file_free(map);
+        release_slot(slots, slot_count, registry, slot);
         return -1;
     }
     if (cg_dungeon_slot_publish(slots, slot_count, slot, registry, map) != CG_MAP_OK) {
         cg_tech_area_release_floor(areas, sequence, (int)slot);
+        cg_map_registry_unlock(registry);
         cg_map_file_free(map);
-        cg_dungeon_slot_release(slots, slot_count, slot);
+        release_slot(slots, slot_count, registry, slot);
         return -1;
     }
+    cg_map_registry_unlock(registry);
     *index = slot;
     return 1;
 }
@@ -219,28 +308,29 @@ int cg_dungeon_slot_prepare_fixed(int *slots, size_t slot_count, cg_map_registry
         (kind != CG_DUNGEON_NPC_FLOOR && kind != CG_DUNGEON_BOSS_FLOOR) ||
         !fixed_encounter_level(config, floor_count, &encounter_level)) return -1;
     if (!cg_dungeon_config_name(config, base_name, floor_count + 1, sizeof(name), name)) return -1;
-    if (!cg_dungeon_slot_reserve(slots, slot_count, &slot)) return 0;
+    if (!reserve_slot(slots, slot_count, registry, &slot)) return 0;
     if (slot > INT_MAX) {
-        cg_dungeon_slot_release(slots, slot_count, slot);
+        release_slot(slots, slot_count, registry, slot);
         return -1;
     }
     if (cg_dungeon_fixed_floor_create(kind, config, (uint32_t)slot, sequence, encounter_level,
                                         UINT16_MAX, name, border, random,
                                         &map) != CG_MAP_OK) {
-        cg_dungeon_slot_release(slots, slot_count, slot);
+        release_slot(slots, slot_count, registry, slot);
         return -1;
     }
     if (cg_dungeon_slot_publish(slots, slot_count, slot, registry, map) != CG_MAP_OK) {
         cg_map_file_free(map);
-        cg_dungeon_slot_release(slots, slot_count, slot);
+        release_slot(slots, slot_count, registry, slot);
         return -1;
     }
+    (void)cg_map_registry_save_dungeon(registry, slot);
     *out = map;
     *index = slot;
     return 1;
 }
 
-int cg_dungeon_slot_bind_fixed_encounter(cg_map_file *map, cg_dungeon_fixed_floor_kind kind,
+static int bind_fixed_encounter(cg_map_file *map, cg_dungeon_fixed_floor_kind kind,
                                           const cg_dungeon_config *config,
                                           cg_encounter_file *encounters, int floor_count)
 {
@@ -277,6 +367,31 @@ int cg_dungeon_slot_bind_fixed_encounter(cg_map_file *map, cg_dungeon_fixed_floo
     return 1;
 }
 
+int cg_dungeon_slot_bind_fixed_encounter(cg_map_file *map, cg_dungeon_fixed_floor_kind kind,
+                                          const cg_dungeon_config *config, cg_encounter_file *encounters,
+                                          int floor_count)
+{
+    int result;
+
+    if (!cg_encounter_file_lock(encounters)) return 0;
+    result = bind_fixed_encounter(map, kind, config, encounters, floor_count);
+    cg_encounter_file_unlock(encounters);
+    return result;
+}
+
+static int bind_published_fixed_encounter(cg_map_registry *registry, cg_map_file *map,
+                                            cg_dungeon_fixed_floor_kind kind,
+                                            const cg_dungeon_config *config,
+                                            cg_encounter_file *encounters, int floor_count)
+{
+    int result;
+
+    if (!cg_map_registry_lock(registry)) return 0;
+    result = cg_dungeon_slot_bind_fixed_encounter(map, kind, config, encounters, floor_count);
+    cg_map_registry_unlock(registry);
+    return result;
+}
+
 int cg_dungeon_slot_generate_fixed_map(int *slots, size_t slot_count, cg_map_registry *registry,
                                      cg_dungeon_fixed_floor_kind kind,
                                      const cg_dungeon_config *config,
@@ -295,16 +410,15 @@ int cg_dungeon_slot_generate_fixed_map(int *slots, size_t slot_count, cg_map_reg
                                             sequence, floor_count, base_name, border, random,
                                             &map, &slot);
     if (result != 1) return result;
-    if (!cg_dungeon_slot_bind_fixed_encounter(map, kind, config, encounters, floor_count)) {
-        cg_map_registry_remove_dungeon(registry, slot);
-        slots[slot] = -1;
+    if (!bind_published_fixed_encounter(registry, map, kind, config, encounters, floor_count)) {
+        remove_map_slot(slots, registry, slot);
         return -1;
     }
     *index = slot;
     return 1;
 }
 
-cg_map_result cg_dungeon_slot_connect_fixed(const cg_map_registry *registry,
+static cg_map_result connect_fixed(const cg_map_registry *registry,
                                              cg_dungeon_fixed_floor_kind kind,
                                              const cg_dungeon_config *config,
                                              size_t index, cg_map_warps *warps,
@@ -315,8 +429,7 @@ cg_map_result cg_dungeon_slot_connect_fixed(const cg_map_registry *registry,
     cg_map_warp connection = {0};
 
     if (registry == NULL || config == NULL || index == 0 || index > INT_MAX ||
-        warps == NULL || warps->count > warps->capacity ||
-        (warps->capacity != 0 && warps->entries == NULL) ||
+        warps == NULL || !cg_map_warps_valid(warps, registry) ||
         (kind != CG_DUNGEON_NPC_FLOOR && kind != CG_DUNGEON_BOSS_FLOOR)) {
         return CG_MAP_INVALID_ARGUMENT;
     }
@@ -350,6 +463,21 @@ cg_map_result cg_dungeon_slot_connect_fixed(const cg_map_registry *registry,
                               kind == CG_DUNGEON_BOSS_FLOOR);
 }
 
+cg_map_result cg_dungeon_slot_connect_fixed(const cg_map_registry *registry,
+                                             cg_dungeon_fixed_floor_kind kind,
+                                             const cg_dungeon_config *config,
+                                             size_t index, cg_map_warps *warps,
+                                             int destination_floor, int destination_x,
+                                             int destination_y)
+{
+    cg_map_result result;
+
+    if (!cg_map_registry_lock(registry)) return CG_MAP_INVALID_ARGUMENT;
+    result = connect_fixed(registry, kind, config, index, warps, destination_floor, destination_x, destination_y);
+    cg_map_registry_unlock(registry);
+    return result;
+}
+
 int cg_dungeon_slot_generate_npc_floor(int *slots, size_t slot_count,
                                         cg_map_registry *registry,
                                         const cg_dungeon_config *config,
@@ -369,8 +497,7 @@ int cg_dungeon_slot_generate_npc_floor(int *slots, size_t slot_count,
     *index = 0;
     if (config == NULL || config->fields[95] > 3 || encounters == NULL ||
         warps == NULL ||
-        warps->count > warps->capacity ||
-        (warps->capacity != 0 && warps->entries == NULL) ||
+        !cg_map_warps_valid(warps, registry) ||
         (encounters->count != 0 && encounters->entries == NULL)) return -1;
     create_npc = config->fields[95] == 1 || config->fields[95] == 3;
     if (create_npc && (hooks == NULL || hooks->create == NULL || hooks->destroy == NULL)) {
@@ -385,7 +512,7 @@ int cg_dungeon_slot_generate_npc_floor(int *slots, size_t slot_count,
     if (cg_dungeon_slot_connect_fixed(registry, CG_DUNGEON_NPC_FLOOR, config, slot, warps,
                                         destination_floor, destination_x,
                                         destination_y) != CG_MAP_OK) goto fail;
-    if (!cg_dungeon_slot_bind_fixed_encounter(map, CG_DUNGEON_NPC_FLOOR, config,
+    if (!bind_published_fixed_encounter(registry, map, CG_DUNGEON_NPC_FLOOR, config,
                                                encounters, floor_count)) {
         result = CG_DUNGEON_ENCOUNTER_FALLBACK;
         goto fail;
@@ -395,9 +522,7 @@ int cg_dungeon_slot_generate_npc_floor(int *slots, size_t slot_count,
 
 fail:
     if (create_npc) hooks->destroy(user, map);
-    cg_map_warps_release_dungeon(warps, sequence, (int)slot);
-    cg_map_registry_remove_dungeon(registry, slot);
-    slots[slot] = -1;
+    remove_warp_map_slot(slots, registry, warps, sequence, slot);
     return result;
 }
 
@@ -423,8 +548,7 @@ int cg_dungeon_slot_generate_boss_floor(int *slots, size_t slot_count,
     *index = 0;
     if (config == NULL || config->fields[94] == 0 || encounters == NULL ||
         border == NULL || random == NULL || warps == NULL ||
-        warps->count > warps->capacity ||
-        (warps->capacity != 0 && warps->entries == NULL) ||
+        !cg_map_warps_valid(warps, registry) ||
         (encounters->count != 0 && encounters->entries == NULL) ||
         hooks == NULL || hooks->create == NULL || hooks->destroy == NULL) return -1;
     result = cg_dungeon_slot_prepare_fixed(slots, slot_count, registry, CG_DUNGEON_BOSS_FLOOR,
@@ -452,7 +576,7 @@ int cg_dungeon_slot_generate_boss_floor(int *slots, size_t slot_count,
     connection.condition_flags[0] = 1;
     connection.condition_flags[1] = 1;
     if (cg_map_warps_add(warps, registry, &connection, sequence, 1) != CG_MAP_OK) goto fail;
-    if (!cg_dungeon_slot_bind_fixed_encounter(map, CG_DUNGEON_BOSS_FLOOR, config,
+    if (!bind_published_fixed_encounter(registry, map, CG_DUNGEON_BOSS_FLOOR, config,
                                                encounters, floor_count)) {
         result = CG_DUNGEON_ENCOUNTER_FALLBACK;
         goto fail;
@@ -462,9 +586,7 @@ int cg_dungeon_slot_generate_boss_floor(int *slots, size_t slot_count,
 
 fail:
     if (npc_attempted) hooks->destroy(user, map);
-    cg_map_warps_release_dungeon(warps, sequence, (int)slot);
-    cg_map_registry_remove_dungeon(registry, slot);
-    slots[slot] = -1;
+    remove_warp_map_slot(slots, registry, warps, sequence, slot);
     return result;
 }
 
@@ -481,8 +603,7 @@ int cg_dungeon_slot_generate_fixed(int *slots, size_t slot_count, cg_map_registr
     size_t slot;
     int result;
 
-    if (index == NULL || warps == NULL || warps->count > warps->capacity ||
-        (warps->capacity != 0 && warps->entries == NULL)) return -1;
+    if (index == NULL || warps == NULL || !cg_map_warps_valid(warps, registry)) return -1;
     result = cg_dungeon_slot_generate_fixed_map(slots, slot_count, registry, kind, config,
                                                  encounters, sequence, floor_count, base_name,
                                                  border, random, &slot);
@@ -519,13 +640,15 @@ int cg_dungeon_slot_generate_configured_template(int *slots, size_t slot_count,
         counter == NULL || sequence == NULL ||
         (runtime->count != 0 && runtime->entries == NULL) ||
         selected == NULL ||
-        warps->count > warps->capacity ||
-        (warps->capacity != 0 && warps->entries == NULL) ||
+        !cg_map_warps_valid(warps, registry) ||
         encounters->count > UINT16_MAX ||
         (encounters->count != 0 && encounters->entries == NULL)) return -1;
     if (!cg_dungeon_template_choose(config, random, &pending)) return -1;
     *selected = pending;
-    if (cg_dungeon_sequence_reserve(runtime, counter, sequence) != 1) return -1;
+    if (!cg_map_registry_lock(registry)) return -1;
+    result = cg_dungeon_sequence_reserve(runtime, counter, sequence);
+    cg_map_registry_unlock(registry);
+    if (result != 1) return -1;
     result = cg_dungeon_slot_generate_template(slots, slot_count, registry, pending.floor,
                                                 encounters, areas, *sequence, &slot);
     if (result != 1) return result;
@@ -584,12 +707,15 @@ int cg_dungeon_slot_generate_template_npc(int *slots, size_t slot_count,
     if (slot == 0) return result;
     *index = slot;
     if (result != 1) return result;
+    if (!cg_map_registry_lock(registry)) return -1;
     map = cg_map_registry_find(registry, 1, (int)slot);
-    if (!hooks->create(user, config, map, selected)) return -1;
-    return 1;
+    result = map != NULL && hooks->create(user, config, map, selected);
+    if (result) (void)cg_map_registry_save_dungeon(registry, slot);
+    cg_map_registry_unlock(registry);
+    return result ? 1 : -1;
 }
 
-int cg_dungeon_slot_destroy_template(int *slots, size_t slot_count, size_t index,
+static int destroy_template(int *slots, size_t slot_count, size_t index,
                                       cg_map_registry *registry, cg_tech_area_table *areas,
                                       cg_map_warps *warps)
 {
@@ -606,6 +732,18 @@ int cg_dungeon_slot_destroy_template(int *slots, size_t slot_count, size_t index
     cg_map_warps_release_dungeon(warps, sequence, (int)index);
     slots[index] = -1;
     return 1;
+}
+
+int cg_dungeon_slot_destroy_template(int *slots, size_t slot_count, size_t index,
+                                      cg_map_registry *registry, cg_tech_area_table *areas,
+                                      cg_map_warps *warps)
+{
+    int result;
+
+    if (!cg_map_registry_lock(registry)) return 0;
+    result = destroy_template(slots, slot_count, index, registry, areas, warps);
+    cg_map_registry_unlock(registry);
+    return result;
 }
 
 static int generate_ordinary_map(int *slots, size_t slot_count,
@@ -679,7 +817,7 @@ static int generate_ordinary_map(int *slots, size_t slot_count,
     old_encounter = context->encounter_index;
     context->encounter_index = (uint16_t)encounter;
     if (retry != NULL) *retry = 1;
-    if (!cg_dungeon_slot_reserve(slots, slot_count, &slot)) {
+    if (!reserve_slot(slots, slot_count, registry, &slot)) {
         cg_encounter_file_release_dungeon(encounters, encounter);
         context->encounter_index = old_encounter;
         return 0;
@@ -687,7 +825,7 @@ static int generate_ordinary_map(int *slots, size_t slot_count,
     if (slot > INT_MAX ||
         cg_map_file_create_dungeon((uint32_t)slot, (uint16_t)width, (uint16_t)height,
                                    &map) != CG_MAP_OK) {
-        cg_dungeon_slot_release(slots, slot_count, slot);
+        release_slot(slots, slot_count, registry, slot);
         cg_encounter_file_release_dungeon(encounters, encounter);
         context->encounter_index = old_encounter;
         return -1;
@@ -719,11 +857,12 @@ static int generate_ordinary_map(int *slots, size_t slot_count,
     if (result != 1) {
         context->map = NULL;
         cg_map_file_free(map);
-        cg_dungeon_slot_release(slots, slot_count, slot);
+        release_slot(slots, slot_count, registry, slot);
         cg_encounter_file_release_dungeon(encounters, encounter);
         context->encounter_index = old_encounter;
         return result;
     }
+    (void)cg_map_registry_save_dungeon(registry, slot);
     *index = slot;
     return 1;
 }
@@ -759,8 +898,7 @@ int cg_dungeon_slot_generate_ordinary_retry(int *slots, size_t slot_count,
 {
     int failures;
 
-    if (index == NULL || warps == NULL || warps->count > warps->capacity ||
-        (warps->capacity != 0 && warps->entries == NULL)) return -1;
+    if (index == NULL || warps == NULL || !cg_map_warps_valid(warps, registry)) return -1;
     for (failures = 0; failures < 11; ++failures) {
         size_t slot;
         int retry;
@@ -844,8 +982,7 @@ int cg_dungeon_slot_generate_ordinary(int *slots, size_t slot_count, cg_map_regi
     uint16_t old_encounter;
     int result;
 
-    if (context == NULL || index == NULL || warps == NULL || warps->count > warps->capacity ||
-        (warps->capacity != 0 && warps->entries == NULL)) return -1;
+    if (context == NULL || index == NULL || warps == NULL || !cg_map_warps_valid(warps, registry)) return -1;
     old_encounter = context->encounter_index;
     result = cg_dungeon_slot_generate_ordinary_map(slots, slot_count, registry, config,
                                                     encounters, sequence, floor_index, plan,
@@ -884,7 +1021,7 @@ static int ordinary_connection_valid(const cg_map_registry *registry,
            cg_map_registry_find(registry, 1, (int)context->map->id) == context->map;
 }
 
-cg_map_result cg_dungeon_slot_connect_ordinary(const cg_map_registry *registry,
+static cg_map_result connect_ordinary(const cg_map_registry *registry,
                                                 const cg_dungeon_config *config,
                                                 const cg_dungeon_plan *plan,
                                                 const cg_dungeon_floor_context *context,
@@ -921,7 +1058,23 @@ cg_map_result cg_dungeon_slot_connect_ordinary(const cg_map_registry *registry,
     return cg_map_warps_add(warps, registry, &connection, context->map->sequence, 1);
 }
 
-cg_map_result cg_dungeon_slot_connect_exit(const cg_map_registry *registry,
+cg_map_result cg_dungeon_slot_connect_ordinary(const cg_map_registry *registry,
+                                                const cg_dungeon_config *config,
+                                                const cg_dungeon_plan *plan,
+                                                const cg_dungeon_floor_context *context,
+                                                int floor_index, cg_map_warps *warps,
+                                                int previous_floor, int previous_x,
+                                                int previous_y)
+{
+    cg_map_result result;
+
+    if (!cg_map_registry_lock(registry)) return CG_MAP_INVALID_ARGUMENT;
+    result = connect_ordinary(registry, config, plan, context, floor_index, warps, previous_floor, previous_x, previous_y);
+    cg_map_registry_unlock(registry);
+    return result;
+}
+
+static cg_map_result connect_exit(const cg_map_registry *registry,
                                             const cg_dungeon_config *config,
                                             const cg_dungeon_plan *plan,
                                             const cg_dungeon_floor_context *context,
@@ -949,4 +1102,18 @@ cg_map_result cg_dungeon_slot_connect_exit(const cg_map_registry *registry,
     if (connection.source_image > 200000) connection.source_image -= 200000;
     if (connection.destination_image > 200000) connection.destination_image -= 200000;
     return cg_map_warps_add(warps, registry, &connection, context->map->sequence, 1);
+}
+
+cg_map_result cg_dungeon_slot_connect_exit(const cg_map_registry *registry,
+                                            const cg_dungeon_config *config,
+                                            const cg_dungeon_plan *plan,
+                                            const cg_dungeon_floor_context *context,
+                                            int floor_index, cg_map_warps *warps)
+{
+    cg_map_result result;
+
+    if (!cg_map_registry_lock(registry)) return CG_MAP_INVALID_ARGUMENT;
+    result = connect_exit(registry, config, plan, context, floor_index, warps);
+    cg_map_registry_unlock(registry);
+    return result;
 }

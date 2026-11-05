@@ -47,6 +47,7 @@ int cg_battle_entry_watch(int number, const cg_battle_entry_context *context, in
     if (owner == NULL) return 6;
     for (i = 0; i < 5; ++i) {
         entry = &context->battle->roster.entries[0][i];
+        if (context->battle->exits[0][i].stage != 0) continue;
         if (cg_battle_character_read(context->characters, entry->character, &view) == 1) continue;
         cg_battle_entry_reset(entry);
         entry->character = number;
@@ -436,11 +437,18 @@ int cg_battle_entry_begin(int number, int side, int preferred_slot,
     cg_battle_guild_context guild = {0};
     cg_character_runtime *owner;
     int status;
+    int pending_side;
+    int pending_slot;
 
     if (context == NULL || context->battle == NULL || context->characters == NULL || context->actors == NULL ||
         context->characters->characters != context->actors->characters || slot == NULL ||
         side < 0 || side > 1 || !context->battle->active ||
         cg_battle_character_read(context->characters, number, &view) != 1) return 6;
+    for (pending_side = 0; pending_side < 2; ++pending_side) {
+        for (pending_slot = 0; pending_slot < 10; ++pending_slot) {
+            if (context->battle->exits[pending_side][pending_slot].stage != 0) return -1;
+        }
+    }
     if (context->battle->type == 2 && view.kind == 1 &&
         (context->duel == NULL || context->duel->battle_type != 2)) return 6;
     if (view.kind == 1 && (context->battle->skill_flags & UINT32_C(0x10)) != 0 && context->guild == NULL)

@@ -99,7 +99,7 @@ int cg_battle_magic_attack_skill_dispatch(int character, const cg_battle_magic_e
                                             cg_battle_magic_attack_command_result *result);
 
 /* Per-target ec650 phase through calculated damage, before ec040 HP application.
-   position_values is the shared twenty-position turn array; treatment rates in
+   position_values is the shared twenty-position action hit-count array; treatment rates in
    calculation retain their values across targets. Returns 1 calculated, 0 absent,
    -1 invalid; earlier counters/random draws are retained on error. */
 int cg_battle_magic_calculate_target(int position, const cg_battle_magic_start_result *started,

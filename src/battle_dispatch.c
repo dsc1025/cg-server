@@ -457,6 +457,7 @@ int cg_battle_dispatch_step(cg_battle_turn_order *order, size_t index,
     cg_battle_capture_context bound_capture;
     cg_battle_capture_execution_context bound_capture_execution;
     cg_battle_heal_execution_context bound_heal;
+    char bound_heal_name[33];
     cg_battle_direct_death_context bound_direct_death;
     cg_battle_steal_execution_context bound_steal;
     cg_battle_steal_start_context bound_steal_start;
@@ -466,6 +467,10 @@ int cg_battle_dispatch_step(cg_battle_turn_order *order, size_t index,
     cg_battle_magic_execution_context bound_magic;
     cg_battle_magic_calculation_context bound_magic_calculation;
     cg_battle_magic_start_context bound_magic_start;
+    cg_battle_magic_weapon bound_magic_weapon;
+    cg_battle_magic_equipment_context bound_magic_equipment;
+    cg_battle_equipment_protection_context bound_magic_protection;
+    char bound_magic_name[33];
     cg_battle_support_context bound_support;
     cg_battle_revive_context bound_revive;
     cg_battle_support_context bound_revive_command;
@@ -571,6 +576,8 @@ int cg_battle_dispatch_step(cg_battle_turn_order *order, size_t index,
          dispatch->item->capture_execution->output != dispatch->output)) return -1;
     if (dispatch->erosion != NULL && dispatch->erosion->hit_counts != context->hit_counts) return -1;
     if (dispatch->banish != NULL && dispatch->banish->hit_counts != context->hit_counts) return -1;
+    if (dispatch->magic != NULL && (dispatch->magic->calculation == NULL ||
+        dispatch->magic->calculation->position_values != context->hit_counts)) return -1;
     if (dispatch->treatment != NULL && (dispatch->treatment->fever == NULL ||
         dispatch->treatment->fever->action != action || dispatch->treatment_hits != context->hit_counts)) return -1;
     if (experience != NULL && (experience->updates != context->finish->updates.positions ||
@@ -627,8 +634,32 @@ int cg_battle_dispatch_step(cg_battle_turn_order *order, size_t index,
         bound_magic_calculation = *bound_magic.calculation;
         bound_magic_start = *bound_magic_calculation.start;
         bound_magic_start.animation = *context->open->begin->animation;
+        if (bound_magic_start.caster_name == NULL &&
+            (action->battle->magic_flags & UINT32_C(0x10)) != 0 && action->battle->magic_duration > 0) {
+            cg_battle_ai_actor caster;
+
+            if (cg_battle_ai_read_actor(order->actions[index].character,
+                context->open->begin->weapons, &caster) != 1) return -1;
+            memcpy(bound_magic_name, caster.name, 32);
+            bound_magic_name[32] = '\0';
+            bound_magic_start.caster_name = bound_magic_name;
+        }
+        bound_magic_weapon.animation = *context->open->begin->animation;
+        if (cg_battle_magic_weapon_read(order->actions[index].character,
+            context->open->begin->weapons, &bound_magic_weapon) != 1) return -1;
+        bound_magic_calculation.weapon = &bound_magic_weapon;
         bound_magic_calculation.start = &bound_magic_start;
         bound_magic.calculation = &bound_magic_calculation;
+        if (bound_magic.equipment != NULL && bound_magic.equipment->protection != NULL &&
+            context->finish->fever != NULL) {
+            uint32_t now = context->finish->fever->current_time;
+
+            bound_magic_equipment = *bound_magic.equipment;
+            bound_magic_protection = *bound_magic_equipment.protection;
+            bound_magic_protection.current_time = now <= INT32_MAX ? (int32_t)now : -1 - (int32_t)(UINT32_MAX - now);
+            bound_magic_equipment.protection = &bound_magic_protection;
+            bound_magic.equipment = &bound_magic_equipment;
+        }
         bound_dispatch.magic = &bound_magic;
     }
     if (dispatch->steal != NULL && dispatch->steal->start != NULL) {
@@ -661,6 +692,16 @@ int cg_battle_dispatch_step(cg_battle_turn_order *order, size_t index,
     if (dispatch->heal != NULL) {
         bound_heal = *dispatch->heal;
         bound_heal.animation = *context->open->begin->animation;
+        if (bound_heal.caster_name == NULL &&
+            (action->battle->magic_flags & UINT32_C(0x10)) != 0 && action->battle->magic_duration > 0) {
+            cg_battle_ai_actor caster;
+
+            if (cg_battle_ai_read_actor(order->actions[index].character,
+                context->open->begin->weapons, &caster) != 1) return -1;
+            memcpy(bound_heal_name, caster.name, 32);
+            bound_heal_name[32] = '\0';
+            bound_heal.caster_name = bound_heal_name;
+        }
         bound_dispatch.heal = &bound_heal;
     }
     if (dispatch->status_skill != NULL && dispatch->status_skill->command != NULL) {
@@ -1131,6 +1172,7 @@ int cg_battle_dispatch_set_time(cg_battle_dispatch_execution_context *context, u
     action = context->turn->step->finish->action;
     if (action == NULL || context->fever->action != action || action->experience != context->experience) return 0;
     context->current_time = current_time;
+    if (context->time_mirror != NULL) *context->time_mirror = current_time;
     context->fever->current_time = current_time;
     if (context->experience != NULL) context->experience->current_time = current_time;
     return 1;
@@ -1139,14 +1181,16 @@ int cg_battle_dispatch_set_time(cg_battle_dispatch_execution_context *context, u
 int cg_battle_dispatch_bind_ai_clock(cg_battle_dispatch_execution_context *context, cg_battle_ai_context *ai)
 {
     const cg_battle_action_context *action;
+    uint32_t *clock;
 
     if (context == NULL || ai == NULL || context->turn == NULL || context->turn->step == NULL ||
-        context->turn->step->finish == NULL ||
-        (ai->clock != NULL && ai->clock != &context->current_time)) return 0;
+        context->turn->step->finish == NULL) return 0;
+    clock = context->time_mirror != NULL ? context->time_mirror : &context->current_time;
+    if (ai->clock != NULL && ai->clock != clock && ai->clock != &context->current_time) return 0;
     action = context->turn->step->finish->action;
     if (action == NULL || action->targets == NULL || ai->battle != action->battle ||
         ai->characters != action->targets->characters || ai->actors != action->targets->actors) return 0;
-    ai->clock = &context->current_time;
+    ai->clock = clock;
     return 1;
 }
 

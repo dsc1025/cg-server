@@ -64,8 +64,11 @@ typedef struct {
 int cg_battle_exit_detach(int number, const cg_battle_exit_context *context, cg_battle_exit_result *result);
 /* Player/pet c34e0 with the remaining restore/recalculate/notify phases, without
    BattleExitEvent Lua. Each matching side completes before the next side scans.
-   Returns as detach; errors retain earlier state and queued notifications. */
+   Returns as detach; errors retain earlier state and queued notifications.
+   Player exits retain completed phases in the battle for retries after roster removal. */
 int cg_battle_exit_complete(int number, const cg_battle_exit_context *context, cg_battle_exit_result *result);
+/* char_login logout prefix: duel escape accounting and mode-6 fame before c34e0. */
+int cg_battle_exit_logout(int number, const cg_battle_exit_context *context, cg_battle_exit_result *result);
 
 typedef struct {
     const cg_battle_exit_context *exit;
@@ -73,6 +76,7 @@ typedef struct {
     const char *message;
     int (*text)(void *context, int character, const char *message);
     void *context;
+    int (*leave_party)(void *context, int character);
 } cg_battle_withdraw_context;
 
 /* c6370: complete actor exit, leave party, then send the configured notice. */
@@ -110,7 +114,7 @@ typedef struct {
     void *context;
 } cg_battle_encounter_failure_context;
 
-/* cd7d0 failure tail: clear actors, release battle resources, then OaHi mode 0. */
+/* cd7d0 failure tail: clear actors, release battle resources, then dAgg category 0. */
 int cg_battle_exit_encounter_failed(const cg_battle_encounter_presentation_context *presentation,
                                        const cg_battle_encounter_failure_context *context);
 /* ccee0 after duel preparation: enter both parties, then notify or clear and

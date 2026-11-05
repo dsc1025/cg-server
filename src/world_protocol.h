@@ -281,6 +281,8 @@ int cg_world_protocol_titles(const cg_world_title titles[48], char *output,
                                 size_t capacity, size_t *length);
 int cg_world_protocol_oahi(int32_t first, int32_t second, char *output,
                             size_t capacity, size_t *length);
+int cg_world_protocol_battle_resource(int32_t category, uint32_t resource, char *output,
+                                         size_t capacity, size_t *length);
 int cg_world_protocol_entry_flags(int32_t flags, char *output,
                                     size_t capacity, size_t *length);
 int cg_world_protocol_wib(int32_t value, char *output, size_t capacity, size_t *length);

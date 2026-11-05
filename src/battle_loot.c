@@ -187,11 +187,11 @@ int cg_battle_loot_assign(int number, const cg_battle_loot_context *context)
 static int loot_holder_valid(cg_character_pool *characters, int holder)
 {
     const cg_character_pet_slot *pet;
-    size_t capacity = cg_character_pool_capacity(characters);
+    size_t pet_base = cg_character_pool_pet_number_base(characters);
 
     if (holder < 0) return 0;
-    if ((size_t)holder < capacity) return cg_character_pool_get(characters, holder) != NULL;
-    if ((size_t)holder - capacity >= 2751) return 0;
+    if (cg_character_pool_get(characters, holder) != NULL) return 1;
+    if ((size_t)holder < pet_base || (size_t)holder - pet_base >= 2751) return 0;
     pet = cg_character_pool_get_pet(characters, holder);
     return pet != NULL && pet->pet.fields[0] == 3;
 }

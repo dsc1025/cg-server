@@ -4,6 +4,48 @@
 #include <limits.h>
 #include <stdlib.h>
 
+void cg_dungeon_workspace_free(cg_dungeon_workspace *workspace)
+{
+    if (workspace == NULL) return;
+    free(workspace->context.room_kinds);
+    free(workspace->rooms);
+    free(workspace->links);
+    free(workspace->visited);
+    free(workspace);
+}
+
+cg_map_result cg_dungeon_workspace_create(size_t capacity, cg_dungeon_random *random,
+                                            cg_dungeon_mt_random *shuffle_random,
+                                            cg_dungeon_workspace **out)
+{
+    cg_dungeon_workspace *workspace;
+
+    if (out == NULL) return CG_MAP_INVALID_ARGUMENT;
+    *out = NULL;
+    if (capacity < 20 || capacity > 1019 || random == NULL || random->state == 0 ||
+        random->state >= 2147483647u || shuffle_random == NULL || shuffle_random->index > 624) {
+        return CG_MAP_INVALID_ARGUMENT;
+    }
+    workspace = calloc(1, sizeof(*workspace));
+    if (workspace == NULL) return CG_MAP_NO_MEMORY;
+    workspace->rooms = calloc(capacity, sizeof(*workspace->rooms));
+    workspace->links = calloc(capacity, sizeof(*workspace->links));
+    workspace->visited = calloc(capacity, sizeof(*workspace->visited));
+    workspace->context.room_kinds = calloc(capacity, sizeof(*workspace->context.room_kinds));
+    if (workspace->rooms == NULL || workspace->links == NULL || workspace->visited == NULL ||
+        workspace->context.room_kinds == NULL) {
+        cg_dungeon_workspace_free(workspace);
+        return CG_MAP_NO_MEMORY;
+    }
+    workspace->capacity = capacity;
+    workspace->visited_capacity = capacity;
+    workspace->context.rooms = workspace->rooms;
+    workspace->context.random = random;
+    workspace->context.shuffle_random = shuffle_random;
+    *out = workspace;
+    return CG_MAP_OK;
+}
+
 cg_map_result cg_map_data_load(const cg_map_data_paths *paths, size_t tech_area_reserve,
                                 size_t npc_reserve,
                                 cg_encounter_dungeon_lookup lookup, void *context,
@@ -91,6 +133,30 @@ static int generate_queued_dungeon(void *user, const cg_dungeon_config *config)
     return job->generated;
 }
 
+cg_map_result cg_map_data_generate_config(cg_dungeon_generation_job *job, int config_id)
+{
+    const cg_dungeon_config *config;
+
+    if (job == NULL) return CG_MAP_INVALID_ARGUMENT;
+    job->result = CG_MAP_INVALID_ARGUMENT;
+    job->generated = 0;
+    job->registered = 0;
+    job->box_registered = 0;
+    if (job->data == NULL || job->data->maps == NULL || job->data->dungeon_configs == NULL ||
+        (job->data->dungeon_configs->count != 0 && job->data->dungeon_configs->entries == NULL) ||
+        job->workspace == NULL || job->slots == NULL || job->entries == NULL ||
+        job->boxes == NULL || job->counter == NULL || job->base_name == NULL ||
+        job->hooks == NULL) return job->result;
+    config = cg_dungeon_config_find(job->data->dungeon_configs, config_id);
+    if (config == NULL) {
+        job->result = CG_MAP_INVALID_FORMAT;
+        job->generated = -1;
+        return job->result;
+    }
+    generate_queued_dungeon(job, config);
+    return job->result;
+}
+
 int cg_map_data_generate_queued(cg_dungeon_generation_job *job, int *queue, size_t count,
                                   size_t *cursor, int *current_config_id, int other_config_id)
 {
@@ -134,8 +200,7 @@ int cg_map_data_generate_specials(cg_map_data *data, int *slots, size_t slot_cou
         slot_count > (size_t)INT_MAX + 1 || workspace->plan.floor_count <= 0 ||
         (data->encounters->count != 0 && data->encounters->entries == NULL) ||
         (data->tech_areas->count != 0 && data->tech_areas->entries == NULL) ||
-        data->warps->count > data->warps->capacity ||
-        (data->warps->capacity != 0 && data->warps->entries == NULL)) return -1;
+        !cg_map_warps_valid(data->warps, data->maps)) return -1;
     context = &workspace->context;
     if (context->map == NULL || context->map->id > INT_MAX ||
         cg_map_registry_find(data->maps, 1, (int)context->map->id) != context->map ||
@@ -227,8 +292,7 @@ cg_map_result cg_map_data_generate_ordinary(cg_map_data *data, int *slots, size_
         workspace->visited_capacity < workspace->capacity ||
         (data->encounters->count != 0 && data->encounters->entries == NULL) ||
         (data->tech_areas->count != 0 && data->tech_areas->entries == NULL) ||
-        data->warps->count > data->warps->capacity ||
-        (data->warps->capacity != 0 && data->warps->entries == NULL)) return CG_MAP_INVALID_ARGUMENT;
+        !cg_map_warps_valid(data->warps, data->maps)) return CG_MAP_INVALID_ARGUMENT;
     if (config->fields[94] != 0 &&
         (hooks->fixed_hooks == NULL || hooks->fixed_hooks->create == NULL ||
          hooks->fixed_hooks->destroy == NULL)) return CG_MAP_INVALID_ARGUMENT;
@@ -246,7 +310,10 @@ cg_map_result cg_map_data_generate_ordinary(cg_map_data *data, int *slots, size_
     *hooks->specials = (cg_dungeon_special_floors){0};
     runtime.entries = entries;
     runtime.count = count;
-    if (cg_dungeon_sequence_reserve(&runtime, counter, &workspace->sequence) != 1) {
+    if (!cg_map_registry_lock(data->maps)) return CG_MAP_INVALID_ARGUMENT;
+    result = cg_dungeon_sequence_reserve(&runtime, counter, &workspace->sequence);
+    cg_map_registry_unlock(data->maps);
+    if (result != 1) {
         return CG_MAP_INVALID_FORMAT;
     }
     if (workspace->sequence == -1 ||
@@ -271,6 +338,7 @@ cg_map_result cg_map_data_generate_ordinary(cg_map_data *data, int *slots, size_
                      counter, config, workspace, base_name, condition_item, hooks->messages,
                      hooks->fixed_hooks, hooks->template_hooks, user, now, hooks->specials);
     }
+    if (result == 1 && hooks->complete != NULL && !hooks->complete(user, config, workspace)) result = -1;
     *generated = result;
     return cg_map_data_finish_dungeon(data, entries, count, boxes, config, &workspace->plan,
                                         workspace->sequence, now, result != 1, registered,
@@ -325,13 +393,15 @@ int cg_map_data_generate_template(cg_map_data *data, int *slots, size_t slot_cou
     if (*index != 0) {
         const char *name = cg_message_file_get(messages, 854 + selected->family);
 
+        if (!cg_map_registry_lock(data->maps)) return -1;
         *registered = cg_dungeon_runtime_register_template(entries, count, config,
                           *sequence, outside_x, outside_y, name, now, result != 1);
+        cg_map_registry_unlock(data->maps);
     }
     return result;
 }
 
-cg_map_result cg_map_data_finish_dungeon(cg_map_data *data,
+static cg_map_result finish_dungeon(cg_map_data *data,
                                           cg_dungeon_runtime_entry *entries, size_t count,
                                           cg_item_box_runtime *boxes,
                                           const cg_dungeon_config *config,
@@ -341,24 +411,26 @@ cg_map_result cg_map_data_finish_dungeon(cg_map_data *data,
 {
     size_t released;
 
-    if (data == NULL || data->encounters == NULL || entries == NULL || boxes == NULL ||
+    if (data == NULL || data->maps == NULL || data->encounters == NULL || entries == NULL || boxes == NULL ||
         config == NULL || plan == NULL || registered == NULL || box_registered == NULL ||
         (boxes->count != 0 && boxes->entries == NULL) ||
         (data->encounters->count != 0 && data->encounters->entries == NULL)) {
         return CG_MAP_INVALID_ARGUMENT;
     }
     *box_registered = 0;
+    if (!cg_map_registry_lock(data->maps)) return CG_MAP_INVALID_ARGUMENT;
     if (!failed && config->fields[51] > 0) {
         *box_registered = cg_item_box_runtime_register(boxes, config->fields[51], sequence);
     }
     *registered = cg_dungeon_runtime_register_result(entries, count, config, plan,
                                                         sequence, now, failed);
+    cg_map_registry_unlock(data->maps);
     if (!failed) return CG_MAP_OK;
     return cg_encounter_file_release_sequence(data->encounters, config->fields[0],
                                                 sequence, &released);
 }
 
-cg_map_result cg_map_data_release_dungeon(cg_map_data *data, int *slots, size_t slot_count,
+static cg_map_result release_dungeon(cg_map_data *data, int *slots, size_t slot_count,
                                            cg_item_box_runtime *boxes,
                                            cg_dungeon_runtime_entry *entry, size_t *removed)
 {
@@ -381,7 +453,7 @@ cg_map_result cg_map_data_release_dungeon(cg_map_data *data, int *slots, size_t 
     return CG_MAP_OK;
 }
 
-cg_map_result cg_map_data_tick_dungeons(cg_map_data *data, int *slots, size_t slot_count,
+static cg_map_result tick_dungeons(cg_map_data *data, int *slots, size_t slot_count,
                                          cg_item_box_runtime *boxes,
                                          cg_dungeon_runtime_entry *entries, size_t count,
                                          int32_t now, const cg_dungeon_lifecycle_hooks *hooks,
@@ -399,8 +471,7 @@ cg_map_result cg_map_data_tick_dungeons(cg_map_data *data, int *slots, size_t sl
         (data->encounters->count != 0 && data->encounters->entries == NULL) ||
         (data->encounters->count > data->encounters->base_count && data->encounters->active == NULL) ||
         (data->tech_areas->count != 0 && data->tech_areas->entries == NULL) ||
-        data->warps->count > data->warps->capacity ||
-        (data->warps->capacity != 0 && data->warps->entries == NULL)) return CG_MAP_INVALID_ARGUMENT;
+        !cg_map_warps_valid(data->warps, data->maps)) return CG_MAP_INVALID_ARGUMENT;
     if (!cg_map_registry_dungeon_slots_valid(data->maps, slots, slot_count)) {
         return CG_MAP_INVALID_FORMAT;
     }
@@ -417,6 +488,10 @@ cg_map_result cg_map_data_tick_dungeons(cg_map_data *data, int *slots, size_t sl
             cg_map_result result;
 
             hooks->evacuate(user, &entries[i]);
+            if (hooks->cleanup != NULL && !hooks->cleanup(hooks->cleanup_context, &entries[i])) {
+                *released = completed;
+                return CG_MAP_INVALID_FORMAT;
+            }
             result = cg_map_data_release_dungeon(data, slots, slot_count, boxes, &entries[i],
                                                    &maps_removed);
             if (result != CG_MAP_OK) {
@@ -428,6 +503,65 @@ cg_map_result cg_map_data_tick_dungeons(cg_map_data *data, int *slots, size_t sl
     }
     *released = completed;
     return CG_MAP_OK;
+}
+
+static int lock_dungeon_state(cg_map_data *data)
+{
+    if (data == NULL || !cg_map_registry_lock(data->maps)) return 0;
+    if (!cg_encounter_file_lock(data->encounters)) {
+        cg_map_registry_unlock(data->maps);
+        return 0;
+    }
+    return 1;
+}
+
+static void unlock_dungeon_state(cg_map_data *data)
+{
+    cg_encounter_file_unlock(data->encounters);
+    cg_map_registry_unlock(data->maps);
+}
+
+cg_map_result cg_map_data_finish_dungeon(cg_map_data *data,
+                                          cg_dungeon_runtime_entry *entries, size_t count,
+                                          cg_item_box_runtime *boxes,
+                                          const cg_dungeon_config *config,
+                                          const cg_dungeon_plan *plan, int sequence,
+                                          int32_t now, int failed, int *registered,
+                                          int *box_registered)
+{
+    cg_map_result result;
+
+    if (!lock_dungeon_state(data)) return CG_MAP_INVALID_ARGUMENT;
+    result = finish_dungeon(data, entries, count, boxes, config, plan, sequence,
+                                now, failed, registered, box_registered);
+    unlock_dungeon_state(data);
+    return result;
+}
+
+cg_map_result cg_map_data_release_dungeon(cg_map_data *data, int *slots, size_t slot_count,
+                                           cg_item_box_runtime *boxes,
+                                           cg_dungeon_runtime_entry *entry, size_t *removed)
+{
+    cg_map_result result;
+
+    if (!lock_dungeon_state(data)) return CG_MAP_INVALID_ARGUMENT;
+    result = release_dungeon(data, slots, slot_count, boxes, entry, removed);
+    unlock_dungeon_state(data);
+    return result;
+}
+
+cg_map_result cg_map_data_tick_dungeons(cg_map_data *data, int *slots, size_t slot_count,
+                                         cg_item_box_runtime *boxes,
+                                         cg_dungeon_runtime_entry *entries, size_t count,
+                                         int32_t now, const cg_dungeon_lifecycle_hooks *hooks,
+                                         void *user, size_t *released)
+{
+    cg_map_result result;
+
+    if (!lock_dungeon_state(data)) return CG_MAP_INVALID_ARGUMENT;
+    result = tick_dungeons(data, slots, slot_count, boxes, entries, count, now, hooks, user, released);
+    unlock_dungeon_state(data);
+    return result;
 }
 
 cg_map_result cg_map_data_create_houses(cg_map_data *data, cg_house_rooms *rooms,

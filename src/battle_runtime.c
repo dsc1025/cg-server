@@ -18,6 +18,7 @@ int cg_battle_runtime_initialize_pool(cg_battle_runtime *battles, size_t count,
     if (battles == NULL || count == 0 || count > INT_MAX) return 0;
     for (number = 0; number < count; ++number) {
         battles[number] = (cg_battle_runtime){0};
+        battles[number].number = (int)number;
         if (pooled_items == NULL) continue;
         battles[number].pooled_items = pooled_items[number];
         for (item = 0; item < CG_BATTLE_POOLED_ITEM_SLOTS; ++item) pooled_items[number][item] = -1;
@@ -81,6 +82,7 @@ int cg_battle_runtime_reserve(cg_battle_runtime *battles, size_t count, size_t *
                     battle->settlement_passive_skills[side][slot] = 0;
                     battle->settlement_reward_progress[side][slot] = 0;
                     battle->settlement_rewards[side][slot] = (cg_battle_reward_grant_result){0};
+                    battle->exits[side][slot] = (cg_battle_exit_progress){0};
                 }
                 for (slot = 0; slot < 11; ++slot) cg_battle_entry_reset(&battle->roster.entries[side][slot]);
                 for (slot = 0; slot < 5; ++slot) {
@@ -146,6 +148,11 @@ int cg_battle_runtime_release(int number, cg_battle_runtime *battles, size_t cou
 
     if (battles == NULL || number < 0 || (size_t)number >= count || items == NULL) return -1;
     battle = &battles[number];
+    for (side = 0; side < 2; ++side) {
+        for (slot = 0; slot < 10; ++slot) {
+            if (battle->exits[side][slot].stage != 0) return -1;
+        }
+    }
     if (pooled_items == 1 && battle->pooled_items != NULL &&
         (battle->loot_count < 0 || battle->loot_count > 15)) return -1;
     if (pooled_items == 1 && battle->pooled_items != NULL) {
@@ -712,12 +719,30 @@ int cg_battle_runtime_poll(int number, int32_t now, const cg_battle_runtime_cont
 {
     cg_battle_runtime *battle;
     cg_battle_actor_state state;
+    int side;
     int slot;
 
     if (!cg_battle_runtime_poll_ready(context) || number < 0 || (size_t)number >= context->count) return -1;
     battle = context->battles + number;
     if (!battle->active) return 0;
     if (battle->number != number) return -1;
+    for (side = 0; side < 2; ++side) {
+        for (slot = 0; slot < 10; ++slot) {
+            const cg_battle_exit_progress *pending = &battle->exits[side][slot];
+            const cg_battle_exit_context *exit;
+            cg_battle_exit_result result;
+            int status;
+
+            if (pending->stage == 0) continue;
+            if (context->finishes == NULL) return -1;
+            exit = context->finishes[number].exit;
+            if (exit == NULL || exit->death == NULL || exit->death->battle != battle ||
+                exit->death->characters != context->characters) return -1;
+            status = pending->complete ? cg_battle_exit_complete(pending->character, exit, &result) :
+                cg_battle_exit_detach(pending->character, exit, &result);
+            if (status != 1) return -1;
+        }
+    }
     switch (battle->phase) {
     case 1:
         battle->last_poll = 0;

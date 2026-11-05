@@ -8,6 +8,7 @@
 #include "character_pool.h"
 #include "character_items.h"
 #include "item_pool.h"
+#include "npc_warp.h"
 #include "effect_file.h"
 #include "login_upstream.h"
 #include "debugger_data.h"
@@ -280,6 +281,7 @@ typedef struct {
     const cg_character_pet_mail_tick_context *pet_mail_tick;
     cg_character_pool *pet_mail_pool;
     int profile_request_mode;
+    /* Native mailcharge, the third profile-options field. */
     int32_t profile_search_cost;
     cg_profile_table *profile_categories;
     cg_profile_table *about_categories;
@@ -309,6 +311,7 @@ typedef struct {
     const cg_character_login_gate_context *login_gate;
     const cg_login_chat_context *chat;
     const cg_message_file *npc_messages;
+    const cg_character_box_loot_context *npc_box_loot;
     const cg_item_recipes *npc_recipes;
     const cg_job_ancestry_table *npc_job_ancestry;
     const cg_harbor_table *npc_harbors;
@@ -667,6 +670,9 @@ int cg_login_network_bind_entry(cg_login_network *network,
                                                     cg_login_entry_context *out), void *context);
 /* Binding and its referenced configuration remain caller-owned. */
 int cg_login_network_bind_logout(cg_login_network *network, const cg_login_logout_binding *binding);
+int cg_login_network_logout_battle(cg_login_network *network, int slot);
+int cg_login_network_battle_resource(cg_login_network *network, int slot, int category, uint32_t resource);
+int cg_login_network_logout_dismount(cg_login_network *network, int slot);
 int cg_login_network_emit(void *context, int slot, const char *data, size_t length);
 /* Returns 0 when the record cannot be queued; overflow does not flush or change existing records. */
 int cg_login_network_queue_motion(cg_login_network *network, int slot, const char *record, size_t length);
@@ -693,6 +699,8 @@ int cg_login_network_character_parameter(cg_login_network *network, cg_character
 int cg_login_network_character_action_event(cg_login_network *network, cg_character_pool *pool,
                                                int number, int event, int include_self);
 int cg_login_network_character_refresh(cg_login_network *network, cg_character_pool *pool, int number);
+int cg_login_network_character_warp(cg_login_network *network, cg_character_pool *pool, int number,
+                                       const int32_t destination[4]);
 int cg_login_network_battle_return_map(cg_login_network *network, cg_character_pool *pool, int number);
 int cg_login_network_level_updated(cg_login_network *network, cg_character_pool *pool, int number);
 int cg_login_network_broadcast_action(cg_login_network *network, int slot, int event, int include_self);
@@ -700,6 +708,20 @@ int cg_login_network_broadcast_parameters(cg_login_network *network, int slot, i
                                             int include_self, const int32_t values[3]);
 void cg_login_network_character_action(void *context, cg_character_runtime *character, int event, int include_self);
 void cg_login_network_character_walk(void *context, cg_character_runtime *character, int32_t speed);
+/* Walk interaction callbacks; bind context to the network after NPC pool setup. */
+int cg_login_network_npc_talk_ready(void *context, int number);
+void cg_login_network_npc_talk(void *context, int number, cg_character_runtime *owner);
+typedef struct {
+    cg_login_network *network;
+    cg_character_pool *pool;
+    cg_character_walk_context base;
+    cg_character_walk_context walk;
+} cg_login_npc_walk_binding;
+
+/* Copies optional callbacks; the binding and borrowed callback state must outlive walk users. */
+int cg_login_network_bind_npc_walk(cg_login_npc_walk_binding *binding, cg_login_network *network,
+                                     cg_character_pool *pool, const cg_game_data *data,
+                                     const cg_character_walk_context *configuration);
 void cg_login_network_pet_action(void *context, cg_character_pet_slot *pet, int event);
 void cg_login_network_pet_walk(void *context, cg_character_pet_slot *pet, int32_t speed);
 void cg_login_network_pet_entered(void *context, cg_character_pet_slot *pet,
@@ -747,6 +769,17 @@ int cg_login_network_start_stall(cg_login_network *network, int slot, int32_t se
 int cg_login_network_end_stall(cg_login_network *network, int slot, int32_t serial);
 int cg_login_network_join_party(cg_login_network *network, int slot, int32_t serial, int target);
 int cg_login_network_leave_party(cg_login_network *network, int slot, int32_t serial, int notify);
+typedef struct {
+    cg_login_network *network;
+    cg_character_pool *pool;
+    int success;
+} cg_login_party_leave_binding;
+
+int cg_login_network_bind_party_leave(cg_login_network *network, cg_character_pool *pool,
+                                         cg_login_party_leave_binding *binding,
+                                         cg_character_party_leave_context *configuration);
+int cg_login_network_character_leave_party(cg_login_network *network, cg_character_pool *pool,
+                                             int number, int notify);
 int cg_login_network_send_party_member(cg_login_network *network, int slot, int32_t serial, int member_slot);
 int cg_login_network_send_party_roster(cg_login_network *network, cg_character_pool *pool, int number);
 int cg_login_network_dismount(void *context, cg_character_runtime *character);
@@ -778,10 +811,65 @@ int cg_login_network_bind_creation(cg_login_network *network,
                                     const cg_character_item_factory *factory);
 /* The NPC definition and messages must outlive the network binding. */
 /* The network and NPCs borrow game data. On failure, spawned counts new NPCs already registered. */
+/* Individual spawn failures are skipped; spawned counts successful new entities only. */
 int cg_login_network_spawn_game_npcs(cg_login_network *network, cg_character_pool *pool,
                                      const cg_game_data *data, size_t *spawned);
+int cg_login_network_step_npc_generation(cg_login_network *network, cg_character_pool *pool,
+                                           const cg_game_data *data, size_t *cursor, size_t *spawned);
 int cg_login_network_spawn_npc(cg_login_network *network, cg_character_pool *pool,
                                 const cg_npc_record *definition, const cg_message_file *messages);
+int cg_login_network_execute_warp(cg_login_network *network, int slot, const cg_npc_warp_config *config);
+/* Trigger 1 is contact, 2 is dialogue; contact callers validate the target cell. */
+int cg_login_network_encounter_npc(cg_login_network *network, int slot,
+                                    const cg_character_runtime *npc, int trigger);
+int cg_login_network_clone_dungeon_npc(cg_login_network *network, cg_character_pool *pool,
+                                        const cg_game_data *data, int template_number, int number,
+                                        const cg_map_file *map, int x, int y, int direction);
+int cg_login_network_release_dungeon_npcs(cg_login_network *network, cg_character_pool *pool,
+                                            cg_npc_table *table, const cg_map_file *map);
+int cg_login_network_spawn_dungeon_boss(cg_login_network *network, cg_character_pool *pool,
+                                         const cg_game_data *data, const cg_dungeon_config *config,
+                                         const cg_map_file *map, int direction,
+                                         const int32_t destination[4], int32_t template_floor,
+                                         const int32_t template_position[2]);
+int cg_login_network_spawn_dungeon_pilot(cg_login_network *network, cg_character_pool *pool,
+                                          const cg_game_data *data, const cg_dungeon_config *config,
+                                          const cg_map_file *map, int x, int y,
+                                          cg_dungeon_mt_random *random, int *condition_item);
+typedef struct {
+    cg_login_network *network;
+    cg_character_pool *pool;
+    const cg_game_data *data;
+    const cg_dungeon_workspace *workspace;
+    const cg_dungeon_special_floors *specials;
+    cg_dungeon_generation_hooks base_hooks;
+    void *base_user;
+    cg_dungeon_generation_hooks hooks;
+    cg_dungeon_fixed_npc_hooks fixed_hooks;
+    cg_dungeon_template_npc_hooks template_hooks;
+    int condition_item;
+} cg_login_dungeon_npc_context;
+
+/* NULL base position/ready hooks use map-cell walkability and native floor NPC creation. */
+int cg_login_network_bind_dungeon_npcs(cg_login_dungeon_npc_context *binding,
+                                         cg_login_network *network, cg_character_pool *pool,
+                                         const cg_game_data *data, cg_dungeon_generation_job *job);
+int cg_login_network_create_fixed_npc(void *context, cg_dungeon_fixed_floor_kind kind,
+                                        const cg_dungeon_config *config, const cg_map_file *map);
+void cg_login_network_destroy_fixed_npcs(void *context, const cg_map_file *map);
+int cg_login_network_cleanup_dungeon_npcs(void *context, const cg_dungeon_runtime_entry *entry);
+int cg_login_network_warn_dungeon(cg_login_dungeon_npc_context *binding,
+                                     const cg_dungeon_runtime_entry *entry);
+/* Does not remove pets or ground objects; failure may follow earlier player moves. */
+int cg_login_network_evacuate_dungeon_players(cg_login_dungeon_npc_context *binding,
+                                                const cg_dungeon_runtime_entry *entry);
+/* Removes unowned ground items and accounts for live boxes before runtime release. */
+int cg_login_network_cleanup_dungeon_items(cg_login_dungeon_npc_context *binding,
+                                             const cg_dungeon_runtime_entry *entry,
+                                             cg_item_box_runtime *boxes);
+int cg_login_network_cleanup_dungeon_pets(cg_login_dungeon_npc_context *binding,
+                                            const cg_dungeon_runtime_entry *entry);
+int cg_login_network_spawn_dungeon_warps(cg_login_dungeon_npc_context *binding, int number, int sequence);
 int cg_login_network_bind_character(cg_login_network *network, int slot, int32_t serial,
                                     cg_character_pool *pool, int number);
 int cg_login_network_prepare_selection(cg_login_network *network, int slot, int32_t serial,

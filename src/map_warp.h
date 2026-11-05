@@ -31,6 +31,8 @@ typedef struct {
 
 cg_map_result cg_map_warps_load(const char *path, cg_map_warps **out);
 void cg_map_warps_free(cg_map_warps *warps);
+int cg_map_warps_valid(const cg_map_warps *warps, const cg_map_registry *registry);
+/* Hold the registry lock across lookup/use when dynamic warps may change. */
 const cg_map_warp *cg_map_warps_find(const cg_map_warps *warps,
                                      const cg_map_registry *registry,
                                      int floor, int x, int y);
@@ -39,6 +41,7 @@ const cg_map_warp *cg_map_warps_find_for_group(const cg_map_warps *warps,
                                                unsigned int group, int floor, int x, int y);
 cg_map_result cg_map_warps_add(cg_map_warps *warps, const cg_map_registry *registry,
                                const cg_map_warp *forward, int sequence, int bidirectional);
+/* Caller holds the associated registry lock. */
 size_t cg_map_warps_release_dungeon(cg_map_warps *warps, int sequence, int floor);
 int cg_map_warp_destination_exists(const cg_map_warp *warp,
                                    const cg_map_registry *registry);

@@ -27,6 +27,7 @@ typedef struct {
 cg_map_result cg_tech_area_load(const char *path, const char *stored_path,
                                 size_t reserve_count, cg_tech_area_table **out);
 cg_map_result cg_tech_area_save_dungeons(const char *path, const cg_tech_area_table *table);
+/* Runtime access to shared areas requires the associated registry lock. */
 int cg_tech_area_find_index(const cg_tech_area_table *table, int id);
 void cg_tech_area_query(const cg_tech_area_table *table, int skill_id, int group,
                          int floor, int x, int y, cg_tech_area_matches *matches);

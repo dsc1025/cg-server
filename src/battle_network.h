@@ -75,12 +75,14 @@ typedef struct cg_battle_network_command_input_context {
 /* Decoded Rg callback; automatic commands exclude Lua AutoBattleCommandEvent. */
 int cg_battle_network_receive_command(void *context, int slot, int character, const char *command);
 int cg_battle_network_receive_withdraw(void *context, int slot, int character);
+int cg_battle_network_leave_party(void *context, int character);
 int cg_battle_network_bind_command_input(cg_battle_network_command_input_context *context);
 int cg_battle_network_bind_runtime(cg_battle_network_command_input_context *context,
                                     const cg_battle_runtime_context *runtime);
 int cg_battle_network_bind_walk_encounter(cg_battle_network_context *context,
                                            const cg_battle_encounter_create_context *creation);
 int cg_battle_network_work_result(void *context, int character, int32_t success, int32_t type, const char *details);
+void cg_battle_network_disable_account(void *context, int character);
 int cg_battle_network_bind_submit(cg_battle_network_context *context, cg_battle_submit_context *submit);
 int cg_battle_network_return_fever(void *context, int character);
 int cg_battle_network_return_titles(void *context, int character);
@@ -91,7 +93,7 @@ int cg_battle_network_bind_return(cg_battle_network_context *context, cg_battle_
 int cg_battle_network_text(void *context, int character, const char *message);
 int cg_battle_network_turn_result(void *context, int character, const char *text);
 int cg_battle_network_scene(void *context, int character, const char *text);
-/* 0416f0 / OaHi; 1 queued or disconnected, 0 invalid/queue failure. */
+/* 0416f0 / dAgg; 1 queued or disconnected, 0 invalid/queue failure. */
 int cg_battle_network_mode(void *context, int character, int category, uint32_t resource);
 int cg_battle_network_entered(void *context, int character, int battle);
 int cg_battle_network_clear_effect(void *context, int character);
@@ -114,6 +116,7 @@ int cg_battle_network_finish_speed(void *context, int battle);
 int cg_battle_network_bind_finish(cg_battle_network_context *context, cg_battle_finish_context *finish);
 int cg_battle_network_bind_settlement(cg_battle_network_context *context,
                                        cg_battle_settlement_context *settlement);
+/* Upstream availability is checked when the score is delivered, after service startup. */
 int cg_battle_network_bind_finish_actor(cg_battle_network_context *context,
                                            cg_battle_finish_actor_context *actor);
 int cg_battle_network_appearance(void *context, int character);
@@ -360,6 +363,9 @@ int cg_battle_network_bind_capture(cg_battle_network_context *context,
 int cg_battle_network_bind_dummy_items(cg_battle_network_context *context,
                                       cg_battle_dummy_context *dummy,
                                       cg_character_item_consumption_context *storage);
+int cg_battle_network_bind_protection_items(cg_battle_network_context *context,
+                                               cg_battle_equipment_protection_context *protection,
+                                               cg_character_item_consumption_context *storage);
 int cg_battle_network_bind_projectile_items(cg_battle_network_context *context,
                                             cg_battle_item_command_context *item,
                                             cg_character_item_consumption_context *storage);

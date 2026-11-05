@@ -16,6 +16,10 @@
 #include "map_objects.h"
 #include "house_data.h"
 #include "npc_data.h"
+#include "npc_stand_enemy.h"
+#include "npc_mine_master.h"
+#include "npc_boss_box.h"
+#include "npc_pilot.h"
 #include "ride_pet.h"
 #include "rebirth_data.h"
 #include "tech_area.h"
@@ -34,6 +38,13 @@ typedef struct {
     int number;
     int map_object;
     const cg_npc_record *npc_definition;
+    cg_npc_warp_config npc_warp;
+    cg_npc_stand_enemy_options npc_stand_enemy;
+    cg_npc_mine_master_config npc_mine_master;
+    cg_npc_boss_box_config npc_boss_box;
+    cg_npc_pilot_config npc_pilot;
+    char npc_mine_name[32];
+    char npc_mine_owner[32];
     uint32_t npc_timer_origin[2];
     int npc_timers_initialized;
     int npc_battle_respawning;
@@ -1258,6 +1269,9 @@ typedef struct {
     int house_item_floor;
     cg_map_object *house_saved_objects;
     size_t *house_saved_count;
+    const cg_character_item_drop_context *drop;
+    const struct cg_character_party_leave_context *party;
+    const cg_character_pet_state_context *pets;
 } cg_character_logout_context;
 
 typedef struct {
@@ -1289,11 +1303,20 @@ int cg_character_pool_object_display(void *context, const cg_character_login_sta
 
 /* Caller synchronizes access; the object pool and borrowed bundles outlive their entries. */
 int cg_character_pool_create(size_t capacity, cg_map_objects *objects, cg_character_pool **out);
+/* Native numbering: players, pets, then NPCs/monsters; player and other queues are separate. */
+int cg_character_pool_create_partitioned(size_t players, size_t pets, size_t npcs,
+                                            cg_map_objects *objects, cg_character_pool **out);
+size_t cg_character_pool_pet_number_base(const cg_character_pool *pool);
+size_t cg_character_pool_other_capacity(const cg_character_pool *pool);
+size_t cg_character_pool_other_number_base(const cg_character_pool *pool);
+/* Reserve an inactive slot from the NPC/monster queue; 1 reserved, 0 exhausted, -1 invalid. */
+int cg_character_pool_reserve_other(cg_character_pool *pool, int *number);
+int cg_character_pool_release_other(cg_character_pool *pool, int number);
 /* Copies the binding once; the item pool, context and slot arrays remain borrowed. */
 int cg_character_pool_bind_item_access(cg_character_pool *pool, const cg_character_item_access *access);
 /* Configure pet numbers first, then bind before loading; the item pool remains borrowed. */
 int cg_character_pool_bind_item_pool(cg_character_pool *pool, cg_item_pool *items);
-/* Configure before loading pets; numbering starts immediately after the player capacity. */
+/* Legacy pools place pets after all character slots; partitioned pools set the base at creation. */
 int cg_character_pool_configure_pet_numbers(cg_character_pool *pool, size_t capacity);
 
 typedef struct {
@@ -1381,13 +1404,24 @@ int cg_character_pool_bury_item(cg_character_pool *pool, int owner_number, int s
 int cg_character_pool_drop_item(cg_character_pool *pool, int owner_number, int slot,
                                     const cg_character_item_drop_context *context);
 int cg_character_pool_release_stored_pet(cg_character_pool *pool, int pet_number);
+int cg_character_pool_release_ground_pet(cg_character_pool *pool, int pet_number);
 void cg_character_pool_free(cg_character_pool *pool);
 int cg_character_pool_get_event(cg_character_pool *pool, int number, int current, int event);
 int cg_character_pool_set_event(cg_character_pool *pool, int number, int current, int event, int value);
 int cg_character_pool_acquire(cg_character_pool *pool, const cg_character_bundle *bundle);
 /* The NPC table must outlive the spawned entity. */
 int cg_character_pool_spawn_npc(cg_character_pool *pool, const cg_npc_record *definition);
+int cg_character_pool_spawn_warp(cg_character_pool *pool, const cg_npc_record *definition,
+                                    cg_map_registry *maps, uint32_t current_time);
 int cg_character_pool_npc_event(void *context, int number, int *kind, int *event);
+int cg_character_pool_spawn_stand_enemy(cg_character_pool *pool, const cg_npc_record *definition);
+int cg_character_pool_spawn_mine_master(cg_character_pool *pool, const cg_npc_record *definition,
+                                          uint32_t current_time);
+int cg_character_pool_spawn_boss_box(cg_character_pool *pool, const cg_npc_record *definition);
+int cg_character_pool_spawn_pilot(cg_character_pool *pool, const cg_npc_record *definition);
+int cg_character_pool_pilot_plan(cg_character_pool *pool, int owner_number,
+                                    const cg_npc_pilot_config *config, int maximum_items,
+                                    cg_npc_pilot_party_plan *out);
 int cg_character_pool_release(cg_character_pool *pool, int number);
 cg_character_runtime *cg_character_pool_get(cg_character_pool *pool, int number);
 int cg_character_pool_carried_item_referenced(cg_character_pool *pool, int number, int maximum_items);
@@ -1441,7 +1475,7 @@ int cg_character_pool_duel_candidates(cg_character_pool *pool, int number, size_
 int cg_character_pool_duel_selection(cg_character_pool *pool, int number, int index, int *target);
 int cg_character_pool_join_party(cg_character_pool *pool, int number, int target,
                                     const cg_character_party_join_context *context);
-typedef struct {
+typedef struct cg_character_party_leave_context {
     void (*left)(void *context, cg_character_runtime *member);
     void (*leader_removed)(void *context, cg_character_runtime *leader);
     void (*member_updated)(void *context, cg_character_runtime *recipient, int slot);

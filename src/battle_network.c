@@ -119,6 +119,14 @@ int cg_battle_network_receive_withdraw(void *opaque, int slot, int character)
     return cg_battle_exit_withdraw(character, input.withdraw) >= 0;
 }
 
+int cg_battle_network_leave_party(void *context, int character)
+{
+    cg_battle_network_context *access = context;
+
+    if (!valid_context(access)) return -1;
+    return cg_login_network_character_leave_party(access->network, access->characters, character, 0);
+}
+
 int cg_battle_network_bind_command_input(cg_battle_network_command_input_context *context)
 {
     cg_login_network *network;
@@ -165,6 +173,35 @@ int cg_battle_network_bind_walk_encounter(cg_battle_network_context *context,
 
 static int return_command(void *context, int character)
 {
+    cg_battle_return_context *returning = context;
+    cg_battle_network_context *access;
+    const cg_battle_runtime_context *runtime;
+
+    if (returning == NULL) return 0;
+    access = returning->context;
+    if (!valid_context(access)) return 0;
+    runtime = access->network->battle_runtime;
+    for (size_t i = 0; i < access->battle_count; ++i) {
+        for (int side = 0; side < 2; ++side) {
+            for (int slot = 0; slot < 10; ++slot) {
+                const cg_battle_exit_progress *pending = &access->battles[i].exits[side][slot];
+                const cg_battle_exit_context *exit;
+                cg_battle_exit_result result;
+                int status;
+
+                if (pending->stage == 0 || pending->character != character) continue;
+                if (runtime == NULL || runtime->battles != access->battles ||
+                    runtime->count != access->battle_count || runtime->finishes == NULL) return 0;
+                exit = runtime->finishes[i].exit;
+                if (exit == NULL || exit->death == NULL || exit->death->battle != &access->battles[i] ||
+                    exit->death->characters == NULL || exit->death->characters->characters != access->characters)
+                    return 0;
+                status = pending->complete ? cg_battle_exit_complete(character, exit, &result) :
+                    cg_battle_exit_detach(character, exit, &result);
+                if (status != 1) return 0;
+            }
+        }
+    }
     return cg_battle_exit_return(character, context) >= 0;
 }
 
@@ -549,6 +586,22 @@ static int emit_character_packet(cg_battle_network_context *context, int charact
     return cg_login_network_emit(context->network, slot, packet, length);
 }
 
+void cg_battle_network_disable_account(void *opaque, int character)
+{
+    cg_battle_network_context *context = opaque;
+    cg_character_runtime *owner;
+    int slot;
+
+    if (!valid_context(context)) return;
+    owner = cg_character_pool_get(context->characters, character);
+    if (owner == NULL || owner->state.integers[0] != 1 || owner->work_4148 != 0) return;
+    slot = character_slot(context, character);
+    if (slot < 0) return;
+    context->network->connections[slot].session.closing = 1;
+    if (owner->state.cdkey[0] != '\0' && context->network->disable_account != NULL)
+        context->network->disable_account(context->network->disable_account_context, owner->state.cdkey);
+}
+
 typedef struct {
     cg_character_pool *characters;
     int character;
@@ -628,9 +681,14 @@ int cg_battle_network_bind_submit(cg_battle_network_context *context, cg_battle_
     if (!valid_context(context) || submit == NULL || submit->actors == NULL || submit->characters == NULL ||
         submit->actors->characters != context->characters || submit->characters->characters != context->characters ||
         (submit->work_result != NULL && submit->work_result != cg_battle_network_work_result) ||
-        (submit->work_result_context != NULL && submit->work_result_context != context)) return 0;
+        (submit->work_result_context != NULL && submit->work_result_context != context) ||
+        (submit->disable == NULL && submit->disable_context != NULL && submit->disable_context != context)) return 0;
     submit->work_result = cg_battle_network_work_result;
     submit->work_result_context = context;
+    if (submit->disable == NULL) {
+        submit->disable = cg_battle_network_disable_account;
+        submit->disable_context = context;
+    }
     return 1;
 }
 
@@ -1317,14 +1375,10 @@ static int32_t signed_mask(uint32_t flags)
 int cg_battle_network_mode(void *context, int character, int category, uint32_t resource)
 {
     cg_battle_network_context *access = context;
-    char packet[96];
-    size_t length;
     int slot = character_slot(access, character);
 
     if (slot < 0) return slot == -1;
-    access->network->connections[slot].work_c19c = 0;
-    return cg_world_protocol_oahi(category, signed_mask(resource), packet, sizeof(packet), &length) &&
-        cg_login_network_emit(access->network, slot, packet, length);
+    return cg_login_network_battle_resource(access->network, slot, category, resource);
 }
 
 int cg_battle_network_connected(void *context, int character)
@@ -3204,9 +3258,7 @@ int cg_battle_network_bind_finish_actor(cg_battle_network_context *context,
     battle = actor->death->battle;
     if (battle == NULL || battle->number < 0 || (size_t)battle->number >= context->battle_count ||
         battle != &context->battles[battle->number]) return 0;
-    if (context->duel_persist != NULL || context->network->upstream_emit != NULL)
-        actor->duel_updated = escape_score_updated;
-    else if (battle->accounting_mode == 1) return 0;
+    actor->duel_updated = escape_score_updated;
     actor->context = context;
     return 1;
 }
@@ -3218,7 +3270,6 @@ int cg_battle_network_bind_random_sacrifice(cg_battle_network_context *context,
 
     if (!valid_context(context) || sacrifice == NULL || sacrifice->damage == NULL ||
         sacrifice->damage->sacrifice == NULL ||
-        (context->duel_persist == NULL && context->network->upstream_emit == NULL) ||
         (sacrifice->context != NULL && sacrifice->context != context)) return 0;
     access = sacrifice->damage->sacrifice;
     if (access->command == NULL || access->command->skills == NULL || access->command->skills->actors == NULL ||
@@ -3238,8 +3289,7 @@ int cg_battle_network_bind_escape_execution(cg_battle_network_context *context,
         execution->decision->actors->skills->actors->characters != context->characters ||
         (execution->context != NULL && execution->context != context)) return 0;
     execution->message = escape_result_message;
-    if (context->duel_persist != NULL || context->network->upstream_emit != NULL)
-        execution->score_updated = escape_score_updated;
+    execution->score_updated = escape_score_updated;
     execution->context = context;
     return 1;
 }
@@ -3371,6 +3421,20 @@ int cg_battle_network_bind_dummy_items(cg_battle_network_context *context,
     storage->updated = capture_item_updated;
     storage->context = context;
     dummy->consumption = storage;
+    return 1;
+}
+
+int cg_battle_network_bind_protection_items(cg_battle_network_context *context,
+                                               cg_battle_equipment_protection_context *protection,
+                                               cg_character_item_consumption_context *storage)
+{
+    if (!valid_context(context) || protection == NULL || storage == NULL || context->inventory == NULL ||
+        protection->characters != context->characters || protection->output == NULL || protection->maximum_items < 0 ||
+        cg_character_pool_items(context->characters) == NULL) return 0;
+    memset(storage, 0, sizeof(*storage));
+    storage->updated = capture_item_updated;
+    storage->context = context;
+    protection->consumption = storage;
     return 1;
 }
 

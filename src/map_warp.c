@@ -101,6 +101,17 @@ void cg_map_warps_free(cg_map_warps *warps)
     free(warps);
 }
 
+int cg_map_warps_valid(const cg_map_warps *warps, const cg_map_registry *registry)
+{
+    int valid;
+
+    if (!cg_map_registry_lock(registry)) return 0;
+    valid = warps != NULL && warps->count <= warps->capacity &&
+        (warps->capacity == 0 || warps->entries != NULL);
+    cg_map_registry_unlock(registry);
+    return valid;
+}
+
 const cg_map_warp *cg_map_warps_find(const cg_map_warps *warps,
                                      const cg_map_registry *registry,
                                      int floor, int x, int y)
@@ -108,7 +119,7 @@ const cg_map_warp *cg_map_warps_find(const cg_map_warps *warps,
     return cg_map_warps_find_for_group(warps, registry, 0, floor, x, y);
 }
 
-const cg_map_warp *cg_map_warps_find_for_group(const cg_map_warps *warps,
+static const cg_map_warp *find_for_group(const cg_map_warps *warps,
                                                const cg_map_registry *registry,
                                                unsigned int group, int floor, int x, int y)
 {
@@ -127,7 +138,7 @@ const cg_map_warp *cg_map_warps_find_for_group(const cg_map_warps *warps,
     return NULL;
 }
 
-cg_map_result cg_map_warps_add(cg_map_warps *warps, const cg_map_registry *registry,
+static cg_map_result add_warps(cg_map_warps *warps, const cg_map_registry *registry,
                                const cg_map_warp *forward, int sequence, int bidirectional)
 {
     cg_map_warp pending[2];
@@ -184,6 +195,29 @@ cg_map_result cg_map_warps_add(cg_map_warps *warps, const cg_map_registry *regis
     memcpy(&warps->entries[warps->count], pending, count * sizeof(*pending));
     warps->count = required;
     return CG_MAP_OK;
+}
+
+const cg_map_warp *cg_map_warps_find_for_group(const cg_map_warps *warps,
+                                               const cg_map_registry *registry,
+                                               unsigned int group, int floor, int x, int y)
+{
+    const cg_map_warp *warp;
+
+    if (!cg_map_registry_lock(registry)) return NULL;
+    warp = find_for_group(warps, registry, group, floor, x, y);
+    cg_map_registry_unlock(registry);
+    return warp;
+}
+
+cg_map_result cg_map_warps_add(cg_map_warps *warps, const cg_map_registry *registry,
+                               const cg_map_warp *forward, int sequence, int bidirectional)
+{
+    cg_map_result result;
+
+    if (!cg_map_registry_lock(registry)) return CG_MAP_INVALID_ARGUMENT;
+    result = add_warps(warps, registry, forward, sequence, bidirectional);
+    cg_map_registry_unlock(registry);
+    return result;
 }
 
 size_t cg_map_warps_release_dungeon(cg_map_warps *warps, int sequence, int floor)

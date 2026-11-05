@@ -44,6 +44,8 @@ typedef struct {
 typedef struct {
     void (*warning)(void *user, const cg_dungeon_runtime_entry *entry);
     void (*evacuate)(void *user, const cg_dungeon_runtime_entry *entry);
+    int (*cleanup)(void *context, const cg_dungeon_runtime_entry *entry);
+    void *cleanup_context;
 } cg_dungeon_lifecycle_hooks;
 
 typedef struct {
@@ -57,6 +59,13 @@ typedef struct {
     size_t last_index;
     int sequence;
 } cg_dungeon_workspace;
+
+/* Random sources remain borrowed. Free only workspaces returned by this constructor. */
+cg_map_result cg_dungeon_workspace_create(size_t capacity, cg_dungeon_random *random,
+                                            cg_dungeon_mt_random *shuffle_random,
+                                            cg_dungeon_workspace **out);
+/* Published maps remain owned by the map registry. */
+void cg_dungeon_workspace_free(cg_dungeon_workspace *workspace);
 
 typedef struct {
     int return_position[4];
@@ -78,6 +87,7 @@ typedef struct {
     /* ready may update the pointed item; NULL preserves the native -1 default. */
     const int *condition_item;
     cg_dungeon_special_floors *specials;
+    int (*complete)(void *user, const cg_dungeon_config *config, const cg_dungeon_workspace *workspace);
 } cg_dungeon_generation_hooks;
 
 typedef struct {
@@ -112,6 +122,9 @@ cg_map_result cg_map_data_create_houses(cg_map_data *data, cg_house_rooms *rooms
                                         uint16_t fdnum, size_t requested_capacity,
                                         const cg_message_file *messages,
                                         size_t *capacity, size_t *created);
+/* Generates an already claimed ID without reading or changing the worker queue. */
+/* Caller synchronizes shared map resources independently of the queue lock. */
+cg_map_result cg_map_data_generate_config(cg_dungeon_generation_job *job, int config_id);
 /* Returns queue consumption status; job records generation and registration results separately. */
 /* Caller synchronizes the complete operation and supplies an idle current_config_id (-1). */
 /* Reusing a workspace detaches its previous borrowed map without accessing or freeing it. */
@@ -156,7 +169,7 @@ int cg_map_data_generate_template(cg_map_data *data, int *slots, size_t slot_cou
                                     int32_t now, const cg_dungeon_template_npc_hooks *hooks,
                                     void *user, cg_dungeon_template *selected,
                                     size_t *index, int *registered);
-/* Call after ordinary generation, not preparation failure; the caller synchronizes state. */
+/* Call after ordinary generation, not preparation failure; locks map then encounter state. */
 /* Registration failure does not skip encounter cleanup; cleanup errors retain registration. */
 cg_map_result cg_map_data_finish_dungeon(cg_map_data *data,
                                           cg_dungeon_runtime_entry *entries, size_t count,
@@ -165,11 +178,11 @@ cg_map_result cg_map_data_finish_dungeon(cg_map_data *data,
                                           const cg_dungeon_plan *plan, int sequence,
                                           int32_t now, int failed, int *registered,
                                           int *box_registered);
-/* Remove live entities and account for box removals first; caller synchronizes all state. */
+/* Remove live entities and account for box removals first; locks map then encounter state. */
 cg_map_result cg_map_data_release_dungeon(cg_map_data *data, int *slots, size_t slot_count,
                                            cg_item_box_runtime *boxes,
                                            cg_dungeon_runtime_entry *entry, size_t *removed);
-/* Hooks leave map tables and runtime entries unchanged; caller synchronizes all state. */
+/* Hooks run under map and encounter locks and leave map tables/runtime entries unchanged. */
 /* released counts runtime entries; an error may follow earlier completed entries. */
 cg_map_result cg_map_data_tick_dungeons(cg_map_data *data, int *slots, size_t slot_count,
                                          cg_item_box_runtime *boxes,

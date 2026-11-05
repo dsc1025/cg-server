@@ -1,13 +1,19 @@
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include "map_registry.h"
 #include "encounter_file.h"
 
 #include <dirent.h>
 #include <errno.h>
 #include <limits.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 typedef struct {
     cg_map_file **maps;
@@ -16,7 +22,10 @@ typedef struct {
 } cg_map_group;
 
 struct cg_map_registry {
+    pthread_mutex_t mutex;
     cg_map_group groups[6];
+    char *dungeon_save_directory;
+    int dungeon_saving;
 };
 
 typedef struct cg_map_directory_parent {
@@ -27,6 +36,7 @@ typedef struct cg_map_directory_parent {
 cg_map_result cg_map_registry_create(cg_map_registry **out)
 {
     cg_map_registry *registry;
+    pthread_mutexattr_t attributes;
 
     if (out == NULL) {
         return CG_MAP_INVALID_ARGUMENT;
@@ -35,6 +45,17 @@ cg_map_result cg_map_registry_create(cg_map_registry **out)
     if (registry == NULL) {
         return CG_MAP_NO_MEMORY;
     }
+    if (pthread_mutexattr_init(&attributes) != 0) {
+        free(registry);
+        return CG_MAP_NO_MEMORY;
+    }
+    if (pthread_mutexattr_settype(&attributes, PTHREAD_MUTEX_RECURSIVE) != 0 ||
+        pthread_mutex_init(&registry->mutex, &attributes) != 0) {
+        pthread_mutexattr_destroy(&attributes);
+        free(registry);
+        return CG_MAP_NO_MEMORY;
+    }
+    pthread_mutexattr_destroy(&attributes);
     *out = registry;
     return CG_MAP_OK;
 }
@@ -53,10 +74,22 @@ void cg_map_registry_free(cg_map_registry *registry)
         }
         free(registry->groups[group].maps);
     }
+    free(registry->dungeon_save_directory);
+    pthread_mutex_destroy(&registry->mutex);
     free(registry);
 }
 
-cg_map_result cg_map_registry_bind_encounters(cg_map_registry *registry, unsigned int group,
+int cg_map_registry_lock(const cg_map_registry *registry)
+{
+    return registry != NULL && pthread_mutex_lock(&((cg_map_registry *)registry)->mutex) == 0;
+}
+
+void cg_map_registry_unlock(const cg_map_registry *registry)
+{
+    if (registry != NULL) pthread_mutex_unlock(&((cg_map_registry *)registry)->mutex);
+}
+
+static cg_map_result bind_encounters(cg_map_registry *registry, unsigned int group,
                                                const cg_encounter_file *encounters)
 {
     size_t i;
@@ -68,6 +101,64 @@ cg_map_result cg_map_registry_bind_encounters(cg_map_registry *registry, unsigne
         if (result != CG_MAP_OK) return result;
     }
     return CG_MAP_OK;
+}
+
+cg_map_result cg_map_registry_bind_encounters(cg_map_registry *registry, unsigned int group,
+                                               const cg_encounter_file *encounters)
+{
+    cg_map_result result;
+
+    if (!cg_map_registry_lock(registry)) return CG_MAP_INVALID_ARGUMENT;
+    result = bind_encounters(registry, group, encounters);
+    cg_map_registry_unlock(registry);
+    return result;
+}
+
+cg_map_result cg_map_registry_configure_dungeon_storage(cg_map_registry *registry,
+                                                          const char *directory, int saving)
+{
+    char *copy = NULL;
+
+    if (registry == NULL || (saving && directory == NULL)) return CG_MAP_INVALID_ARGUMENT;
+    if (directory != NULL) {
+        size_t length = strlen(directory) + 1;
+
+        copy = malloc(length);
+        if (copy == NULL) return CG_MAP_NO_MEMORY;
+        memcpy(copy, directory, length);
+    }
+    if (!cg_map_registry_lock(registry)) {
+        free(copy);
+        return CG_MAP_INVALID_ARGUMENT;
+    }
+    free(registry->dungeon_save_directory);
+    registry->dungeon_save_directory = copy;
+    registry->dungeon_saving = saving != 0;
+    cg_map_registry_unlock(registry);
+    return CG_MAP_OK;
+}
+
+cg_map_result cg_map_registry_configure_dungeon_saving(cg_map_registry *registry, const char *directory)
+{
+    return cg_map_registry_configure_dungeon_storage(registry, directory, directory != NULL);
+}
+
+cg_map_result cg_map_registry_save_dungeon(const cg_map_registry *registry, size_t index)
+{
+    const cg_map_file *map;
+    cg_map_result result = CG_MAP_OK;
+    char path[128];
+    int length;
+
+    if (index == 0 || index > INT_MAX || !cg_map_registry_lock(registry)) return CG_MAP_INVALID_ARGUMENT;
+    if (registry->dungeon_saving && registry->dungeon_save_directory != NULL) {
+        map = cg_map_registry_find(registry, 1, (int)index);
+        length = snprintf(path, sizeof(path), "%s1_%d", registry->dungeon_save_directory, (int)index);
+        if (length < 0 || (size_t)length >= sizeof(path)) result = CG_MAP_INVALID_ARGUMENT;
+        else result = cg_map_file_save_dungeon_metadata(path, map);
+    }
+    cg_map_registry_unlock(registry);
+    return result;
 }
 
 static cg_map_result add_generated(cg_map_registry *registry, unsigned int group,
@@ -111,16 +202,26 @@ static cg_map_result add_generated(cg_map_registry *registry, unsigned int group
 cg_map_result cg_map_registry_add_dungeon(cg_map_registry *registry, cg_map_file *map,
                                          size_t index)
 {
-    return add_generated(registry, 1, map, index);
+    cg_map_result result;
+
+    if (!cg_map_registry_lock(registry)) return CG_MAP_INVALID_ARGUMENT;
+    result = add_generated(registry, 1, map, index);
+    cg_map_registry_unlock(registry);
+    return result;
 }
 
 cg_map_result cg_map_registry_add_house(cg_map_registry *registry, cg_map_file *map,
                                        size_t index)
 {
-    return add_generated(registry, 3, map, index);
+    cg_map_result result;
+
+    if (!cg_map_registry_lock(registry)) return CG_MAP_INVALID_ARGUMENT;
+    result = add_generated(registry, 3, map, index);
+    cg_map_registry_unlock(registry);
+    return result;
 }
 
-int cg_map_registry_choose_dungeon(const cg_map_registry *registry, int sequence,
+static int choose_dungeon(const cg_map_registry *registry, int sequence,
                                      cg_dungeon_random *random, const cg_map_file **out)
 {
     const cg_map_group *maps;
@@ -155,7 +256,44 @@ int cg_map_registry_choose_dungeon(const cg_map_registry *registry, int sequence
     return -1;
 }
 
-int cg_map_registry_dungeon_slots_valid(const cg_map_registry *registry,
+static cg_map_result reserve_dungeons(cg_map_registry *registry, size_t capacity)
+{
+    cg_map_group *maps;
+    cg_map_file **entries;
+
+    if (registry == NULL || capacity > INT_MAX || capacity > SIZE_MAX / sizeof(*entries)) {
+        return CG_MAP_INVALID_ARGUMENT;
+    }
+    maps = &registry->groups[1];
+    if (capacity <= maps->capacity) return CG_MAP_OK;
+    entries = realloc(maps->maps, capacity * sizeof(*entries));
+    if (entries == NULL) return CG_MAP_NO_MEMORY;
+    maps->maps = entries;
+    maps->capacity = capacity;
+    return CG_MAP_OK;
+}
+
+static int init_dungeon_slots(const cg_map_registry *registry, int *slots, size_t count)
+{
+    const cg_map_group *maps;
+
+    if (registry == NULL || slots == NULL || count > INT_MAX) return 0;
+    maps = &registry->groups[1];
+    for (size_t i = 0; i < maps->count; ++i) {
+        uint32_t id = maps->maps[i]->id;
+
+        if (id == 0 || id >= count) return 0;
+    }
+    for (size_t i = 0; i < count; ++i) slots[i] = -1;
+    for (size_t i = 0; i < maps->count; ++i) {
+        uint32_t id = maps->maps[i]->id;
+
+        slots[id] = (int)id;
+    }
+    return 1;
+}
+
+static int dungeon_slots_valid(const cg_map_registry *registry,
                                          const int *slots, size_t count)
 {
     const cg_map_group *maps;
@@ -171,7 +309,48 @@ int cg_map_registry_dungeon_slots_valid(const cg_map_registry *registry,
     return 1;
 }
 
-int cg_map_registry_remove_dungeon(cg_map_registry *registry, size_t index)
+int cg_map_registry_choose_dungeon(const cg_map_registry *registry, int sequence,
+                                     cg_dungeon_random *random, const cg_map_file **out)
+{
+    int result;
+
+    if (!cg_map_registry_lock(registry)) return -1;
+    result = choose_dungeon(registry, sequence, random, out);
+    cg_map_registry_unlock(registry);
+    return result;
+}
+
+cg_map_result cg_map_registry_reserve_dungeons(cg_map_registry *registry, size_t capacity)
+{
+    cg_map_result result;
+
+    if (!cg_map_registry_lock(registry)) return CG_MAP_INVALID_ARGUMENT;
+    result = reserve_dungeons(registry, capacity);
+    cg_map_registry_unlock(registry);
+    return result;
+}
+
+int cg_map_registry_init_dungeon_slots(const cg_map_registry *registry, int *slots, size_t count)
+{
+    int result;
+
+    if (!cg_map_registry_lock(registry)) return 0;
+    result = init_dungeon_slots(registry, slots, count);
+    cg_map_registry_unlock(registry);
+    return result;
+}
+
+int cg_map_registry_dungeon_slots_valid(const cg_map_registry *registry, const int *slots, size_t count)
+{
+    int result;
+
+    if (!cg_map_registry_lock(registry)) return 0;
+    result = dungeon_slots_valid(registry, slots, count);
+    cg_map_registry_unlock(registry);
+    return result;
+}
+
+static int remove_dungeon(cg_map_registry *registry, size_t index)
 {
     cg_map_group *maps;
     size_t i;
@@ -180,6 +359,13 @@ int cg_map_registry_remove_dungeon(cg_map_registry *registry, size_t index)
     maps = &registry->groups[1];
     for (i = 0; i < maps->count; ++i) {
         if (maps->maps[i]->id == (uint32_t)index) {
+            if (registry->dungeon_save_directory != NULL && index <= INT_MAX) {
+                char path[128];
+                int length = snprintf(path, sizeof(path), "%s1_%d",
+                                          registry->dungeon_save_directory, (int)index);
+
+                if (length >= 0 && (size_t)length < sizeof(path)) (void)unlink(path);
+            }
             cg_map_file_free(maps->maps[i]);
             --maps->count;
             if (i < maps->count) {
@@ -190,6 +376,16 @@ int cg_map_registry_remove_dungeon(cg_map_registry *registry, size_t index)
         }
     }
     return 0;
+}
+
+int cg_map_registry_remove_dungeon(cg_map_registry *registry, size_t index)
+{
+    int result;
+
+    if (!cg_map_registry_lock(registry)) return 0;
+    result = remove_dungeon(registry, index);
+    cg_map_registry_unlock(registry);
+    return result;
 }
 
 static cg_map_result load_file(cg_map_registry *registry, unsigned int group,
@@ -248,8 +444,12 @@ cg_map_result cg_map_registry_load(cg_map_registry *registry, unsigned int group
                                    const char *path, const cg_map_tiles *tiles)
 {
     int file_failed;
+    cg_map_result result;
 
-    return load_file(registry, group, path, tiles, &file_failed);
+    if (!cg_map_registry_lock(registry)) return CG_MAP_INVALID_ARGUMENT;
+    result = load_file(registry, group, path, tiles, &file_failed);
+    cg_map_registry_unlock(registry);
+    return result;
 }
 
 static cg_map_result load_directory(cg_map_registry *registry, unsigned int group,
@@ -361,14 +561,16 @@ cg_map_result cg_map_registry_load_directory(cg_map_registry *registry, unsigned
     if (registry == NULL || group >= 6 || path == NULL || path[0] == '\0' || tiles == NULL) {
         return CG_MAP_INVALID_ARGUMENT;
     }
+    if (!cg_map_registry_lock(registry)) return CG_MAP_INVALID_ARGUMENT;
     result = load_directory(registry, group, path, tiles, &files, &loaded, NULL);
+    cg_map_registry_unlock(registry);
     if (result != CG_MAP_OK) {
         return result;
     }
     return loaded != 0 ? CG_MAP_OK : CG_MAP_INVALID_FORMAT;
 }
 
-const cg_map_file *cg_map_registry_find(const cg_map_registry *registry,
+static const cg_map_file *find_map(const cg_map_registry *registry,
                                         unsigned int group, int floor)
 {
     size_t i;
@@ -385,15 +587,49 @@ const cg_map_file *cg_map_registry_find(const cg_map_registry *registry,
     return NULL;
 }
 
+const cg_map_file *cg_map_registry_find(const cg_map_registry *registry,
+                                        unsigned int group, int floor)
+{
+    const cg_map_file *map;
+
+    if (!cg_map_registry_lock(registry)) return NULL;
+    map = find_map(registry, group, floor);
+    cg_map_registry_unlock(registry);
+    return map;
+}
+
 int cg_map_registry_contains(const cg_map_registry *registry, unsigned int group,
                              int floor, int x, int y)
 {
-    const cg_map_file *map = cg_map_registry_find(registry, group, floor);
+    const cg_map_file *map;
+    int result;
 
-    return map != NULL && x >= 0 && y >= 0 && x < map->width && y < map->height;
+    if (!cg_map_registry_lock(registry)) return 0;
+    map = find_map(registry, group, floor);
+    result = map != NULL && x >= 0 && y >= 0 && x < map->width && y < map->height;
+    cg_map_registry_unlock(registry);
+    return result;
 }
 
-cg_map_result cg_map_registry_set_walkable(cg_map_registry *registry, unsigned int group,
+static cg_map_result set_name(cg_map_registry *registry, unsigned int group,
+                                        int floor, const char *name)
+{
+    size_t length;
+
+    if (registry == NULL || group >= 6 || floor < 0 || name == NULL) return CG_MAP_INVALID_ARGUMENT;
+    length = strlen(name);
+    if (length >= sizeof(((cg_map_file *)0)->name)) return CG_MAP_INVALID_ARGUMENT;
+    for (size_t i = 0; i < registry->groups[group].count; ++i) {
+        cg_map_file *map = registry->groups[group].maps[i];
+
+        if (map->id != (uint32_t)floor) continue;
+        memmove(map->name, name, length + 1);
+        return CG_MAP_OK;
+    }
+    return CG_MAP_INVALID_ARGUMENT;
+}
+
+static cg_map_result set_walkable(cg_map_registry *registry, unsigned int group,
                                            int floor, int x, int y, int value)
 {
     size_t i;
@@ -407,7 +643,7 @@ cg_map_result cg_map_registry_set_walkable(cg_map_registry *registry, unsigned i
     return CG_MAP_INVALID_ARGUMENT;
 }
 
-cg_map_result cg_map_registry_set_cell(cg_map_registry *registry, unsigned int group,
+static cg_map_result set_cell(cg_map_registry *registry, unsigned int group,
                                        int floor, int x, int y, int tile, int object)
 {
     size_t i;
@@ -419,4 +655,37 @@ cg_map_result cg_map_registry_set_cell(cg_map_registry *registry, unsigned int g
         if (map->id == (uint32_t)floor) return cg_map_file_set_cell(map, x, y, tile, object);
     }
     return CG_MAP_INVALID_ARGUMENT;
+}
+
+cg_map_result cg_map_registry_set_name(cg_map_registry *registry, unsigned int group,
+                                        int floor, const char *name)
+{
+    cg_map_result result;
+
+    if (!cg_map_registry_lock(registry)) return CG_MAP_INVALID_ARGUMENT;
+    result = set_name(registry, group, floor, name);
+    cg_map_registry_unlock(registry);
+    return result;
+}
+
+cg_map_result cg_map_registry_set_walkable(cg_map_registry *registry, unsigned int group,
+                                           int floor, int x, int y, int value)
+{
+    cg_map_result result;
+
+    if (!cg_map_registry_lock(registry)) return CG_MAP_INVALID_ARGUMENT;
+    result = set_walkable(registry, group, floor, x, y, value);
+    cg_map_registry_unlock(registry);
+    return result;
+}
+
+cg_map_result cg_map_registry_set_cell(cg_map_registry *registry, unsigned int group,
+                                       int floor, int x, int y, int tile, int object)
+{
+    cg_map_result result;
+
+    if (!cg_map_registry_lock(registry)) return CG_MAP_INVALID_ARGUMENT;
+    result = set_cell(registry, group, floor, x, y, tile, object);
+    cg_map_registry_unlock(registry);
+    return result;
 }

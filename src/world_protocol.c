@@ -76,6 +76,15 @@ int cg_world_protocol_oahi(int32_t first, int32_t second, char *output,
     return encode_integers("OaHi", fields, 2, output, capacity, length);
 }
 
+int cg_world_protocol_battle_resource(int32_t category, uint32_t resource, char *output,
+                                         size_t capacity, size_t *length)
+{
+    int32_t fields[2] = {category, resource <= INT32_MAX ? (int32_t)resource :
+                                    -1 - (int32_t)(UINT32_MAX - resource)};
+
+    return encode_integers("dAgg", fields, 2, output, capacity, length);
+}
+
 int cg_world_protocol_entry_flags(int32_t flags, char *output,
                                     size_t capacity, size_t *length)
 {

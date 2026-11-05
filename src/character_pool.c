@@ -1,5 +1,6 @@
 #include "character_pool.h"
 #include "character_images.h"
+#include "npc_warp.h"
 
 #include <limits.h>
 #include <ctype.h>
@@ -22,6 +23,14 @@ struct cg_character_pool {
     size_t capacity;
     size_t head;
     size_t count;
+    size_t player_capacity;
+    size_t pet_base;
+    size_t npc_base;
+    size_t npc_capacity;
+    size_t npc_head;
+    size_t npc_count;
+    unsigned char *other_reserved;
+    int partitioned;
     cg_map_objects *objects;
     cg_character_item_access item_access;
     int item_slots_owned;
@@ -103,15 +112,15 @@ static int acquire_pet_number(cg_character_pool *pool)
     pool->pet_head = (pool->pet_head + 1) % pool->pet_capacity;
     --pool->pet_count;
     pool->pet_used[index] = 1;
-    return (int)(pool->capacity + index);
+    return (int)(pool->pet_base + index);
 }
 
 static int release_pet_number(cg_character_pool *pool, int number)
 {
     size_t index;
 
-    if (number < 0 || (size_t)number < pool->capacity) return 0;
-    index = (size_t)number - pool->capacity;
+    if (number < 0 || (size_t)number < pool->pet_base) return 0;
+    index = (size_t)number - pool->pet_base;
     if (index >= pool->pet_capacity || !pool->pet_used[index]) return 0;
     pool->pet_used[index] = 0;
     if (pool->pet_objects[index] != NULL) {
@@ -133,7 +142,7 @@ int cg_character_pool_configure_pet_numbers(cg_character_pool *pool, size_t capa
     size_t i;
 
     if (pool == NULL || pool->pet_capacity != 0 || capacity == 0 ||
-        capacity > (size_t)INT_MAX - pool->capacity || capacity > SIZE_MAX / sizeof(*available) ||
+        capacity > (size_t)INT_MAX - pool->pet_base || capacity > SIZE_MAX / sizeof(*available) ||
         capacity > SIZE_MAX / sizeof(*detached)) return 0;
     for (i = 0; i < pool->capacity; ++i) {
         if (pool->entries[i].active && (pool->entries[i].pets_loaded || pool->entries[i].bank_pets != NULL)) return 0;
@@ -173,8 +182,8 @@ static cg_character_pet_slot *managed_pet(const cg_character_pool *pool, int num
 {
     size_t index;
 
-    if (pool == NULL || number < 0 || (size_t)number < pool->capacity) return NULL;
-    index = (size_t)number - pool->capacity;
+    if (pool == NULL || number < 0 || (size_t)number < pool->pet_base) return NULL;
+    index = (size_t)number - pool->pet_base;
     if (index >= pool->pet_capacity || !pool->pet_used[index] || pool->pet_objects[index] == NULL ||
         !pool->pet_objects[index]->present) return NULL;
     return pool->pet_objects[index];
@@ -184,8 +193,8 @@ static void publish_pet(cg_character_pool *pool, const cg_character_pet_slot *pe
 {
     size_t index;
 
-    if (pet == NULL || !pet->present || pet->number < 0 || (size_t)pet->number < pool->capacity) return;
-    index = (size_t)pet->number - pool->capacity;
+    if (pet == NULL || !pet->present || pet->number < 0 || (size_t)pet->number < pool->pet_base) return;
+    index = (size_t)pet->number - pool->pet_base;
     if (index < pool->pet_capacity && pool->pet_used[index] && pool->pet_objects[index] != NULL) {
         *pool->pet_objects[index] = *pet;
     }
@@ -220,8 +229,8 @@ static int pet_slot_empty(const cg_character_pool *pool, int owner_number, int b
 static cg_character_pet_slot *pet_reference_body(const cg_character_pool *pool, cg_character_pet_slot *reference)
 {
     if (reference == NULL || !reference->present) return NULL;
-    if (reference->number >= 0 && (size_t)reference->number >= pool->capacity) {
-        size_t index = (size_t)reference->number - pool->capacity;
+    if (reference->number >= 0 && (size_t)reference->number >= pool->pet_base) {
+        size_t index = (size_t)reference->number - pool->pet_base;
 
         if (index < pool->pet_capacity && pool->pet_objects[index] != NULL) return pool->pet_objects[index];
     }
@@ -239,8 +248,8 @@ cg_character_pet_slot *cg_character_pool_pet(const cg_character_pool *pool, int 
     cg_character_pet_slot *pet = pet_storage_slot(pool, owner_number, bank, slot);
 
     if (pet == NULL || !pet->present) return NULL;
-    if (pet->number >= 0 && (size_t)pet->number >= pool->capacity &&
-        (size_t)pet->number - pool->capacity < pool->pet_capacity) return managed_pet(pool, pet->number);
+    if (pet->number >= 0 && (size_t)pet->number >= pool->pet_base &&
+        (size_t)pet->number - pool->pet_base < pool->pet_capacity) return managed_pet(pool, pet->number);
     return pet;
 }
 
@@ -259,8 +268,8 @@ static cg_character_pet_slot *get_pet_slot(const cg_character_pool *pool, int nu
     size_t i;
 
     if (pool == NULL || number < 0) return NULL;
-    if ((size_t)number >= pool->capacity &&
-        (size_t)number - pool->capacity < pool->pet_capacity) return managed_pet(pool, number);
+    if ((size_t)number >= pool->pet_base &&
+        (size_t)number - pool->pet_base < pool->pet_capacity) return managed_pet(pool, number);
     for (i = 0; i < pool->capacity; ++i) {
         cg_character_runtime *owner = pool->entries + i;
         size_t slot;
@@ -328,8 +337,8 @@ int cg_character_pool_store_pet(cg_character_pool *pool, cg_character_pet_slot *
     size_t index;
 
     if (pool == NULL || pet == NULL || !pet->present || pet->pet.fields[0] != 3 ||
-        pet->number < 0 || (size_t)pet->number < pool->capacity) return 0;
-    index = (size_t)pet->number - pool->capacity;
+        pet->number < 0 || (size_t)pet->number < pool->pet_base) return 0;
+    index = (size_t)pet->number - pool->pet_base;
     if (index >= pool->pet_capacity || !pool->pet_used[index] ||
         pool->pet_detached[index] != NULL || pet_is_attached(pool, pet->number)) return 0;
     stored = malloc(sizeof(*stored));
@@ -372,9 +381,9 @@ int cg_character_pool_store_carried_pet(cg_character_pool *pool, int owner_numbe
         slot < 0 || slot >= 5) return -1;
     pet = cg_character_pool_pet(pool, owner_number, 0, slot);
     if (pet == NULL || pet->pet.fields[0] != 3 || pet->number < 0 ||
-        (size_t)pet->number < pool->capacity) return -1;
+        (size_t)pet->number < pool->pet_base) return -1;
     number = pet->number;
-    index = (size_t)number - pool->capacity;
+    index = (size_t)number - pool->pet_base;
     if (index >= pool->pet_capacity || !pool->pet_used[index] ||
         cg_character_pool_get_pet(pool, number) != pet) return -1;
     stored = pool->pet_detached[index];
@@ -398,8 +407,8 @@ int cg_character_pool_attach_pet(cg_character_pool *pool, int owner_number, int 
     int slot;
 
     if (owner == NULL || !owner->pets_loaded || owner->state.integers[0] != 1 ||
-        pet_number < 0 || (size_t)pet_number < pool->capacity) return -1;
-    index = (size_t)pet_number - pool->capacity;
+        pet_number < 0 || (size_t)pet_number < pool->pet_base) return -1;
+    index = (size_t)pet_number - pool->pet_base;
     if (index >= pool->pet_capacity || !pool->pet_used[index]) return -1;
     stored = pool->pet_detached[index];
     pet = managed_pet(pool, pet_number);
@@ -444,8 +453,8 @@ int cg_character_pool_pickup_pet(cg_character_pool *pool, int owner_number, int 
         if (context->recalculate == NULL ||
             cg_character_pet_pickup_allowed(&candidate->pet, &owner->state,
                     context->maximum_level_difference, context->alternate_pass, context->allow_other_named) != 1 ||
-            number < 0 || (size_t)number < pool->capacity) return -1;
-        index = (size_t)number - pool->capacity;
+            number < 0 || (size_t)number < pool->pet_base) return -1;
+        index = (size_t)number - pool->pet_base;
         if (index >= pool->pet_capacity || pool->pet_detached[index] == NULL) return -1;
         pending = *candidate;
         if (!context->alternate_pass || pending.pet.fields[56] != 0) {
@@ -1078,7 +1087,7 @@ int cg_character_pool_expire_watched_pet(cg_character_pool *pool, int object_num
     bits = (uint32_t)current_time - (uint32_t)object->fields[10];
     elapsed = bits <= INT32_MAX ? (int32_t)bits : -1 - (int32_t)(UINT32_MAX - bits);
     if (elapsed <= context->delete_time) return 1;
-    if (context->expired == NULL || pet->number < 0 || (size_t)pet->number < pool->capacity) return 0;
+    if (context->expired == NULL || pet->number < 0 || (size_t)pet->number < pool->pet_base) return 0;
     number = pet->number;
     context->expired(context->context, pet);
     return release_pet_object(pool, number, 0);
@@ -1437,8 +1446,8 @@ static int release_pet_object(cg_character_pool *pool, int pet_number, int requi
     cg_character_pet_slot *record;
     size_t index;
 
-    if (pool == NULL || pet_number < 0 || (size_t)pet_number < pool->capacity) return 0;
-    index = (size_t)pet_number - pool->capacity;
+    if (pool == NULL || pet_number < 0 || (size_t)pet_number < pool->pet_base) return 0;
+    index = (size_t)pet_number - pool->pet_base;
     if (index >= pool->pet_capacity || (require_stored && pool->pet_detached[index] == NULL)) return 0;
     record = pool->pet_detached[index];
     stored = managed_pet(pool, pet_number);
@@ -1460,14 +1469,23 @@ int cg_character_pool_release_stored_pet(cg_character_pool *pool, int pet_number
     return release_pet_object(pool, pet_number, 1);
 }
 
+int cg_character_pool_release_ground_pet(cg_character_pool *pool, int pet_number)
+{
+    const cg_character_pet_slot *pet = cg_character_pool_pet_by_number(pool, pet_number);
+
+    if (pet == NULL || pet->map_object < 0 || pet->pet.fields[70] == 3 || pet->pet.fields[56] != 0 ||
+        cg_character_pool_pet_owner(pool, pet_number) != NULL) return 0;
+    return release_pet_object(pool, pet_number, 0);
+}
+
 int cg_character_pool_free_detached_pet(cg_character_pool *pool, cg_character_pet_slot *pet)
 {
     size_t i;
 
     if (pool == NULL || pet == NULL || !pet->present) return 0;
-    if (pet->number >= 0 && (size_t)pet->number >= pool->capacity &&
-        (size_t)pet->number - pool->capacity < pool->pet_capacity &&
-        pool->pet_detached[(size_t)pet->number - pool->capacity] != NULL) return 0;
+    if (pet->number >= 0 && (size_t)pet->number >= pool->pet_base &&
+        (size_t)pet->number - pool->pet_base < pool->pet_capacity &&
+        pool->pet_detached[(size_t)pet->number - pool->pet_base] != NULL) return 0;
     for (i = 0; i < pool->capacity; ++i) {
         const cg_character_runtime *owner = pool->entries + i;
         size_t slot;
@@ -1518,6 +1536,8 @@ int cg_character_pool_create(size_t capacity, cg_map_objects *objects, cg_charac
         return 0;
     }
     pool->capacity = capacity;
+    pool->player_capacity = capacity;
+    pool->pet_base = capacity;
     pool->count = capacity;
     pool->objects = objects;
     for (i = 0; i < capacity; ++i) {
@@ -1526,6 +1546,89 @@ int cg_character_pool_create(size_t capacity, cg_map_objects *objects, cg_charac
         pool->entries[i].map_object = -1;
     }
     *out = pool;
+    return 1;
+}
+
+int cg_character_pool_create_partitioned(size_t players, size_t pets, size_t npcs,
+                                            cg_map_objects *objects, cg_character_pool **out)
+{
+    cg_character_pool *pool;
+    size_t total;
+
+    if (out == NULL) return 0;
+    *out = NULL;
+    if (players == 0 || pets == 0 || players > INT_MAX || pets > (size_t)INT_MAX - players ||
+        npcs > (size_t)INT_MAX - players - pets) return 0;
+    total = players + pets + npcs;
+    if (!cg_character_pool_create(total, objects, &pool)) return 0;
+    pool->player_capacity = players;
+    pool->pet_base = players;
+    pool->npc_base = players + pets;
+    pool->npc_capacity = npcs;
+    pool->npc_count = npcs;
+    pool->count = players;
+    pool->partitioned = 1;
+    if (npcs != 0) {
+        pool->other_reserved = calloc(npcs, sizeof(*pool->other_reserved));
+        if (pool->other_reserved == NULL) {
+            cg_character_pool_free(pool);
+            return 0;
+        }
+    }
+    if (!cg_character_pool_configure_pet_numbers(pool, pets)) {
+        cg_character_pool_free(pool);
+        return 0;
+    }
+    *out = pool;
+    return 1;
+}
+
+size_t cg_character_pool_pet_number_base(const cg_character_pool *pool)
+{
+    return pool == NULL ? 0 : pool->pet_base;
+}
+
+size_t cg_character_pool_other_capacity(const cg_character_pool *pool)
+{
+    return pool == NULL || !pool->partitioned ? 0 : pool->npc_capacity;
+}
+
+size_t cg_character_pool_other_number_base(const cg_character_pool *pool)
+{
+    return pool == NULL || !pool->partitioned ? 0 : pool->npc_base;
+}
+
+int cg_character_pool_reserve_other(cg_character_pool *pool, int *number)
+{
+    size_t selected;
+    size_t index;
+
+    if (pool == NULL || number == NULL || !pool->partitioned) return -1;
+    *number = -1;
+    if (pool->npc_count == 0) return 0;
+    selected = pool->available[pool->npc_base + pool->npc_head];
+    if (selected < pool->npc_base || selected >= pool->capacity || pool->other_reserved == NULL) return -1;
+    index = selected - pool->npc_base;
+    if (pool->other_reserved[index] || pool->entries[selected].active) return -1;
+    pool->npc_head = (pool->npc_head + 1) % pool->npc_capacity;
+    --pool->npc_count;
+    pool->other_reserved[index] = 1;
+    *number = (int)selected;
+    return 1;
+}
+
+int cg_character_pool_release_other(cg_character_pool *pool, int number)
+{
+    size_t index;
+
+    if (pool == NULL || !pool->partitioned || number < 0 || (size_t)number < pool->npc_base ||
+        (size_t)number >= pool->capacity || pool->other_reserved == NULL ||
+        pool->npc_count >= pool->npc_capacity || pool->entries[number].active) return 0;
+    index = (size_t)number - pool->npc_base;
+    if (!pool->other_reserved[index]) return 0;
+    pool->other_reserved[index] = 0;
+    pool->available[pool->npc_base + (pool->npc_head + pool->npc_count) % pool->npc_capacity] = (size_t)number;
+    ++pool->npc_count;
     return 1;
 }
 
@@ -1623,7 +1726,7 @@ int cg_character_pool_acquire(cg_character_pool *pool, const cg_character_bundle
         !cg_character_titles_read(bundle->character, titles) ||
         (bundle->addressbook != NULL && !cg_character_addressbook_read(bundle->addressbook, addressbook))) return -1;
     number = pool->available[pool->head];
-    pool->head = (pool->head + 1) % pool->capacity;
+    pool->head = (pool->head + 1) % pool->player_capacity;
     --pool->count;
     entry = pool->entries + number;
     entry->active = 1;
@@ -1659,17 +1762,22 @@ int cg_character_pool_acquire(cg_character_pool *pool, const cg_character_bundle
     return (int)number;
 }
 
-int cg_character_pool_spawn_npc(cg_character_pool *pool, const cg_npc_record *definition)
+static int spawn_npc_kind(cg_character_pool *pool, const cg_npc_record *definition, int kind)
 {
-    int kind = cg_npc_fixed_runtime_kind(definition);
     cg_character_runtime *entry;
     int fields[12] = {0};
     int object;
     size_t name_length = 0;
     size_t number;
 
-    if (pool == NULL || pool->count == 0 || pool->objects == NULL || kind == 0) return -1;
-    number = pool->available[pool->head];
+    if (pool == NULL || pool->objects == NULL || kind == 0) return -1;
+    if (pool->partitioned) {
+        if (pool->npc_count == 0) return -1;
+        number = pool->available[pool->npc_base + pool->npc_head];
+    } else {
+        if (pool->count == 0) return -1;
+        number = pool->available[pool->head];
+    }
     fields[0] = 1;
     fields[1] = (int)number;
     fields[2] = definition->fields[5];
@@ -1679,8 +1787,13 @@ int cg_character_pool_spawn_npc(cg_character_pool *pool, const cg_npc_record *de
     object = cg_map_objects_add(pool->objects, fields);
     if (object < 0) return -1;
 
-    pool->head = (pool->head + 1) % pool->capacity;
-    --pool->count;
+    if (pool->partitioned) {
+        pool->npc_head = (pool->npc_head + 1) % pool->npc_capacity;
+        --pool->npc_count;
+    } else {
+        pool->head = (pool->head + 1) % pool->player_capacity;
+        --pool->count;
+    }
     entry = pool->entries + number;
     entry->active = 1;
     entry->map_object = object;
@@ -1709,6 +1822,184 @@ int cg_character_pool_spawn_npc(cg_character_pool *pool, const cg_npc_record *de
     return (int)number;
 }
 
+int cg_character_pool_spawn_npc(cg_character_pool *pool, const cg_npc_record *definition)
+{
+    int kind = cg_npc_fixed_runtime_kind(definition);
+
+    if (kind == 40) return cg_character_pool_spawn_stand_enemy(pool, definition);
+    if (kind == 41) return cg_character_pool_spawn_boss_box(pool, definition);
+    if (kind == 42) return cg_character_pool_spawn_pilot(pool, definition);
+    return kind == 7 || kind == 44 ? -1 : spawn_npc_kind(pool, definition, kind);
+}
+
+int cg_character_pool_spawn_stand_enemy(cg_character_pool *pool, const cg_npc_record *definition)
+{
+    cg_npc_stand_enemy_options options;
+    cg_character_runtime *entry;
+    const char *type;
+    long long mode;
+    int number;
+
+    if (definition == NULL || definition->argument == NULL ||
+        definition->fields[7] != definition->fields[9] ||
+        definition->fields[8] != definition->fields[10]) return -1;
+    type = cg_npc_type_name(definition->type);
+    if (type == NULL || strcmp(type, "StandEnemy") != 0 ||
+        !cg_npc_stand_enemy_parse_options((const char *)definition->argument, &options)) return -1;
+    mode = strtoll((const char *)definition->argument, NULL, 10);
+    number = spawn_npc_kind(pool, definition, 40);
+    if (number < 0) return -1;
+    entry = cg_character_pool_get(pool, number);
+    entry->npc_stand_enemy = options;
+    entry->work_830 = mode == 1 || mode == 3 ? 2 : 0;
+    return number;
+}
+
+int cg_character_pool_spawn_boss_box(cg_character_pool *pool, const cg_npc_record *definition)
+{
+    cg_npc_boss_box_config config;
+    cg_character_runtime *entry;
+    const char *type;
+    int number;
+
+    if (definition == NULL || definition->argument == NULL ||
+        definition->fields[7] != definition->fields[9] ||
+        definition->fields[8] != definition->fields[10]) return -1;
+    type = cg_npc_type_name(definition->type);
+    if (type == NULL || strcmp(type, "BossBox") != 0 ||
+        !cg_npc_boss_box_parse((const char *)definition->argument, &config)) return -1;
+    number = spawn_npc_kind(pool, definition, 41);
+    if (number < 0) return -1;
+    entry = cg_character_pool_get(pool, number);
+    entry->npc_boss_box = config;
+    return number;
+}
+
+int cg_character_pool_pilot_plan(cg_character_pool *pool, int owner_number,
+                                    const cg_npc_pilot_config *config, int maximum_items,
+                                    cg_npc_pilot_party_plan *out)
+{
+    cg_npc_pilot_party_plan pending = {0};
+    int any_exchange = 0;
+    int all_reward = 1;
+    int no_space = 0;
+
+    if (config == NULL || out == NULL || maximum_items < 1) return 0;
+    pending.count = cg_character_pool_party_members(pool, owner_number, pending.members);
+    if (pending.count < 1 || pending.count > 5) return 0;
+    for (int i = 0; i < pending.count; ++i) {
+        cg_character_runtime *member = cg_character_pool_get(pool, pending.members[i]);
+        int limit;
+        int has_reward = 0;
+        int exchange_in_bag = 0;
+        int has_space = 0;
+
+        if (member == NULL || member->state.integers[0] != 1) return 0;
+        limit = member->state.integers[32] < maximum_items ?
+                    member->state.integers[32] : maximum_items;
+        if (limit < 0 || (size_t)limit > member->inventory_count) return 0;
+        pending.exchange_slots[i] = -1;
+        for (int physical = 0; physical < limit; ++physical) {
+            const cg_character_inventory_entry *item =
+                cg_character_pool_inventory_item(pool, member->number, 0, physical);
+
+            if (item == NULL) {
+                if (physical >= 8 &&
+                    cg_character_pool_inventory_number(pool, member->number, 0, physical) < 0) has_space = 1;
+                continue;
+            }
+            if (item->item.fields[0] == config->exchange_item) {
+                any_exchange = 1;
+                exchange_in_bag = physical >= 9;
+                if (pending.exchange_slots[i] < 0) pending.exchange_slots[i] = physical;
+            }
+            if (item->item.fields[0] == config->reward_item) has_reward = 1;
+        }
+        all_reward = all_reward && has_reward;
+        if (!exchange_in_bag && !has_space) no_space = 1;
+    }
+    pending.action = all_reward ? CG_NPC_PILOT_COMPLETE : !any_exchange ? CG_NPC_PILOT_REQUEST :
+                         no_space ? CG_NPC_PILOT_NO_SPACE : CG_NPC_PILOT_EXCHANGE;
+    *out = pending;
+    return 1;
+}
+
+int cg_character_pool_spawn_pilot(cg_character_pool *pool, const cg_npc_record *definition)
+{
+    cg_npc_pilot_config config;
+    cg_character_runtime *entry;
+    const char *type;
+    int number;
+
+    if (definition == NULL || definition->argument == NULL ||
+        definition->fields[7] != definition->fields[9] ||
+        definition->fields[8] != definition->fields[10]) return -1;
+    type = cg_npc_type_name(definition->type);
+    if (type == NULL || strcmp(type, "Pilot") != 0 ||
+        !cg_npc_pilot_parse((const char *)definition->argument, &config)) return -1;
+    number = spawn_npc_kind(pool, definition, 42);
+    if (number < 0) return -1;
+    entry = cg_character_pool_get(pool, number);
+    entry->npc_pilot = config;
+    return number;
+}
+
+int cg_character_pool_spawn_mine_master(cg_character_pool *pool, const cg_npc_record *definition,
+                                          uint32_t current_time)
+{
+    cg_npc_mine_master_config config;
+    cg_character_runtime *entry;
+    const char *type;
+    int number;
+
+    if (definition == NULL || definition->argument == NULL ||
+        definition->fields[7] != definition->fields[9] ||
+        definition->fields[8] != definition->fields[10]) return -1;
+    type = cg_npc_type_name(definition->type);
+    if (type == NULL || strcmp(type, "MineMaster") != 0 ||
+        !cg_npc_mine_master_parse((const char *)definition->argument, &config)) return -1;
+    number = spawn_npc_kind(pool, definition, 44);
+    if (number < 0) return -1;
+    entry = cg_character_pool_get(pool, number);
+    entry->npc_mine_master = config;
+    entry->npc_timer_origin[0] = current_time;
+    entry->npc_timers_initialized = config.polling;
+    return number;
+}
+
+int cg_character_pool_spawn_warp(cg_character_pool *pool, const cg_npc_record *definition,
+                                    cg_map_registry *maps, uint32_t current_time)
+{
+    cg_npc_warp_config config;
+    cg_character_runtime *entry;
+    const char *type;
+    int number;
+
+    if (definition == NULL || maps == NULL || definition->fields[7] != definition->fields[9] ||
+        definition->fields[8] != definition->fields[10]) return -1;
+    type = cg_npc_type_name(definition->type);
+    if (type == NULL || strcmp(type, "Warp") != 0 ||
+        !cg_npc_warp_parse((const char *)definition->argument, &config) ||
+        !cg_npc_warp_validate(&config, maps)) return -1;
+    number = spawn_npc_kind(pool, definition, 7);
+    if (number < 0) return -1;
+    entry = cg_character_pool_get(pool, number);
+    entry->npc_warp = config;
+    entry->npc_timer_origin[0] = current_time;
+    entry->npc_timers_initialized = config.fields[4] != 0 || config.fields[9] != 0;
+    entry->state.integers[9] = cg_npc_warp_enabled(&config, current_time) ? 3 : 0;
+    if ((uint32_t)entry->state.integers[1] - 1000u < 99000u) {
+        if (cg_map_registry_set_cell(maps, (unsigned)entry->state.integers[3], entry->state.integers[4],
+                entry->state.integers[5], entry->state.integers[6], -1, entry->state.integers[1]) != CG_MAP_OK) {
+            cg_character_pool_release(pool, number);
+            return -1;
+        }
+        entry->state.integers[1] = 0;
+        entry->state.integers[2] = 0;
+    }
+    return number;
+}
+
 int cg_character_pool_uses_objects(const cg_character_pool *pool, const cg_map_objects *objects)
 {
     return pool != NULL && objects != NULL && pool->objects == objects;
@@ -1720,7 +2011,8 @@ int cg_character_pool_npc_event(void *context, int number, int *kind, int *event
 
     if (entry == NULL || entry->npc_definition == NULL || kind == NULL || event == NULL) return 0;
     *kind = entry->state.integers[0];
-    *event = *kind == 46 ? 11 : 0;
+    *event = *kind == 7 ? entry->state.integers[9] :
+             *kind == 40 ? entry->work_830 : *kind == 46 ? 11 : 0;
     return 1;
 }
 
@@ -4048,8 +4340,8 @@ static int drop_pet(cg_character_pool *pool, int owner_number, int slot,
     allowed = cg_character_pool_pet_drop_allowed(pool, owner_number, slot, context->maps, context->rooms);
     if (allowed != 1) return allowed;
     pet = cg_character_pool_pet(pool, owner_number, 0, slot);
-    if (pet == NULL || pet->number < 0 || (size_t)pet->number < pool->capacity) return -1;
-    index = (size_t)pet->number - pool->capacity;
+    if (pet == NULL || pet->number < 0 || (size_t)pet->number < pool->pet_base) return -1;
+    index = (size_t)pet->number - pool->pet_base;
     if (index >= pool->pet_capacity || !pool->pet_used[index] || pool->pet_detached[index] != NULL) return -1;
     field = pet->pet.fields[70] == 3;
     if (field) {
@@ -6670,8 +6962,8 @@ const cg_character_pet_slot *cg_character_pool_house_pet_for_save(const cg_chara
     if (pet == NULL || pet->map_object != object->number || pet->pet.fields[0] != 3 ||
         pet->pet.fields[56] != 0 || pet->mail_attachment_number > 0 ||
         (pet->pet.strings[3][0] != '\0' && strncmp(pet->pet.strings[3], cdkey, 32) != 0) ||
-        pet->number < 0 || (size_t)pet->number < pool->capacity) return NULL;
-    index = (size_t)pet->number - pool->capacity;
+        pet->number < 0 || (size_t)pet->number < pool->pet_base) return NULL;
+    index = (size_t)pet->number - pool->pet_base;
     if (index >= pool->pet_capacity || pool->pet_detached[index] == NULL) return NULL;
     return pet;
 }
@@ -7826,7 +8118,53 @@ int cg_character_pool_logout_write(cg_character_pool *pool, int number,
                                     const cg_character_logout_context *context,
                                     uint32_t current_time, cg_character_bundle **out)
 {
-    if (context == NULL) return 0;
+    cg_character_runtime *owner = cg_character_pool_get(pool, number);
+    size_t slot;
+
+    if (context == NULL || context->position == NULL || out == NULL || owner == NULL ||
+        owner->inventory == NULL || owner->inventory_count > INT_MAX) return 0;
+    if (owner->work_82c != 0 && context->party == NULL) return 0;
+    for (slot = 0; slot < 5; ++slot) {
+        const cg_character_pet_slot *pet = cg_character_pool_pet(pool, number, 0, (int)slot);
+
+        if (pet != NULL && pet->pet.fields[70] == 3 && context->pets == NULL) return 0;
+    }
+    if ((owner->state.data_flags & (UINT32_C(1) << 9)) == 0) {
+        cg_character_item_drop_context drop;
+
+        for (slot = 0; slot < owner->inventory_count; ++slot) {
+            const cg_character_inventory_entry *item = cg_character_pool_inventory_item(pool, number, 0, (int)slot);
+
+            if (item != NULL && item->item.fields[52] == 1 && context->drop == NULL) return 0;
+        }
+        if (context->drop != NULL) {
+            drop = *context->drop;
+            drop.current_time = current_time;
+            for (slot = 0; slot < owner->inventory_count; ++slot) {
+                const cg_character_inventory_entry *item = cg_character_pool_inventory_item(pool, number, 0, (int)slot);
+
+                if (item != NULL && item->item.fields[52] == 1) {
+                    cg_character_pool_drop_item(pool, number, (int)slot, &drop);
+                }
+            }
+        }
+    }
+    if (owner->work_82c != 0) cg_character_pool_leave_party(pool, number, 1, context->party);
+    if (owner->work_5378 >= 0) {
+        cg_character_runtime *follower = cg_character_pool_get(pool, owner->work_5378);
+
+        if (follower != NULL && follower->work_5380_number == number) remove_follow(pool, follower);
+        owner->work_5378 = -1;
+    }
+    if (owner->work_5380 != 0) remove_follow(pool, owner);
+    for (slot = 0; slot < 5; ++slot) {
+        const cg_character_pet_slot *pet = cg_character_pool_pet(pool, number, 0, (int)slot);
+
+        if (pet != NULL && pet->pet.fields[70] == 3) {
+            cg_character_pool_recall_pet(pool, number, (int)slot, context->pets->object_removed,
+                                            context->pets->pet_updated, context->pets->notification_context);
+        }
+    }
     return write_inventory_views(pool, number, context, context->house_item_floor, current_time, out);
 }
 
@@ -7950,8 +8288,13 @@ int cg_character_pool_release(cg_character_pool *pool, int number)
     memset(entry, 0, sizeof(*entry));
     entry->number = number;
     entry->map_object = -1;
-    pool->available[(pool->head + pool->count) % pool->capacity] = (size_t)number;
-    ++pool->count;
+    if (pool->partitioned && (size_t)number >= pool->npc_base) {
+        pool->available[pool->npc_base + (pool->npc_head + pool->npc_count) % pool->npc_capacity] = (size_t)number;
+        ++pool->npc_count;
+    } else {
+        pool->available[(pool->head + pool->count) % pool->player_capacity] = (size_t)number;
+        ++pool->count;
+    }
     return 1;
 }
 
@@ -7965,13 +8308,14 @@ void cg_character_pool_free(cg_character_pool *pool)
     }
     for (i = 0; i < pool->pet_capacity; ++i) {
         if (pool->pet_detached[i] != NULL) {
-            cg_character_pool_release_stored_pet(pool, (int)(pool->capacity + i));
+            cg_character_pool_release_stored_pet(pool, (int)(pool->pet_base + i));
         }
     }
     free(pool->entries);
     free(pool->available);
     free(pool->profile_numbers);
     free(pool->pet_available);
+    free(pool->other_reserved);
     free(pool->pet_used);
     free(pool->pet_detached);
     for (i = 0; i < pool->pet_capacity; ++i) {
@@ -11023,10 +11367,10 @@ int cg_character_pool_expire_center_pet(cg_character_pool *pool, int pet_number,
 
     if (pet == NULL || context == NULL || context->audit == NULL ||
         context->message == NULL || context->object_removed == NULL ||
-        pet_number < 0 || (size_t)pet_number < pool->capacity) return -1;
+        pet_number < 0 || (size_t)pet_number < pool->pet_base) return -1;
     if (pet->pet.fields[56] != 7 ||
         context->current_time <= (uint32_t)pet->pet.fields[58] + 604800u) return 0;
-    index = (size_t)pet_number - pool->capacity;
+    index = (size_t)pet_number - pool->pet_base;
     if (index >= pool->pet_capacity || pool->pet_detached[index] == NULL || pet->owner_number != -1) return -1;
     if (owner != NULL && (owner->state.integers[0] != 1 ||
         owner->state.integers[49] != pet->pet.fields[48] ||
@@ -11238,7 +11582,7 @@ int cg_character_pool_tick_pet_mail(cg_character_pool *pool, const int32_t curre
     returning.current_time = (uint32_t)current_time[0];
     for (i = 0; i < pool->pet_capacity; ++i) {
         if (!pool->pet_used[i]) continue;
-        number = (int)(pool->capacity + i);
+        number = (int)(pool->pet_base + i);
         pet = cg_character_pool_pet_by_number(pool, number);
         if (pet == NULL || !pet->mail_watch ||
             !character_handler_due(pet->pet.fields[40], pet->work_770, current_time)) continue;

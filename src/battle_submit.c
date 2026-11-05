@@ -666,7 +666,7 @@ int cg_battle_submit(int number, int action, int target, int tech,
         }
     }
     if (cheat && context->disable_on_cheat && owner_number >= 0) {
-        context->disable(context->context, owner_number);
+        context->disable(context->disable_context != NULL ? context->disable_context : context->context, owner_number);
     }
     secondary = state.action[0] != -1;
     state.action[secondary] = action;

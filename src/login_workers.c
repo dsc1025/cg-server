@@ -10,6 +10,7 @@ typedef struct {
     struct cg_login_workers *pool;
     cg_login_worker *worker;
     pthread_t thread;
+    int started;
 } worker_thread;
 
 struct cg_login_workers {
@@ -47,18 +48,34 @@ static void *worker_main(void *argument)
     return NULL;
 }
 
-void cg_login_workers_stop(cg_login_workers *workers)
+int cg_login_workers_join(cg_login_workers **handle)
 {
+    cg_login_workers *workers;
     size_t i;
+    int joined = 1;
 
-    if (workers == NULL) return;
-    pthread_mutex_lock(&workers->mutex);
+    if (handle == NULL) return 0;
+    workers = *handle;
+    if (workers == NULL) return 1;
+    if (pthread_mutex_lock(&workers->mutex) != 0) return 0;
     workers->stopping = 1;
     pthread_mutex_unlock(&workers->mutex);
-    for (i = 0; i < workers->count; ++i) pthread_join(workers->threads[i].thread, NULL);
+    for (i = 0; i < workers->count; ++i) {
+        if (!workers->threads[i].started) continue;
+        if (pthread_join(workers->threads[i].thread, NULL) != 0) joined = 0;
+        else workers->threads[i].started = 0;
+    }
+    if (!joined) return 0;
     pthread_mutex_destroy(&workers->mutex);
     free(workers->threads);
     free(workers);
+    *handle = NULL;
+    return 1;
+}
+
+void cg_login_workers_stop(cg_login_workers *workers)
+{
+    cg_login_workers_join(&workers);
 }
 
 int cg_login_workers_start(cg_login_worker *workers, size_t count,
@@ -68,7 +85,9 @@ int cg_login_workers_start(cg_login_worker *workers, size_t count,
     cg_login_workers *pool;
     size_t i;
 
-    if (workers == NULL || count == 0 || queue == NULL || out == NULL ||
+    if (out == NULL) return 0;
+    *out = NULL;
+    if (workers == NULL || count == 0 || queue == NULL ||
         count > SIZE_MAX / sizeof(worker_thread)) return 0;
     for (i = 0; i < count; ++i) {
         size_t j;
@@ -92,9 +111,11 @@ int cg_login_workers_start(cg_login_worker *workers, size_t count,
         pool->threads[i].pool = pool;
         pool->threads[i].worker = workers + i;
         if (pthread_create(&pool->threads[i].thread, NULL, worker_main, pool->threads + i) != 0) {
-            cg_login_workers_stop(pool);
+            *out = pool;
+            cg_login_workers_join(out);
             return 0;
         }
+        pool->threads[i].started = 1;
         ++pool->count;
     }
     *out = pool;

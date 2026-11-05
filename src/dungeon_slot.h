@@ -30,6 +30,7 @@ typedef struct {
     void (*destroy)(void *user, const cg_map_file *map);
 } cg_dungeon_template_npc_hooks;
 
+/* Low-level slot operations require the associated registry lock. */
 int cg_dungeon_slot_reserve(int *slots, size_t count, size_t *index);
 int cg_dungeon_slot_release(int *slots, size_t count, size_t index);
 cg_map_result cg_dungeon_slot_publish(int *slots, size_t count, size_t index,

@@ -27,8 +27,13 @@ int cg_npc_fixed_runtime_kind(const cg_npc_record *definition)
         definition->fields[8] != definition->fields[10]) return 0;
     type = cg_npc_type_name(definition->type);
     if (type == NULL) return 0;
+    if (strcmp(type, "Warp") == 0) return 7;
     if (strcmp(type, "Itemshop2") == 0) return 25;
     if (strcmp(type, "Event") == 0) return 29;
+    if (strcmp(type, "StandEnemy") == 0) return 40;
+    if (strcmp(type, "BossBox") == 0) return 41;
+    if (strcmp(type, "Pilot") == 0) return 42;
+    if (strcmp(type, "MineMaster") == 0) return 44;
     if (strcmp(type, "HouseMaster") == 0) return 45;
     if (strcmp(type, "HouseWarp2") == 0) return 46;
     return 0;
@@ -235,6 +240,114 @@ cg_map_result cg_npc_save_dungeons(const char *path, const cg_npc_table *table)
     }
     if (fclose(file) != 0) failed = 1;
     return failed ? CG_MAP_IO_ERROR : CG_MAP_OK;
+}
+
+cg_map_result cg_npc_register_dungeon(cg_npc_table *table, const cg_npc_record *record, size_t *index)
+{
+    cg_npc_record pending;
+    size_t slot;
+    size_t length;
+
+    if (table == NULL || record == NULL || index == NULL || table->count > table->capacity ||
+        table->base_count > table->count || (table->capacity != 0 && table->entries == NULL) ||
+        record->fields[0] != 1 || record->argument == NULL || cg_npc_type_name(record->type) == NULL) {
+        return CG_MAP_INVALID_ARGUMENT;
+    }
+    for (slot = table->base_count; slot < table->count; ++slot) {
+        if (table->entries[slot].argument == NULL && table->entries[slot].fields[0] == 0) break;
+    }
+    if (slot == table->capacity) return CG_MAP_NO_MEMORY;
+    length = strlen((const char *)record->argument);
+    if (length == SIZE_MAX) return CG_MAP_NO_MEMORY;
+    pending = *record;
+    pending.created_count = 0;
+    pending.creation_time[0] = 0;
+    pending.creation_time[1] = 0;
+    pending.argument = malloc(length + 1);
+    if (pending.argument == NULL) return CG_MAP_NO_MEMORY;
+    memcpy(pending.argument, record->argument, length + 1);
+    table->entries[slot] = pending;
+    if (slot == table->count) ++table->count;
+    *index = slot;
+    return CG_MAP_OK;
+}
+
+cg_map_result cg_npc_clone_dungeon(cg_npc_table *table, int template_number, int number, int sequence,
+                                    const cg_map_file *map, int x, int y, int direction, size_t *index)
+{
+    cg_npc_record pending;
+    size_t source;
+
+    if (table == NULL || map == NULL || index == NULL || table->count > table->capacity ||
+        (table->count != 0 && table->entries == NULL) || map->id == 0 || map->id > INT_MAX ||
+        x < 0 || y < 0 || x >= map->width || y >= map->height || direction < 0 || direction > 7) {
+        return CG_MAP_INVALID_ARGUMENT;
+    }
+    for (source = 0; source < table->count; ++source) {
+        if (table->entries[source].argument != NULL && table->entries[source].fields[1] == template_number) break;
+    }
+    if (source == table->count) return CG_MAP_NOT_FOUND;
+    pending = table->entries[source];
+    pending.fields[0] = 1;
+    pending.fields[1] = number;
+    pending.fields[2] = sequence;
+    pending.fields[3] = 1;
+    pending.fields[4] = 1;
+    pending.fields[5] = 1;
+    pending.fields[6] = (int)map->id;
+    for (size_t i = 7; i <= 14; i += 2) {
+        pending.fields[i] = x;
+        pending.fields[i + 1] = y;
+    }
+    pending.fields[17] = direction;
+    pending.fields[19] = 0;
+    pending.fields[20] = 1;
+    pending.fields[21] = 0;
+    return cg_npc_register_dungeon(table, &pending, index);
+}
+
+cg_map_result cg_npc_register_dungeon_warp(cg_npc_table *table, const cg_map_warp *warp,
+                                            int number, size_t *index)
+{
+    cg_npc_record pending = {0};
+    char argument[256];
+    int length;
+
+    if (warp == NULL || !warp->dynamic || warp->source_group > INT_MAX ||
+        warp->destination_group > INT_MAX) return CG_MAP_INVALID_ARGUMENT;
+    length = snprintf(argument, sizeof(argument), "%d|%d|%d|%d|15|%d|%d|%d|0|0|0|0|0|%d|",
+        (int)warp->destination_group, warp->destination_floor, warp->destination_x, warp->destination_y,
+        warp->condition_item, warp->condition_flags[0], warp->condition_flags[1], warp->source_flag);
+    if (length < 0 || (size_t)length >= sizeof(argument)) return CG_MAP_INVALID_FORMAT;
+    pending.type = 0;
+    pending.argument = (unsigned char *)argument;
+    pending.fields[0] = 1;
+    pending.fields[1] = number;
+    pending.fields[2] = warp->sequence;
+    pending.fields[3] = 1;
+    pending.fields[4] = 1;
+    pending.fields[5] = (int)warp->source_group;
+    pending.fields[6] = warp->source_floor;
+    for (size_t i = 7; i <= 14; i += 2) {
+        pending.fields[i] = warp->source_x;
+        pending.fields[i + 1] = warp->source_y;
+    }
+    pending.fields[18] = warp->source_image;
+    pending.fields[20] = 1;
+    return cg_npc_register_dungeon(table, &pending, index);
+}
+
+int cg_npc_release_dungeon(cg_npc_table *table, size_t index)
+{
+    cg_npc_record *record;
+
+    if (table == NULL || table->count > table->capacity || table->base_count > table->count ||
+        table->entries == NULL || index < table->base_count || index >= table->count) return 0;
+    record = table->entries + index;
+    if (record->fields[0] != 1 || record->argument == NULL) return 0;
+    free(record->argument);
+    memset(record, 0, sizeof(*record));
+    return 1;
 }
 
 void cg_npc_free(cg_npc_table *table)

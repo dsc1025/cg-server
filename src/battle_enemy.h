@@ -69,6 +69,7 @@ typedef struct cg_battle_enemy_store {
     size_t available_count;
     int first_number;
     cg_item_pool *items;
+    cg_character_pool *shared_characters;
 } cg_battle_enemy_store;
 
 typedef struct {
@@ -94,7 +95,8 @@ typedef struct cg_battle_enemy_generation_access {
     void *context;
 } cg_battle_enemy_generation_access;
 
-/* Initialize fresh entries and a free queue with store->count slots each. */
+/* Initialize fresh entries and queue storage with store->count slots each.
+   Partitioned characters share the NPC/monster queue and require matching capacity. */
 int cg_battle_enemy_bind_pool(cg_battle_enemy_generation_access *access, cg_character_pool *characters,
                                 size_t *available);
 

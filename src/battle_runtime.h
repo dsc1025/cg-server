@@ -14,6 +14,14 @@ struct cg_battle_initialization_context;
 struct cg_battle_next_wave_context;
 
 typedef struct {
+    int stage;
+    int character;
+    int companion;
+    int complete;
+    cg_battle_exit_resources resources;
+} cg_battle_exit_progress;
+
+typedef struct {
     cg_guild *guild;
     int32_t values[4];
 } cg_battle_guild_entry;
@@ -112,6 +120,7 @@ typedef struct {
     uint32_t settlement_reward_fame_positions;
     uint8_t settlement_reward_progress[2][10];
     cg_battle_reward_grant_result settlement_rewards[2][10];
+    cg_battle_exit_progress exits[2][10];
 } cg_battle_runtime;
 
 typedef struct cg_battle_runtime_context {
@@ -144,7 +153,8 @@ typedef struct cg_battle_runtime_context {
 
 enum { CG_BATTLE_POOLED_ITEM_SLOTS = 40 };
 
-/* 0xc2940 initialization of fresh battle storage. Both arrays have count entries. */
+/* 0xc2940 fresh storage plus C slot identifiers for binding before reservation.
+   Both arrays have count entries; every battle remains inactive. */
 int cg_battle_runtime_initialize_pool(cg_battle_runtime *battles, size_t count,
                                         int (*pooled_items)[CG_BATTLE_POOLED_ITEM_SLOTS]);
 

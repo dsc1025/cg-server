@@ -1,9 +1,41 @@
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include "encounter_file.h"
 
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+static int initialize_mutex(cg_encounter_file *encounters)
+{
+    pthread_mutexattr_t attributes;
+
+    if (pthread_mutexattr_init(&attributes) != 0) return 0;
+    encounters->mutex = malloc(sizeof(*encounters->mutex));
+    if (encounters->mutex == NULL ||
+        pthread_mutexattr_settype(&attributes, PTHREAD_MUTEX_RECURSIVE) != 0 ||
+        pthread_mutex_init(encounters->mutex, &attributes) != 0) {
+        free(encounters->mutex);
+        encounters->mutex = NULL;
+        pthread_mutexattr_destroy(&attributes);
+        return 0;
+    }
+    pthread_mutexattr_destroy(&attributes);
+    return 1;
+}
+
+int cg_encounter_file_lock(const cg_encounter_file *encounters)
+{
+    return encounters != NULL && encounters->mutex != NULL && pthread_mutex_lock(encounters->mutex) == 0;
+}
+
+void cg_encounter_file_unlock(const cg_encounter_file *encounters)
+{
+    if (encounters != NULL && encounters->mutex != NULL) pthread_mutex_unlock(encounters->mutex);
+}
 
 static int field_value(const char *text, int delimited)
 {
@@ -50,6 +82,11 @@ cg_map_result cg_encounter_file_load_with_dungeons(const char *path, cg_encounte
     encounters = calloc(1, sizeof(*encounters));
     if (encounters == NULL) {
         fclose(file);
+        return CG_MAP_NO_MEMORY;
+    }
+    if (!initialize_mutex(encounters)) {
+        fclose(file);
+        cg_encounter_file_free(encounters);
         return CG_MAP_NO_MEMORY;
     }
     while (fgets(line, sizeof(line), file) != NULL) {
@@ -134,7 +171,7 @@ cg_map_result cg_encounter_file_load_with_dungeons(const char *path, cg_encounte
     return CG_MAP_OK;
 }
 
-cg_map_result cg_encounter_file_save_dungeons(const char *path,
+static cg_map_result save_dungeons(const char *path,
                                                const cg_encounter_file *encounters)
 {
     FILE *file;
@@ -186,10 +223,14 @@ void cg_encounter_file_free(cg_encounter_file *encounters)
     }
     free(encounters->entries);
     free(encounters->active);
+    if (encounters->mutex != NULL) {
+        pthread_mutex_destroy(encounters->mutex);
+        free(encounters->mutex);
+    }
     free(encounters);
 }
 
-cg_map_result cg_encounter_file_bind_map(const cg_encounter_file *encounters,
+static cg_map_result bind_map(const cg_encounter_file *encounters,
                                          unsigned int group, cg_map_file *map)
 {
     uint16_t *indices;
@@ -249,7 +290,7 @@ cg_map_result cg_encounter_file_bind_map(const cg_encounter_file *encounters,
     return CG_MAP_OK;
 }
 
-int cg_encounter_file_find_id(const cg_encounter_file *encounters, int id, size_t *index)
+static int find_id(const cg_encounter_file *encounters, int id, size_t *index)
 {
     size_t i;
 
@@ -264,7 +305,76 @@ int cg_encounter_file_find_id(const cg_encounter_file *encounters, int id, size_
     return 0;
 }
 
-int cg_encounter_file_clone_dungeon(cg_encounter_file *encounters, size_t source,
+static cg_map_result reserve_entries(cg_encounter_file *encounters, size_t capacity)
+{
+    cg_encounter_record *entries;
+    unsigned char *active;
+
+    if (encounters == NULL || capacity < encounters->count || capacity > UINT16_MAX ||
+        capacity > SIZE_MAX / sizeof(*entries) || encounters->base_count > encounters->count ||
+        (encounters->count != 0 && encounters->entries == NULL)) return CG_MAP_INVALID_ARGUMENT;
+    if (capacity == 0) {
+        encounters->fixed_capacity = 1;
+        return CG_MAP_OK;
+    }
+    entries = calloc(capacity, sizeof(*entries));
+    active = calloc(capacity, sizeof(*active));
+    if (entries == NULL || active == NULL) {
+        free(entries);
+        free(active);
+        return CG_MAP_NO_MEMORY;
+    }
+    if (encounters->count != 0) {
+        memcpy(entries, encounters->entries, encounters->count * sizeof(*entries));
+        if (encounters->active == NULL) memset(active, 1, encounters->count);
+        else memcpy(active, encounters->active, encounters->count);
+    }
+    free(encounters->entries);
+    free(encounters->active);
+    encounters->entries = entries;
+    encounters->active = active;
+    encounters->count = capacity;
+    encounters->fixed_capacity = 1;
+    return CG_MAP_OK;
+}
+
+static cg_map_result count_encounters(const char *path, int optional, size_t *count)
+{
+    FILE *file;
+    char line[1024];
+    int failed;
+
+    if (path == NULL) return optional ? CG_MAP_OK : CG_MAP_INVALID_ARGUMENT;
+    file = fopen(path, "rb");
+    if (file == NULL) return optional ? CG_MAP_OK : CG_MAP_IO_ERROR;
+    while (fgets(line, sizeof(line), file) != NULL) {
+        if (line[0] == '#' || line[0] == '\n') continue;
+        if (*count == UINT16_MAX) {
+            fclose(file);
+            return CG_MAP_INVALID_FORMAT;
+        }
+        ++*count;
+    }
+    failed = ferror(file);
+    if (fclose(file) != 0) failed = 1;
+    return failed ? CG_MAP_IO_ERROR : CG_MAP_OK;
+}
+
+cg_map_result cg_encounter_file_reserve_paths(cg_encounter_file *encounters, const char *base_path,
+                                                const char *stored_path, size_t reserve)
+{
+    cg_map_result result;
+    size_t count = reserve;
+
+    if (encounters == NULL || reserve > UINT16_MAX) return CG_MAP_INVALID_ARGUMENT;
+    result = count_encounters(base_path, 0, &count);
+    if (result != CG_MAP_OK) return result;
+    result = count_encounters(stored_path, 1, &count);
+    if (result != CG_MAP_OK) return result;
+    return cg_encounter_file_reserve(encounters, count);
+}
+
+static int clone_dungeon(cg_encounter_file *encounters, size_t source,
                                      int id, int sequence, int floor, int value1, int value2,
                                      int width, int height, size_t *index)
 {
@@ -278,6 +388,7 @@ int cg_encounter_file_clone_dungeon(cg_encounter_file *encounters, size_t source
         if (encounters->active != NULL && !encounters->active[slot]) break;
     }
     if (slot > UINT16_MAX) return 0;
+    if (slot == encounters->count && encounters->fixed_capacity) return 0;
     if (slot == encounters->count) {
         cg_encounter_record *entries;
         unsigned char *active;
@@ -316,7 +427,7 @@ int cg_encounter_file_clone_dungeon(cg_encounter_file *encounters, size_t source
     return 1;
 }
 
-int cg_encounter_file_set_dungeon_floor(cg_encounter_file *encounters, size_t index,
+static int set_dungeon_floor(cg_encounter_file *encounters, size_t index,
                                         int floor, int width, int height)
 {
     if (encounters == NULL || encounters->active == NULL ||
@@ -330,7 +441,7 @@ int cg_encounter_file_set_dungeon_floor(cg_encounter_file *encounters, size_t in
     return 1;
 }
 
-int cg_encounter_file_release_dungeon(cg_encounter_file *encounters, size_t index)
+static int release_dungeon(cg_encounter_file *encounters, size_t index)
 {
     if (encounters == NULL || encounters->active == NULL ||
         index >= encounters->count || !encounters->active[index] ||
@@ -339,7 +450,7 @@ int cg_encounter_file_release_dungeon(cg_encounter_file *encounters, size_t inde
     return 1;
 }
 
-cg_map_result cg_encounter_file_release_sequence(cg_encounter_file *encounters,
+static cg_map_result release_sequence(cg_encounter_file *encounters,
                                                   int id, int sequence, size_t *released)
 {
     size_t count = 0;
@@ -373,7 +484,51 @@ cg_map_result cg_encounter_file_release_sequence(cg_encounter_file *encounters,
     return CG_MAP_OK;
 }
 
-const cg_encounter_record *cg_encounter_file_find_at(const cg_encounter_file *encounters,
+int cg_encounter_file_clone_dungeon(cg_encounter_file *encounters, size_t source,
+                                     int id, int sequence, int floor, int value1, int value2,
+                                     int width, int height, size_t *index)
+{
+    int result;
+
+    if (!cg_encounter_file_lock(encounters)) return 0;
+    result = clone_dungeon(encounters, source, id, sequence, floor, value1, value2, width, height, index);
+    cg_encounter_file_unlock(encounters);
+    return result;
+}
+
+int cg_encounter_file_set_dungeon_floor(cg_encounter_file *encounters, size_t index,
+                                        int floor, int width, int height)
+{
+    int result;
+
+    if (!cg_encounter_file_lock(encounters)) return 0;
+    result = set_dungeon_floor(encounters, index, floor, width, height);
+    cg_encounter_file_unlock(encounters);
+    return result;
+}
+
+int cg_encounter_file_release_dungeon(cg_encounter_file *encounters, size_t index)
+{
+    int result;
+
+    if (!cg_encounter_file_lock(encounters)) return 0;
+    result = release_dungeon(encounters, index);
+    cg_encounter_file_unlock(encounters);
+    return result;
+}
+
+cg_map_result cg_encounter_file_release_sequence(cg_encounter_file *encounters,
+                                                  int id, int sequence, size_t *released)
+{
+    cg_map_result result;
+
+    if (!cg_encounter_file_lock(encounters)) return CG_MAP_INVALID_ARGUMENT;
+    result = release_sequence(encounters, id, sequence, released);
+    cg_encounter_file_unlock(encounters);
+    return result;
+}
+
+static const cg_encounter_record *find_at(const cg_encounter_file *encounters,
                                                      const cg_map_registry *registry,
                                                      unsigned int group, int floor,
                                                      int x, int y)
@@ -414,4 +569,61 @@ const cg_encounter_record *cg_encounter_file_find_at(const cg_encounter_file *en
         selected = (uint16_t)i;
     }
     return selected < encounters->count ? &encounters->entries[selected] : NULL;
+}
+
+cg_map_result cg_encounter_file_save_dungeons(const char *path, const cg_encounter_file *encounters)
+{
+    cg_map_result result;
+
+    if (!cg_encounter_file_lock(encounters)) return CG_MAP_INVALID_ARGUMENT;
+    result = save_dungeons(path, encounters);
+    cg_encounter_file_unlock(encounters);
+    return result;
+}
+
+cg_map_result cg_encounter_file_bind_map(const cg_encounter_file *encounters, unsigned int group, cg_map_file *map)
+{
+    cg_map_result result;
+
+    if (!cg_encounter_file_lock(encounters)) return CG_MAP_INVALID_ARGUMENT;
+    result = bind_map(encounters, group, map);
+    cg_encounter_file_unlock(encounters);
+    return result;
+}
+
+int cg_encounter_file_find_id(const cg_encounter_file *encounters, int id, size_t *index)
+{
+    int result;
+
+    if (!cg_encounter_file_lock(encounters)) return 0;
+    result = find_id(encounters, id, index);
+    cg_encounter_file_unlock(encounters);
+    return result;
+}
+
+cg_map_result cg_encounter_file_reserve(cg_encounter_file *encounters, size_t capacity)
+{
+    cg_map_result result;
+
+    if (!cg_encounter_file_lock(encounters)) return CG_MAP_INVALID_ARGUMENT;
+    result = reserve_entries(encounters, capacity);
+    cg_encounter_file_unlock(encounters);
+    return result;
+}
+
+const cg_encounter_record *cg_encounter_file_find_at(const cg_encounter_file *encounters,
+                                                     const cg_map_registry *registry,
+                                                     unsigned int group, int floor, int x, int y)
+{
+    const cg_encounter_record *record;
+
+    if (!cg_map_registry_lock(registry)) return NULL;
+    if (!cg_encounter_file_lock(encounters)) {
+        cg_map_registry_unlock(registry);
+        return NULL;
+    }
+    record = find_at(encounters, registry, group, floor, x, y);
+    cg_encounter_file_unlock(encounters);
+    cg_map_registry_unlock(registry);
+    return record;
 }

@@ -381,6 +381,8 @@ int cg_battle_equipment_floor_exempt(int32_t floor, const cg_battle_equipment_fl
 /* 2d9730 successful action-2600 durability phase; excludes Lua callbacks.
    Returns modified-slot count or -1 invalid actor. */
 int cg_battle_equipment_erode_all(cg_character_pool *characters, int number, uint32_t eligible);
+/* Native startup rates; preserves the random callback and its state. */
+int cg_battle_equipment_wear_defaults(cg_battle_equipment_wear_context *context);
 /* One-item state phase of 0x1402908b0, without ItemDurabilityChangedEvent Lua.
    reason is native 0 ordinary, 1 SUPER, 2 HARD. Returns 1 processed, 0 skipped,
    -1 invalid. Messages, item updates and recalculation follow the equipment scan. */

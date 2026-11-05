@@ -1,9 +1,12 @@
 #include "battle_exit.h"
 #include "battle_guild.h"
+#include "battle_settlement.h"
 
+#include <limits.h>
 #include <string.h>
 
-static int finish_player(const cg_battle_exit_context *context, const cg_battle_exit_result *result, size_t index);
+static int finish_player(const cg_battle_exit_context *context, const cg_battle_exit_result *result,
+                            size_t index, cg_battle_exit_progress *progress);
 
 static int return_pending_effect(cg_character_runtime *owner, const cg_battle_return_context *context)
 {
@@ -102,6 +105,7 @@ static int exit_character(int number, int complete, const cg_battle_exit_context
     cg_character_runtime *rider;
     cg_character_pet_slot *pet = NULL;
     cg_battle_entry *entry;
+    cg_battle_exit_progress *progress;
     size_t index;
     int side;
     int slot;
@@ -140,20 +144,44 @@ static int exit_character(int number, int complete, const cg_battle_exit_context
     for (side = 0; side < 2; ++side) {
         for (slot = 0; slot < 10; ++slot) {
             entry = &death->battle->roster.entries[side][slot];
-            if (entry->character != number) continue;
+            progress = &death->battle->exits[side][slot];
+            if (progress->stage != 0) {
+                if (progress->character != number) continue;
+                if (owner == NULL || progress->complete != complete ||
+                    (entry->character != -1 && entry->character != number)) return -1;
+            } else if (entry->character != number) continue;
             index = result->count++;
             result->sides[index] = side;
             result->slots[index] = slot;
-            result->companions[index] = slot <= 5 ? death->battle->roster.entries[side][slot + 5].character : -1;
-            if (cg_battle_entry_leave(entry, context->items) != 1) return -1;
+            if (progress->stage == 0) {
+                result->companions[index] = slot <= 5 ? death->battle->roster.entries[side][slot + 5].character : -1;
+                if (cg_battle_entry_leave(entry, context->items) != 1) return -1;
+                if (owner != NULL) {
+                    progress->character = number;
+                    progress->companion = result->companions[index];
+                    progress->complete = complete;
+                    progress->stage = 1;
+                }
+            } else result->companions[index] = progress->companion;
             if (owner != NULL) {
                 owner->work_698 = 6;
                 owner->state.data_flags &= ~UINT32_C(1);
-                if (cg_battle_death_exit_experience(number, death) != 1 ||
-                    cg_battle_guild_leave(death->battle, side, slot) != 1 ||
-                    cg_battle_actor_exit_resources(characters, number, death->battle->type,
-                                                    &result->resources[index]) != 1) return -1;
-                if (complete && finish_player(context, result, index) != 1) return -1;
+                if (progress->stage == 1) {
+                    if (cg_battle_death_exit_experience(number, death) != 1) return -1;
+                    progress->stage = 2;
+                }
+                if (progress->stage == 2) {
+                    if (cg_battle_guild_leave(death->battle, side, slot) != 1) return -1;
+                    progress->stage = 3;
+                }
+                if (progress->stage == 3) {
+                    if (cg_battle_actor_exit_resources(characters, number, death->battle->type,
+                        &progress->resources) != 1) return -1;
+                    progress->stage = 4;
+                }
+                result->resources[index] = progress->resources;
+                if (complete && finish_player(context, result, index, progress) != 1) return -1;
+                progress->stage = 0;
             }
             else {
                 pet->work_698 = 6;
@@ -175,6 +203,40 @@ int cg_battle_exit_complete(int number, const cg_battle_exit_context *context, c
     return exit_character(number, 1, context, result);
 }
 
+int cg_battle_exit_logout(int number, const cg_battle_exit_context *context, cg_battle_exit_result *result)
+{
+    const cg_battle_death_context *death;
+    cg_character_runtime *owner;
+    cg_battle_duel_escape_result duel;
+    int position;
+    int accepted;
+
+    if (context == NULL || context->death == NULL || result == NULL ||
+        context->items == NULL || context->equipment_updated == NULL) return -1;
+    death = context->death;
+    if (death->battle == NULL || death->characters == NULL || death->characters->characters == NULL ||
+        death->skills == NULL || death->skills->actors == NULL ||
+        death->characters->characters != death->skills->actors->characters) return -1;
+    owner = cg_character_pool_get(death->characters->characters, number);
+    if (owner == NULL || owner->state.integers[0] != 1) return -1;
+    if (owner->work_698 == 0 || owner->work_69c < 0) return 0;
+    if (owner->work_69c != death->battle->number) return -1;
+    position = cg_battle_roster_position(&death->battle->roster, number, death->characters);
+    if (position < 0) return cg_battle_exit_complete(number, context, result);
+    if (death->battle->active) {
+        if (cg_battle_settlement_duel_escape(number, death, &duel) < 0) return -1;
+        if (death->battle->type == 2) {
+            uint32_t experience = (uint32_t)owner->state.integers[245] + (uint32_t)owner->work_778;
+
+            owner->state.integers[245] = experience <= INT32_MAX ? (int32_t)experience :
+                                            -1 - (int32_t)(UINT32_MAX - experience);
+        }
+    }
+    (void)cg_battle_skill_escape_fame(death->battle, position, death->characters,
+                                        death->skills->jobs, death->fame, &accepted);
+    return cg_battle_exit_complete(number, context, result);
+}
+
 int cg_battle_exit_withdraw(int number, const cg_battle_withdraw_context *context)
 {
     cg_character_runtime *owner;
@@ -183,14 +245,15 @@ int cg_battle_exit_withdraw(int number, const cg_battle_withdraw_context *contex
 
     if (context == NULL || context->exit == NULL || context->exit->death == NULL ||
         context->exit->death->characters == NULL || context->exit->death->battle == NULL ||
-        context->party == NULL || context->text == NULL) return -1;
+        (context->party == NULL && context->leave_party == NULL) || context->text == NULL) return -1;
     characters = context->exit->death->characters->characters;
     owner = cg_character_pool_get(characters, number);
     if (owner == NULL || owner->state.integers[0] != 1) return -1;
     if (owner->work_69c < 0) return 0;
     if (owner->work_69c != context->exit->death->battle->number) return -1;
     if (cg_battle_exit_complete(number, context->exit, &result) < 0 ||
-        cg_character_pool_leave_party(characters, number, 0, context->party) < 0 ||
+        (context->leave_party != NULL ? context->leave_party(context->context, number) :
+            cg_character_pool_leave_party(characters, number, 0, context->party)) < 0 ||
         context->text(context->context, number, context->message == NULL ? "" : context->message) < 0) return -1;
     return 1;
 }
@@ -218,6 +281,8 @@ int cg_battle_exit_clear_all(const cg_battle_exit_context *context,
     for (side = 0; side < 2; ++side) {
         for (slot = 0; slot < 10; ++slot) {
             number = battle->roster.entries[side][slot].character;
+            if (number < 0 && battle->exits[side][slot].stage != 0)
+                number = battle->exits[side][slot].character;
             owner = cg_character_pool_get(characters, number);
             pet = cg_character_pool_pet_by_number(characters, number);
             enemy = cg_battle_enemy_get(enemies, number);
@@ -268,6 +333,8 @@ int cg_battle_exit_finished_actors(const cg_battle_exit_context *context,
             uint32_t position_bit = UINT32_C(1) << (side * 10 + slot);
 
             number = battle->roster.entries[side][slot].character;
+            if (number < 0 && battle->exits[side][slot].stage != 0)
+                number = battle->exits[side][slot].character;
             owner = cg_character_pool_get(characters, number);
             pet = cg_character_pool_pet_by_number(characters, number);
             enemy = cg_battle_enemy_get(enemies, number);
@@ -279,7 +346,7 @@ int cg_battle_exit_finished_actors(const cg_battle_exit_context *context,
                 continue;
             }
             if ((battle->settled_positions & position_bit) == 0) {
-                if (settle(settlement_context, side, slot) != 1) return -1;
+                if (battle->exits[side][slot].stage == 0 && settle(settlement_context, side, slot) != 1) return -1;
                 battle->settled_positions |= position_bit;
             }
             if (enemy != NULL && enemy->state.integers[0] == 2)
@@ -339,6 +406,8 @@ int cg_battle_exit_finished_watchers(const cg_battle_exit_context *context,
         death.battle = &battles[next];
         for (slot = 9; slot >= 0; --slot) {
             number = death.battle->roster.entries[0][slot].character;
+            if (number < 0 && death.battle->exits[0][slot].stage != 0)
+                number = death.battle->exits[0][slot].character;
             owner = cg_character_pool_get(characters, number);
             pet = cg_character_pool_pet_by_number(characters, number);
             enemy = cg_battle_enemy_get(enemies, number);
@@ -1304,20 +1373,31 @@ int cg_battle_exit_duel_mount(int number, const cg_battle_exit_context *context)
     return 1;
 }
 
-static int finish_player(const cg_battle_exit_context *context, const cg_battle_exit_result *result, size_t index)
+static int finish_player(const cg_battle_exit_context *context, const cg_battle_exit_result *result,
+                            size_t index, cg_battle_exit_progress *progress)
 {
     int number = result->character;
 
-    if (result->resources[index].dismount) {
-        if (context->dismount == NULL ||
-            cg_character_pool_dismount(context->death->characters->characters, number, context->dismount) != 1)
+    if (progress->stage == 4) {
+        if (result->resources[index].dismount && (context->dismount == NULL ||
+            cg_character_pool_dismount(context->death->characters->characters, number, context->dismount) != 1))
             return -1;
+        progress->stage = 5;
     }
-    if (cg_battle_exit_skill_updates(number, context) < 0) return -1;
-    if (context->death->battle->type == 2) {
-        if (cg_battle_exit_duel_resources(number, context) != 1) return -1;
+    if (progress->stage == 5) {
+        if (cg_battle_exit_skill_updates(number, context) < 0) return -1;
+        progress->stage = 6;
     }
-    else if (context->recalculate == NULL || !context->recalculate(context->context, number)) return -1;
-    if (cg_battle_exit_companion(context, result, index) < 0) return -1;
+    if (progress->stage == 6) {
+        if (context->death->battle->type == 2) {
+            if (cg_battle_exit_duel_resources(number, context) != 1) return -1;
+        }
+        else if (context->recalculate == NULL || !context->recalculate(context->context, number)) return -1;
+        progress->stage = 7;
+    }
+    if (progress->stage == 7) {
+        if (cg_battle_exit_companion(context, result, index) < 0) return -1;
+        progress->stage = 8;
+    }
     return cg_battle_exit_notify(number, context);
 }

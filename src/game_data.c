@@ -62,6 +62,13 @@ cg_map_result cg_game_data_load(const cg_game_data_paths *paths,
     result = cg_title_rules_load(paths->title_rules, &data->title_rules);
     if (result != CG_MAP_OK) goto fail;
     (void)cg_suit_load(paths->suits, data->items->templates, &data->suits);
+    if (data->suits == NULL) {
+        data->suits = calloc(1, sizeof(*data->suits));
+        if (data->suits == NULL) {
+            result = CG_MAP_NO_MEMORY;
+            goto fail;
+        }
+    }
     result = cg_morph_table_load(paths->morph, &data->morph);
     if (result != CG_MAP_OK) goto fail;
     result = cg_morph_puk2_load(paths->morph_puk2, &data->morph_puk2);

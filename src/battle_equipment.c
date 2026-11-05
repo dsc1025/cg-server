@@ -550,6 +550,20 @@ int cg_battle_equipment_erode_all(cg_character_pool *characters, int number, uin
     return count;
 }
 
+int cg_battle_equipment_wear_defaults(cg_battle_equipment_wear_context *context)
+{
+    if (context == NULL) return 0;
+    context->light_chance = 20000;
+    context->light_change = -1;
+    context->normal_chance = 10000;
+    context->normal_change = -2;
+    context->hard_chance = 100;
+    context->hard_percent = 10;
+    context->super_chance = 1;
+    context->super_percent = 50;
+    return 1;
+}
+
 int cg_battle_equipment_wear_item(cg_character_inventory_entry *item,
                                     const cg_battle_equipment_wear_context *context, int *reason)
 {

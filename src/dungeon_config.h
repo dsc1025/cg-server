@@ -115,6 +115,12 @@ int cg_dungeon_queue_select(const int *queue, size_t count, size_t cursor,
                               int other_config_id, size_t *index);
 int cg_dungeon_queue_finish(int *queue, size_t count, size_t index,
                               int config_id, size_t *cursor);
+/* Hold the shared queue lock while claiming and finishing, not while generating. */
+/* Returns 1 claimed, 0 idle, -1 invalid; current_config_id must initially be -1. */
+int cg_dungeon_queue_claim(const int *queue, size_t count, size_t cursor,
+                              int *current_config_id, int other_config_id, size_t *index);
+int cg_dungeon_queue_complete(int *queue, size_t count, size_t index,
+                                 int *current_config_id, size_t *cursor);
 /* Caller synchronizes queue/worker state throughout; generate must leave that state unchanged. */
 /* Returns 1 consumed, 0 idle, -1 invalid; generated preserves failure or -1 for a missing ID. */
 int cg_dungeon_queue_process(int *queue, size_t count, size_t *cursor,

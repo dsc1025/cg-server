@@ -20,6 +20,8 @@ typedef struct {
     void *context;
     int (*work_result)(void *context, int character, int32_t success, int32_t type, const char *details);
     void *work_result_context;
+    /* NULL retains the shared callback context. */
+    void *disable_context;
 } cg_battle_submit_context;
 
 /* Native 0x1402e7450 command validation and state writes, excluding Lua action events. */

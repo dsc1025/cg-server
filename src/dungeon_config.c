@@ -74,6 +74,8 @@ static int choose_position(const cg_dungeon_config *config, size_t field,
     unsigned int group = (unsigned int)config->fields[field];
     int floor = config->fields[field + 1];
     int attempt;
+    int available;
+    int contained;
     int x;
     int y;
 
@@ -82,8 +84,12 @@ static int choose_position(const cg_dungeon_config *config, size_t field,
                                       config->fields[field + 4], &x) ||
             !cg_dungeon_random_range(random, config->fields[field + 3],
                                       config->fields[field + 5], &y)) return -1;
-        if (check(context, group, floor, x, y) != 1) continue;
-        if (!cg_map_registry_contains(registry, group, floor, x, y)) return 0;
+        if (!cg_map_registry_lock(registry)) return -1;
+        available = check(context, group, floor, x, y) == 1;
+        contained = available && cg_map_registry_contains(registry, group, floor, x, y);
+        cg_map_registry_unlock(registry);
+        if (!available) continue;
+        if (!contained) return 0;
         position[0] = x;
         position[1] = y;
         return 1;
@@ -699,6 +705,27 @@ int cg_dungeon_queue_finish(int *queue, size_t count, size_t index,
     return 1;
 }
 
+int cg_dungeon_queue_claim(const int *queue, size_t count, size_t cursor,
+                              int *current_config_id, int other_config_id, size_t *index)
+{
+    if (queue == NULL || current_config_id == NULL || index == NULL ||
+        *current_config_id != -1 || (count != 0 && cursor >= count)) return -1;
+    if (!cg_dungeon_queue_select(queue, count, cursor, other_config_id, index)) return 0;
+    *current_config_id = queue[*index];
+    return 1;
+}
+
+int cg_dungeon_queue_complete(int *queue, size_t count, size_t index,
+                                 int *current_config_id, size_t *cursor)
+{
+    int id;
+
+    if (current_config_id == NULL || *current_config_id < 0) return 0;
+    id = *current_config_id;
+    *current_config_id = -1;
+    return cg_dungeon_queue_finish(queue, count, index, id, cursor);
+}
+
 int cg_dungeon_queue_process(int *queue, size_t count, size_t *cursor,
                                int *current_config_id, int other_config_id,
                                const cg_dungeon_config_table *configs,
@@ -708,19 +735,19 @@ int cg_dungeon_queue_process(int *queue, size_t count, size_t *cursor,
     const cg_dungeon_config *config;
     size_t index;
     int id;
+    int claimed;
 
     if (queue == NULL || cursor == NULL || current_config_id == NULL || configs == NULL ||
         generate == NULL || generated == NULL || *current_config_id != -1 ||
         (configs->count != 0 && configs->entries == NULL) ||
         (count != 0 && *cursor >= count)) return -1;
     *generated = 0;
-    if (!cg_dungeon_queue_select(queue, count, *cursor, other_config_id, &index)) return 0;
-    id = queue[index];
-    *current_config_id = id;
+    claimed = cg_dungeon_queue_claim(queue, count, *cursor, current_config_id, other_config_id, &index);
+    if (claimed != 1) return claimed;
+    id = *current_config_id;
     config = cg_dungeon_config_find(configs, id);
     *generated = config == NULL ? -1 : generate(user, config);
-    *current_config_id = -1;
-    if (!cg_dungeon_queue_finish(queue, count, index, id, cursor)) return -1;
+    if (!cg_dungeon_queue_complete(queue, count, index, current_config_id, cursor)) return -1;
     return 1;
 }
 

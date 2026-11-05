@@ -10,14 +10,41 @@ static int32_t signed_value(uint32_t value)
     return value <= INT32_MAX ? (int32_t)value : -1 - (int32_t)(UINT32_MAX - value);
 }
 
+static cg_battle_enemy *numbered_enemy(cg_battle_enemy_store *store, int number)
+{
+    size_t index;
+
+    if (store == NULL || store->entries == NULL || store->first_number < 0 ||
+        number < store->first_number) return NULL;
+    index = (size_t)(number - store->first_number);
+    if (index >= store->count || store->entries[index].number != number) return NULL;
+    return &store->entries[index];
+}
+
 static int reserve_enemy_slot(void *context, int *number)
 {
     cg_battle_enemy_store *store = context;
     cg_battle_enemy *enemy;
+    int selected;
+    int status;
 
     if (store->available_count == 0) return 0;
-    enemy = &store->entries[store->available[store->available_head]];
-    store->available_head = (store->available_head + 1) % store->count;
+    if (store->shared_characters != NULL) {
+        status = cg_character_pool_reserve_other(store->shared_characters, &selected);
+        if (status != 1) return status;
+        if (selected < store->first_number || (size_t)(selected - store->first_number) >= store->count) {
+            cg_character_pool_release_other(store->shared_characters, selected);
+            return -1;
+        }
+        enemy = &store->entries[selected - store->first_number];
+        if (enemy->active || enemy->reserved) {
+            cg_character_pool_release_other(store->shared_characters, selected);
+            return -1;
+        }
+    } else {
+        enemy = &store->entries[store->available[store->available_head]];
+        store->available_head = (store->available_head + 1) % store->count;
+    }
     --store->available_count;
     enemy->reserved = 1;
     *number = enemy->number;
@@ -36,10 +63,13 @@ static int release_enemy_slot(void *context, int number)
     enemy = &store->entries[index];
     if (!enemy->active && !enemy->reserved) return 0;
     if (enemy->active && !cg_item_pool_clear_inventory(store->items, enemy->items, 28)) return 0;
+    if (store->shared_characters != NULL &&
+        !cg_character_pool_release_other(store->shared_characters, number)) return 0;
     enemy->work_820 = NULL;
     enemy->active = 0;
     enemy->reserved = 0;
-    store->available[(store->available_head + store->available_count) % store->count] = index;
+    if (store->shared_characters == NULL)
+        store->available[(store->available_head + store->available_count) % store->count] = index;
     ++store->available_count;
     return 1;
 }
@@ -58,11 +88,18 @@ int cg_battle_enemy_bind_pool(cg_battle_enemy_generation_access *access, cg_char
         access->reserve != NULL || access->release != NULL || access->context != NULL) return 0;
     pet_count = cg_character_pool_pet_capacity(characters);
     if (pet_count == 0) return 0;
-    first_number = cg_character_pool_capacity(characters) + pet_count;
+    first_number = cg_character_pool_pet_number_base(characters) + pet_count;
+    if (first_number < cg_character_pool_capacity(characters)) {
+        first_number = cg_character_pool_capacity(characters);
+    }
     store = access->store;
+    if (cg_character_pool_other_number_base(characters) != 0) {
+        if (store->count != cg_character_pool_other_capacity(characters)) return 0;
+        first_number = cg_character_pool_other_number_base(characters);
+    }
     if (store->entries == NULL || store->count == 0 || first_number > INT_MAX ||
         store->count - 1 > (size_t)INT_MAX - first_number ||
-        store->available != NULL) return 0;
+        store->available != NULL || store->shared_characters != NULL) return 0;
     for (i = 0; i < store->count; ++i) {
         store->entries[i] = (cg_battle_enemy){0};
         store->entries[i].number = (int)(first_number + i);
@@ -73,6 +110,7 @@ int cg_battle_enemy_bind_pool(cg_battle_enemy_generation_access *access, cg_char
     store->available_count = store->count;
     store->first_number = (int)first_number;
     store->items = access->generation->items;
+    if (cg_character_pool_other_capacity(characters) != 0) store->shared_characters = characters;
     access->reserve = reserve_enemy_slot;
     access->release = release_enemy_slot;
     access->context = store;
@@ -102,10 +140,15 @@ int cg_battle_enemy_create(const cg_battle_enemy_generation_access *access, int 
     status = access->reserve(access->context, &reserved);
     if (status < 0) return -1;
     if (status == 0) return 0;
-    for (i = 0; i < access->store->count; ++i) {
-        if (access->store->entries[i].number != reserved || access->store->entries[i].active) continue;
-        enemy = access->store->entries + i;
-        break;
+    if (access->store->available != NULL) {
+        enemy = numbered_enemy(access->store, reserved);
+        if (enemy != NULL && enemy->active) enemy = NULL;
+    } else {
+        for (i = 0; i < access->store->count; ++i) {
+            if (access->store->entries[i].number != reserved || access->store->entries[i].active) continue;
+            enemy = access->store->entries + i;
+            break;
+        }
     }
     if (enemy == NULL) {
         access->release(access->context, reserved);
@@ -143,10 +186,15 @@ int cg_battle_enemy_guardian_generate(const cg_battle_enemy_generation_access *a
     status = access->reserve(access->context, &reserved);
     if (status < 0) return -1;
     if (status == 0) return 0;
-    for (i = 0; i < access->store->count; ++i) {
-        if (access->store->entries[i].number != reserved || access->store->entries[i].active) continue;
-        enemy = access->store->entries + i;
-        break;
+    if (access->store->available != NULL) {
+        enemy = numbered_enemy(access->store, reserved);
+        if (enemy != NULL && enemy->active) enemy = NULL;
+    } else {
+        for (i = 0; i < access->store->count; ++i) {
+            if (access->store->entries[i].number != reserved || access->store->entries[i].active) continue;
+            enemy = access->store->entries + i;
+            break;
+        }
     }
     if (enemy == NULL) {
         access->release(access->context, reserved);
@@ -863,6 +911,14 @@ cg_battle_enemy *cg_battle_enemy_get(cg_battle_enemy_store *store, int number)
     size_t i;
 
     if (store == NULL || number < 0 || (store->count != 0 && store->entries == NULL)) return NULL;
+    if (store->available != NULL) {
+        cg_battle_enemy *enemy = numbered_enemy(store, number);
+        int kind;
+
+        if (enemy == NULL || !enemy->active) return NULL;
+        kind = enemy->state.integers[0];
+        return kind != 0 && kind != 1 && kind != 3 ? enemy : NULL;
+    }
     for (i = 0; i < store->count; ++i) {
         cg_battle_enemy *enemy = store->entries + i;
         int kind = enemy->state.integers[0];
@@ -1223,12 +1279,23 @@ int cg_battle_enemy_bind_injury(cg_battle_enemy_store *store, cg_battle_injury_c
 int cg_battle_enemy_bind(cg_battle_enemy_store *store, cg_battle_character_access *characters,
                         cg_battle_actor_access *actors, cg_battle_ai_context *ai)
 {
+    size_t first_number;
+
     if (store == NULL || characters == NULL || actors == NULL || ai == NULL || store->type_mask == NULL ||
         (store->count != 0 && store->entries == NULL) || characters->characters != actors->characters) return 0;
+    first_number = cg_character_pool_pet_number_base(characters->characters) +
+                        cg_character_pool_pet_capacity(characters->characters);
+    if (first_number < cg_character_pool_capacity(characters->characters)) {
+        first_number = cg_character_pool_capacity(characters->characters);
+    }
+    if (store->shared_characters != NULL) {
+        if (store->shared_characters != characters->characters ||
+            store->count != cg_character_pool_other_capacity(characters->characters)) return 0;
+        first_number = cg_character_pool_other_number_base(characters->characters);
+    }
     if (store->available != NULL &&
         (cg_character_pool_pet_capacity(characters->characters) == 0 ||
-         (size_t)store->first_number != cg_character_pool_capacity(characters->characters) +
-                                      cg_character_pool_pet_capacity(characters->characters))) return 0;
+         (size_t)store->first_number != first_number)) return 0;
     characters->other = cg_battle_enemy_character_read;
     characters->context = store;
     actors->read = cg_battle_enemy_actor_read;
