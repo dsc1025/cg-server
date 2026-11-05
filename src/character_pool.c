@@ -10177,7 +10177,7 @@ int cg_character_pool_buy_stall_pet(cg_character_pool *pool, int number, int slo
         context->message(notification_context, owner, 1887, pet, purchase.price);
         return 0;
     }
-    pet = cg_character_pool_get_pet(pool, pet_number);
+    pet = cg_character_pool_pet_by_number(pool, pet_number);
     if (pet == NULL) return -1;
     context->pet_recalculated(notification_context, pet);
     if (pet->pet.strings[2][0] != '\0') {

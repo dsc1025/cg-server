@@ -8927,11 +8927,11 @@ static int receive_skill(cg_login_network *network, int slot, char *packet, cons
     cg_character_gather_execution_context gather;
     cg_character_item_work_execution_context gather_work;
     cg_character_item_work_prepare_context gather_prepare;
-    recipe_result_binding gather_notifications = {network, NULL, slot, connection->session.serial, 1};
-    recipe_result_binding mark_notifications = {network, NULL, slot, connection->session.serial, 1};
-    recipe_result_binding repair_notifications = {network, NULL, slot, connection->session.serial, 1};
-    recipe_result_binding recipe_notifications = {network, NULL, slot, connection->session.serial, 1};
-    recipe_result_binding judge_notifications = {network, NULL, slot, connection->session.serial, 1};
+    recipe_result_binding gather_notifications = {network, NULL, slot, connection->session.serial, 1, {0, 0}, 0};
+    recipe_result_binding mark_notifications = {network, NULL, slot, connection->session.serial, 1, {0, 0}, 0};
+    recipe_result_binding repair_notifications = {network, NULL, slot, connection->session.serial, 1, {0, 0}, 0};
+    recipe_result_binding recipe_notifications = {network, NULL, slot, connection->session.serial, 1, {0, 0}, 0};
+    recipe_result_binding judge_notifications = {network, NULL, slot, connection->session.serial, 1, {0, 0}, 0};
     cg_character_suit_skill_context suits;
     cg_character_riding_skill_context riding;
     cg_character_pet_mount_context mount;
@@ -17362,6 +17362,7 @@ static int guild_invitation_candidates(cg_login_network *network, int slot, cg_c
 {
     static const int offsets[8][2] = {{0, -1}, {1, -1}, {1, 0}, {1, 1}, {0, 1}, {-1, 1}, {-1, 0}, {-1, -1}};
     cg_character_pool *pool = network->connections[slot].character_pool;
+    const cg_map_objects *map_objects = network->world == NULL ? NULL : network->world->objects;
     const cg_map_object *objects[32];
     const cg_map_object *object;
     cg_guild *guild;
@@ -17376,15 +17377,15 @@ static int guild_invitation_candidates(cg_login_network *network, int slot, cg_c
     int found = 0;
     int reason = 0;
 
-    if (pool == NULL || pool->objects == NULL) return 0;
-    object = cg_map_objects_first(pool->objects, (unsigned)owner->state.integers[3], owner->state.integers[4], x, y);
+    if (!cg_character_pool_uses_objects(pool, map_objects)) return 0;
+    object = cg_map_objects_first(map_objects, (unsigned)owner->state.integers[3], owner->state.integers[4], x, y);
     while (object != NULL && object_count < 32) {
         const cg_character_runtime *candidate = object->fields[0] == 1 ?
                                                 cg_character_pool_get(pool, object->fields[1]) : NULL;
 
         objects[object_count++] = object;
         if (candidate != NULL && candidate->state.integers[0] == 1) found = 1;
-        object = object->next == SIZE_MAX ? NULL : cg_map_objects_get(pool->objects, (int)object->next);
+        object = object->next == SIZE_MAX ? NULL : cg_map_objects_get(map_objects, (int)object->next);
     }
     if (!found || owner->work_698 != 0 || owner->state.guild_id == -1) return 1;
     if (owner->work_82c != 0) return guild_notice(network, slot, owner, network->guild_inviter_party_message);
@@ -18880,8 +18881,8 @@ static void house_master_expire(cg_login_network *network)
     cg_character_pool *pool = network->house_master_pool;
 
     if (pool == NULL || network->house_contract_directory == NULL ||
-        network->house_expiry_checked_at == network->current_time) return;
-    network->house_expiry_checked_at = network->current_time;
+        network->house_expiry_checked_at == (uint32_t)network->current_time) return;
+    network->house_expiry_checked_at = (uint32_t)network->current_time;
     for (size_t i = 0; i < cg_character_pool_capacity(pool) && i <= INT_MAX; ++i) {
         cg_character_runtime *npc = cg_character_pool_get(pool, (int)i);
         cg_house_master_config house;

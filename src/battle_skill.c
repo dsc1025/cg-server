@@ -1314,7 +1314,7 @@ int cg_battle_skill_revive_options(int character, const cg_battle_skill_context 
     owner = cg_character_pool_get(context->actors->characters, character);
     if (owner != NULL && owner->state.integers[0] != 1) owner = NULL;
     if (modifier_option(owner, tech, "AR:", context, &pending.base) < 0) return 0;
-    marker = strstr(tech->text[2], "MD:");
+    marker = strstr((const char *)tech->text[2], "MD:");
     if (marker != NULL) sscanf(marker + 3, "%d", &pending.mode);
     if (!cg_battle_skill_option(character, "AF:", 0, context, &pending.bonus)) return 0;
     *result = pending;
@@ -1991,7 +1991,7 @@ int cg_battle_skill_direct_damage_option(int character, int32_t target_hp, int32
     if (index < 0) return 0;
     tech = context->techs->entries + index;
     if (memchr(tech->text[2], '\0', sizeof(tech->text[2])) == NULL) return 0;
-    marker = strstr(tech->text[2], "MD:");
+    marker = strstr((const char *)tech->text[2], "MD:");
     if (marker != NULL) sscanf(marker + 3, "%d", &mode);
     owner = cg_character_pool_get(context->actors->characters, character);
     if (owner != NULL && owner->state.integers[0] != 1) owner = NULL;

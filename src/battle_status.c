@@ -3,6 +3,8 @@
 #include <limits.h>
 #include <string.h>
 
+static int32_t signed_value(uint32_t value);
+
 int cg_battle_status_application_character_read(cg_character_pool *pool, int number,
                                                 cg_battle_status_application_actor *out)
 {

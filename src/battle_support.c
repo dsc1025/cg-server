@@ -81,7 +81,7 @@ int cg_battle_support_substitute(int position, const cg_battle_substitute_contex
     if (memchr(tech->text[2], '\0', sizeof(tech->text[2])) == NULL) return -1;
     parsed = actor.target[0];
     if (!option(command, owner, tech, "AN:", &parsed, &duration)) return -1;
-    if (strstr(tech->text[2], "AM:") != NULL) {
+    if (strstr((const char *)tech->text[2], "AM:") != NULL) {
         if (!option(command, owner, tech, "AM:", &parsed, &high)) return -1;
         if (duration != high) {
             int32_t minimum = duration < high ? duration : high;
@@ -371,7 +371,7 @@ int cg_battle_support_barrier(int position, const cg_battle_support_context *con
     tech = context->skills->techs->entries + index;
     if (memchr(tech->text[2], '\0', sizeof(tech->text[2])) == NULL ||
         !option(context, owner, tech, "AN:", &parsed, &low)) return -1;
-    if (strstr(tech->text[2], "AM:") != NULL) {
+    if (strstr((const char *)tech->text[2], "AM:") != NULL) {
         parsed = 1;
         if (!option(context, owner, tech, "AM:", &parsed, &high)) return -1;
         if (low != high) {
@@ -398,7 +398,7 @@ int cg_battle_support_barrier(int position, const cg_battle_support_context *con
 static int aid_option(const cg_battle_support_context *context, cg_character_runtime *owner,
                         const cg_tech_record *tech, const char *key, int32_t *value)
 {
-    const char *marker = strstr(tech->text[2], key);
+    const char *marker = strstr((const char *)tech->text[2], key);
     cg_character_skill_option_context options = {0};
     int32_t parsed = -1;
     int selected;
@@ -889,7 +889,7 @@ int cg_battle_support_modifier(int position, const cg_battle_support_context *co
                 if (!option(context, owner, tech, "D1:", scratch, &amount)) return -1;
                 end = amount;
                 if (!option(context, owner, tech, "D2:", scratch, &end)) return -1;
-                if (strstr(tech->text[2], "D2:") != NULL &&
+                if (strstr((const char *)tech->text[2], "D2:") != NULL &&
                     !support_draw(context->skills, end, &amount)) return -1;
                 status = cg_battle_entry_modifier(entry, actor.action[0], amount, turns, number == target, &victim.flags);
                 if (status != 1 || cg_battle_actor_write(context->skills->actors, target, &victim) != 1) return -1;
