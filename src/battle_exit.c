@@ -689,6 +689,10 @@ int cg_battle_encounter_create(int number, const cg_battle_encounter_request *re
         return cancel_reservation(&context->battles[reserved], battle_number);
     context->battles[reserved].completion = request->completion;
     context->battles[reserved].completion_context = request->completion_context;
+    if (request->event_win_destination != NULL) {
+        memcpy(context->battles[reserved].event_win_destination, request->event_win_destination,
+               sizeof(context->battles[reserved].event_win_destination));
+    }
     status = encounter_create(number, request->kind, request->configured, request->list, encounter,
         &context->battles[reserved], battle_number);
     if (!context->battles[reserved].active) *battle_number = -1;

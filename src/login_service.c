@@ -92,6 +92,10 @@ int cg_login_service_receive_with_upstream(cg_login_session *session, int slot, 
     if (length >= sizeof(job.ip)) length = sizeof(job.ip) - 1;
     memcpy(job.ip, ip, length);
     if (cg_login_queue_submit(queue, &job)) return 1;
+    if (job.kind == CG_LOGIN_JOB_SELECT) {
+        memcpy(job.message, "load failed", sizeof("load failed"));
+        return cg_login_service_complete(session, slot, &job, emit, context);
+    }
     if (job.kind == CG_LOGIN_JOB_AUTH) {
         static const char failed[] = "hPUd failed authorization\\Srequired\\n \n";
 

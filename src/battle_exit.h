@@ -167,6 +167,7 @@ typedef struct {
     const cg_battle_list_encounter *list;
     void *completion_context;
     void (*completion)(int battle, void *context);
+    const int32_t *event_win_destination;
 } cg_battle_encounter_request;
 
 typedef struct cg_battle_encounter_create_context {

@@ -28,6 +28,8 @@ int cg_world_map_service_send_header(const cg_world_map_service *service,
 int cg_world_map_service_send_entry_region(const cg_world_map_service *service,
                                             const cg_character_login_state *character,
                                             int slot, cg_login_emit emit, void *context);
+int cg_world_map_service_send_cell_at(const cg_world_map_service *service, const int32_t location[4],
+                                        int slot, cg_login_emit emit, void *context);
 int cg_world_map_service_send_cell(const cg_world_map_service *service,
                                     const cg_character_login_state *character,
                                     int slot, cg_login_emit emit, void *context);

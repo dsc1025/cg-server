@@ -139,6 +139,16 @@ int cg_character_login_state_read(const cg_character_snapshot *snapshot,
         if (snapshot->values[323 + i] != NULL) pending.guild_closeness[i] = atoi((const char *)snapshot->values[323 + i]);
     }
     if (snapshot->values[326] != NULL) pending.guild_sort = atoi((const char *)snapshot->values[326]);
+    for (i = 0; i < 16; ++i) {
+        if (snapshot->values[327 + i] != NULL) {
+            pending.global_flags[i] = (uint32_t)strtoul((const char *)snapshot->values[327 + i], NULL, 10);
+        }
+    }
+    for (i = 0; i < 8; ++i) {
+        if (snapshot->values[423 + i] != NULL) {
+            pending.temporary_global_flags[i] = (uint32_t)strtoul((const char *)snapshot->values[423 + i], NULL, 10);
+        }
+    }
     *state = pending;
     return 1;
 }
@@ -529,6 +539,10 @@ int cg_character_login_state_write(const cg_character_login_state *state,
         char number[16];
 
         if (i < 263 || i == 266 ||
+            (i >= 423 && state->temporary_global_flags[i - 423] !=
+                (retained->values[i] == NULL ? 0u : (uint32_t)strtoul((const char *)retained->values[i], NULL, 10))) ||
+            (i >= 327 && i < 343 && state->global_flags[i - 327] !=
+                (retained->values[i] == NULL ? 0u : (uint32_t)strtoul((const char *)retained->values[i], NULL, 10))) ||
             (i == 320 && state->guild_id != (retained->values[320] == NULL ? 0 : atoi((const char *)retained->values[320]))) ||
             (i == 321 && state->guild_title_id != (retained->values[321] == NULL ? 0 : atoi((const char *)retained->values[321]))) ||
             (i == 322 && state->guild_sequence != (retained->values[322] == NULL ? 0 : atoi((const char *)retained->values[322]))) ||
@@ -539,6 +553,8 @@ int cg_character_login_state_write(const cg_character_login_state *state,
             int32_t integer = i == 320 ? state->guild_id : i == 321 ? state->guild_title_id : i == 322 ? state->guild_sequence :
                                 i >= 323 && i <= 325 ? state->guild_closeness[i - 323] :
                                 i == 326 ? state->guild_sort : i == 266 ? signed_value(state->data_flags) :
+                                i >= 327 && i < 343 ? signed_value(state->global_flags[i - 327]) :
+                                i >= 423 ? signed_value(state->temporary_global_flags[i - 423]) :
                                 i == 252 ? signed_value(current_time) : state->integers[i];
             int size = snprintf(number, sizeof(number), "%d", (int)integer);
 

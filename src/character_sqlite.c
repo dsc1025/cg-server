@@ -38,7 +38,17 @@ static int prepare(sqlite3 *database, const char *sql, const char *cdkey,
     return 0;
 }
 
-int cg_character_sqlite_unlock(sqlite3 *database, const char *cdkey)
+static int finish_lock_change(sqlite3 *database, int success)
+{
+    if (success && sqlite3_exec(database, "RELEASE cg_character_lock", NULL, NULL, NULL) == SQLITE_OK) return 1;
+    if (sqlite3_exec(database, "ROLLBACK TO cg_character_lock", NULL, NULL, NULL) == SQLITE_OK) {
+        sqlite3_exec(database, "RELEASE cg_character_lock", NULL, NULL, NULL);
+    }
+    return 0;
+}
+
+static int unlock_character(sqlite3 *database, const char *cdkey, const char *server,
+                            int registration, int login_time, int require_match)
 {
     static const char *const statements[] = {
         "DELETE FROM tbl_lock WHERE CdKey=?",
@@ -46,17 +56,67 @@ int cg_character_sqlite_unlock(sqlite3 *database, const char *cdkey)
     };
     size_t i;
 
-    if (database == NULL || cdkey == NULL) return 0;
+    if (database == NULL || cdkey == NULL ||
+        sqlite3_exec(database, "SAVEPOINT cg_character_lock", NULL, NULL, NULL) != SQLITE_OK) return 0;
     for (i = 0; i < 2; ++i) {
         sqlite3_stmt *query = NULL;
+        const char *sql = i == 0 && server != NULL ?
+            "DELETE FROM tbl_lock WHERE CdKey=? AND ServerName=? AND RegistNumber=? AND LoginTime=?" :
+            statements[i];
         int result;
 
-        if (!prepare(database, statements[i], cdkey, &query)) return 0;
-        result = sqlite3_step(query);
+        if (!prepare(database, sql, cdkey, &query)) return finish_lock_change(database, 0);
+        result = SQLITE_OK;
+        if (i == 0 && server != NULL) {
+            result = sqlite3_bind_text(query, 2, server, -1, SQLITE_TRANSIENT);
+            if (result == SQLITE_OK) result = sqlite3_bind_int(query, 3, registration);
+            if (result == SQLITE_OK) result = sqlite3_bind_int(query, 4, login_time);
+        }
+        if (result == SQLITE_OK) result = sqlite3_step(query);
         sqlite3_finalize(query);
-        if (result != SQLITE_DONE) return 0;
+        if (result != SQLITE_DONE) return finish_lock_change(database, 0);
+        if (i == 0 && server != NULL && sqlite3_changes(database) == 0) {
+            return finish_lock_change(database, 1) ? (require_match ? -1 : 1) : 0;
+        }
     }
-    return 1;
+    return finish_lock_change(database, 1);
+}
+
+int cg_character_sqlite_unlock(sqlite3 *database, const char *cdkey)
+{
+    return unlock_character(database, cdkey, NULL, 0, 0, 0);
+}
+
+int cg_character_sqlite_unlock_selection(sqlite3 *database, const char *cdkey,
+                                        const char *server, int registration, int login_time)
+{
+    if (server == NULL) return 0;
+    return unlock_character(database, cdkey, server, registration, login_time, 0);
+}
+
+int cg_character_sqlite_unlock_owned(sqlite3 *database, const char *cdkey,
+                                    const char *server, int registration, int login_time)
+{
+    if (server == NULL) return 0;
+    return unlock_character(database, cdkey, server, registration, login_time, 1);
+}
+
+int cg_character_sqlite_owns_lock(sqlite3 *database, const char *cdkey,
+                                  const char *server, int registration, int login_time)
+{
+    sqlite3_stmt *query = NULL;
+    int result;
+
+    if (database == NULL || cdkey == NULL || server == NULL ||
+        !prepare(database,
+            "SELECT 1 FROM tbl_lock WHERE CdKey=? AND ServerName=? AND RegistNumber=? AND LoginTime=?",
+            cdkey, &query)) return -1;
+    result = sqlite3_bind_text(query, 2, server, -1, SQLITE_TRANSIENT);
+    if (result == SQLITE_OK) result = sqlite3_bind_int(query, 3, registration);
+    if (result == SQLITE_OK) result = sqlite3_bind_int(query, 4, login_time);
+    if (result == SQLITE_OK) result = sqlite3_step(query);
+    sqlite3_finalize(query);
+    return result == SQLITE_ROW ? 1 : result == SQLITE_DONE ? 0 : -1;
 }
 
 int cg_character_sqlite_lock(sqlite3 *database, const char *cdkey,
@@ -66,22 +126,26 @@ int cg_character_sqlite_lock(sqlite3 *database, const char *cdkey,
     sqlite3_stmt *query = NULL;
     int result;
 
-    if (database == NULL || cdkey == NULL || server == NULL || ip == NULL) return 0;
+    if (database == NULL || cdkey == NULL || server == NULL || ip == NULL ||
+        sqlite3_exec(database, "SAVEPOINT cg_character_lock", NULL, NULL, NULL) != SQLITE_OK) return 0;
     if (!prepare(database,
-        "INSERT INTO tbl_lock (CdKey,ServerName,RegistNumber,LoginTime) VALUES (?,?,?,?)",
-        cdkey, &query)) return 0;
+        "INSERT INTO tbl_lock (CdKey,ServerName,RegistNumber,LoginTime) "
+        "SELECT ?1,?2,?3,?4 WHERE NOT EXISTS (SELECT 1 FROM tbl_lock WHERE CdKey=?1)",
+        cdkey, &query)) return finish_lock_change(database, 0);
     result = sqlite3_bind_text(query, 2, server, -1, SQLITE_TRANSIENT);
     if (result == SQLITE_OK) result = sqlite3_bind_int(query, 3, registration);
     if (result == SQLITE_OK) result = sqlite3_bind_int(query, 4, login_time);
     if (result == SQLITE_OK) result = sqlite3_step(query);
     sqlite3_finalize(query);
-    if (result != SQLITE_DONE) return 0;
+    if (result != SQLITE_DONE || sqlite3_changes(database) != 1) return finish_lock_change(database, 0);
     query = NULL;
-    if (!prepare(database, "INSERT INTO tbl_lock2 (CdKey, IP)VALUES (?, ?)", cdkey, &query)) return 0;
+    if (!prepare(database, "INSERT INTO tbl_lock2 (CdKey, IP)VALUES (?, ?)", cdkey, &query)) {
+        return finish_lock_change(database, 0);
+    }
     result = sqlite3_bind_text(query, 2, ip, -1, SQLITE_TRANSIENT);
     if (result == SQLITE_OK) result = sqlite3_step(query);
     sqlite3_finalize(query);
-    return result == SQLITE_DONE;
+    return finish_lock_change(database, result == SQLITE_DONE);
 }
 
 int cg_character_sqlite_check_lock(sqlite3 *database, const char *cdkey,

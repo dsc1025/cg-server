@@ -666,7 +666,7 @@ int cg_character_pool_drop_gold(cg_character_pool *pool, int owner_number, int32
     return 0;
 }
 
-static int item_drop_house_allowed(const cg_character_pool *pool, int group, int floor,
+static int item_drop_house_allowed(cg_character_pool *pool, int group, int floor,
                                     const cg_character_item_drop_position_context *context)
 {
     const cg_map_file *map;
@@ -684,6 +684,22 @@ static int item_drop_house_allowed(const cg_character_pool *pool, int group, int
     if (room < 0) return -3;
     limit = context->rooms->entries[room].fields[9];
     if (limit <= 0) return -3;
+    if (context->rooms->entries[room].fields[1] != 0 || map->house_room_id == 1) {
+        if (limit > 20) limit = 20;
+        for (size_t i = 0; i < pool->capacity; ++i) {
+            const cg_character_runtime *owner = pool->entries + i;
+            int64_t instance = context->rooms->entries[room].fields[15];
+
+            if (!owner->active || owner->state.integers[0] != 1 ||
+                owner->state.integers[258] != map->house_room_id) continue;
+            if (context->rooms->entries[room].fields[1] == 0) instance += (int64_t)owner->number + 1;
+            if (instance != floor) continue;
+            for (int slot = 0; slot < 20 && (size_t)slot < owner->storage2_inventory_count; ++slot) {
+                if (cg_character_pool_storage2_item(pool, owner->number, slot) != NULL &&
+                    ++count >= (size_t)limit) return -3;
+            }
+        }
+    }
     for (y = 0; y < map->height; ++y) {
         for (x = 0; x < map->width; ++x) {
             const cg_map_object *object = cg_map_objects_first(pool->objects, 3, floor, x, y);
@@ -1641,6 +1657,71 @@ int cg_character_pool_acquire(cg_character_pool *pool, const cg_character_bundle
     }
     entry->source = bundle;
     return (int)number;
+}
+
+int cg_character_pool_spawn_npc(cg_character_pool *pool, const cg_npc_record *definition)
+{
+    int kind = cg_npc_fixed_runtime_kind(definition);
+    cg_character_runtime *entry;
+    int fields[12] = {0};
+    int object;
+    size_t name_length = 0;
+    size_t number;
+
+    if (pool == NULL || pool->count == 0 || pool->objects == NULL || kind == 0) return -1;
+    number = pool->available[pool->head];
+    fields[0] = 1;
+    fields[1] = (int)number;
+    fields[2] = definition->fields[5];
+    fields[3] = definition->fields[7];
+    fields[4] = definition->fields[8];
+    fields[5] = definition->fields[6];
+    object = cg_map_objects_add(pool->objects, fields);
+    if (object < 0) return -1;
+
+    pool->head = (pool->head + 1) % pool->capacity;
+    --pool->count;
+    entry = pool->entries + number;
+    entry->active = 1;
+    entry->map_object = object;
+    entry->npc_definition = definition;
+    entry->work_5378 = -1;
+    entry->work_5380_number = -1;
+    entry->display_pet = -1;
+    entry->state.integers[0] = kind;
+    entry->state.integers[1] = definition->fields[18];
+    entry->state.integers[2] = definition->fields[18];
+    entry->state.integers[3] = fields[2];
+    entry->state.integers[4] = fields[5];
+    entry->state.integers[5] = fields[3];
+    entry->state.integers[6] = fields[4];
+    entry->state.integers[7] = entry->state.integers[0] == 29 ?
+                                definition->fields[17] & 7 : definition->fields[17];
+    while (definition->name[name_length] != '\0') {
+        size_t width = definition->name[name_length] >= 0x80 ? 2 : 1;
+
+        if (name_length + width >= sizeof(entry->state.name) ||
+            (width == 2 && definition->name[name_length + 1] == '\0')) break;
+        name_length += width;
+    }
+    memcpy(entry->state.name, definition->name, name_length);
+    entry->state.name[name_length] = '\0';
+    return (int)number;
+}
+
+int cg_character_pool_uses_objects(const cg_character_pool *pool, const cg_map_objects *objects)
+{
+    return pool != NULL && objects != NULL && pool->objects == objects;
+}
+
+int cg_character_pool_npc_event(void *context, int number, int *kind, int *event)
+{
+    const cg_character_runtime *entry = cg_character_pool_get(context, number);
+
+    if (entry == NULL || entry->npc_definition == NULL || kind == NULL || event == NULL) return 0;
+    *kind = entry->state.integers[0];
+    *event = *kind == 46 ? 11 : 0;
+    return 1;
 }
 
 int cg_character_pool_set_status(cg_character_pool *pool, int number,
@@ -3542,8 +3623,30 @@ int cg_character_pool_pet_drop_allowed(const cg_character_pool *pool, int owner_
     room = map == NULL ? -1 : cg_house_rooms_find_index(rooms, map->house_room_id);
     if (room >= 0) limit = rooms->entries[room].fields[10];
     if (pet->pet.fields[70] != 3 && pet->pet.fields[56] != 0) return 1;
-    if (limit <= 0) return 0;
-    if (map == NULL) return 0;
+    if (limit <= 0 || map == NULL) return 0;
+    if (rooms->entries[room].fields[1] != 0 || map->house_room_id == 1) {
+        if (limit > 5) limit = 5;
+        for (size_t i = 0; i < pool->capacity; ++i) {
+            const cg_character_runtime *resident = pool->entries + i;
+            cg_character_pet_slot saved[5];
+            const cg_character_pet_slot *pending;
+            int64_t instance = rooms->entries[room].fields[15];
+
+            if (!resident->active || resident->state.integers[0] != 1 ||
+                resident->state.integers[258] != map->house_room_id) continue;
+            if (rooms->entries[room].fields[1] == 0) instance += (int64_t)resident->number + 1;
+            if (instance != floor) continue;
+            pending = resident->house_pets;
+            if (pending == NULL && resident->source != NULL) {
+                if (!cg_character_house_pets_load(resident->source->pets, saved)) return -1;
+                pending = saved;
+            }
+            if (pending == NULL) continue;
+            for (size_t j = 0; j < 5; ++j) {
+                if (pending[j].present && ++count >= (size_t)limit) return 0;
+            }
+        }
+    }
     for (y = 0; y < map->height; ++y) {
         for (x = 0; x < map->width; ++x) {
             const cg_map_object *object = cg_map_objects_first(pool->objects, 3, floor, x, y);
@@ -3552,7 +3655,8 @@ int cg_character_pool_pet_drop_allowed(const cg_character_pool *pool, int owner_
                 if (object->fields[0] == 1) {
                     const cg_character_pet_slot *occupant = cg_character_pool_get_pet(pool, object->fields[1]);
 
-                    if (occupant != NULL && occupant->pet.fields[0] == 3 && occupant->pet.fields[70] != 3) {
+                    if (occupant != NULL && occupant->map_object == object->number &&
+                        occupant->pet.fields[0] == 3 && occupant->pet.fields[70] != 3) {
                         if (++count >= (size_t)limit) return 0;
                     }
                 }
@@ -4792,6 +4896,50 @@ int cg_character_pool_load_storage2_inventory(cg_character_pool *pool, int numbe
 failed:
     cg_item_pool_clear_inventory(pool->item_access.items, numbers, count);
     free(numbers);
+    return 0;
+}
+
+int cg_character_pool_restore_house_items(cg_character_pool *pool, int number, int floor,
+                                          uint32_t now, const cg_character_item_ground_context *ground)
+{
+    cg_character_runtime *owner = cg_character_pool_get(pool, number);
+    cg_character_item_ground_context placement = {0};
+    int placed[20];
+    size_t count;
+
+    if (owner == NULL || ground == NULL || floor <= 0) return 0;
+    count = owner->storage2_inventory_count;
+    if (count > sizeof(placed) / sizeof(*placed)) return 0;
+    if (owner->storage2_inventory_numbers == NULL) return count == 0;
+    for (size_t i = 0; i < count; ++i) placed[i] = -1;
+    for (size_t i = 0; i < count; ++i) {
+        int item_number = owner->storage2_inventory_numbers[i];
+        const cg_character_inventory_entry *entry;
+
+        if (item_number < 0) continue;
+        entry = cg_item_pool_get(pool->item_access.items, item_number);
+        if (entry == NULL || cg_item_pool_object(pool->item_access.items, item_number) != -1) goto rollback;
+        placed[i] = cg_character_pool_place_item(pool, item_number, 3, floor,
+                                               entry->item.fields[75], entry->item.fields[76], now, &placement);
+        if (placed[i] < 0) goto rollback;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        if (placed[i] < 0) continue;
+        cg_item_pool_set_owner(pool->item_access.items, owner->storage2_inventory_numbers[i], -1);
+        owner->storage2_inventory_numbers[i] = -1;
+        memset(owner->storage2_inventory + i, 0, sizeof(*owner->storage2_inventory));
+        if (ground->object_updated != NULL) {
+            ground->object_updated(ground->notification_context, cg_map_objects_get(pool->objects, placed[i]));
+        }
+    }
+    return 1;
+
+rollback:
+    for (size_t i = 0; i < count; ++i) {
+        if (placed[i] < 0) continue;
+        cg_map_objects_remove(pool->objects, placed[i]);
+        cg_item_pool_set_object(pool->item_access.items, owner->storage2_inventory_numbers[i], -1);
+    }
     return 0;
 }
 
@@ -6485,6 +6633,69 @@ int cg_character_pool_use_bomb_attack(cg_character_pool *pool, int number, int s
     return 1;
 }
 
+int cg_character_pool_move_house_object(cg_character_pool *pool, int object_number, int floor, int x, int y)
+{
+    const cg_map_object *object;
+
+    if (pool == NULL) return 0;
+    object = cg_map_objects_get(pool->objects, object_number);
+    if (object == NULL || object->fields[2] != 3) return 0;
+    if (object->fields[0] == 2) {
+        return cg_item_pool_object(pool->item_access.items, object->fields[1]) == object_number &&
+            cg_map_objects_move(pool->objects, object_number, 3, floor, x, y);
+    }
+    if (object->fields[0] == 1) {
+        cg_character_pet_slot *pet = managed_pet(pool, object->fields[1]);
+
+        if (pet == NULL || pet->map_object != object_number || pet->pet.fields[0] != 3 ||
+            !cg_map_objects_move(pool->objects, object_number, 3, floor, x, y)) return 0;
+        pet->pet.fields[3] = 3;
+        pet->pet.fields[4] = floor;
+        pet->pet.fields[5] = x;
+        pet->pet.fields[6] = y;
+        return 1;
+    }
+    return 0;
+}
+
+const cg_character_pet_slot *cg_character_pool_house_pet_for_save(const cg_character_pool *pool,
+                                      const cg_map_object *object, const char *cdkey)
+{
+    const cg_character_pet_slot *pet;
+    size_t index;
+
+    if (pool == NULL || object == NULL || cdkey == NULL || object->fields[0] != 1 ||
+        object->fields[2] != 3) return NULL;
+    pet = cg_character_pool_get_pet(pool, object->fields[1]);
+    if (pet == NULL || pet->map_object != object->number || pet->pet.fields[0] != 3 ||
+        pet->pet.fields[56] != 0 || pet->mail_attachment_number > 0 ||
+        (pet->pet.strings[3][0] != '\0' && strncmp(pet->pet.strings[3], cdkey, 32) != 0) ||
+        pet->number < 0 || (size_t)pet->number < pool->capacity) return NULL;
+    index = (size_t)pet->number - pool->capacity;
+    if (index >= pool->pet_capacity || pool->pet_detached[index] == NULL) return NULL;
+    return pet;
+}
+
+int cg_character_pool_release_saved_house_object(cg_character_pool *pool, const cg_map_object *saved,
+                                                  const char *cdkey)
+{
+    const cg_map_object *object;
+
+    if (pool == NULL || saved == NULL || saved->fields[2] != 3) return 0;
+    object = cg_map_objects_get(pool->objects, saved->number);
+    if (object == NULL || memcmp(object->fields, saved->fields, sizeof(saved->fields)) != 0) return 0;
+    if (saved->fields[0] == 1) {
+        const cg_character_pet_slot *pet = cg_character_pool_house_pet_for_save(pool, object, cdkey);
+
+        return pet != NULL && cg_character_pool_release_stored_pet(pool, pet->number);
+    }
+    if (saved->fields[0] != 2 || pool->item_access.items == NULL ||
+        cg_item_pool_object(pool->item_access.items, saved->fields[1]) != saved->number ||
+        cg_item_pool_get(pool->item_access.items, saved->fields[1]) == NULL ||
+        !cg_map_objects_remove(pool->objects, saved->number)) return 0;
+    return cg_item_pool_release(pool->item_access.items, saved->fields[1]);
+}
+
 int cg_character_pool_release_item(cg_character_pool *pool, int item_number)
 {
     if (pool == NULL || pool->item_access.items == NULL) return 0;
@@ -7058,6 +7269,28 @@ int cg_character_runtime_object_record(const cg_character_runtime *character,
     return character_object_record(character, object, context, output, capacity, length, displayed);
 }
 
+int cg_character_npc_object_record(const cg_character_runtime *character, const cg_map_object *object,
+                                   char *output, size_t capacity)
+{
+    cg_world_character_object npc = {0};
+    size_t length;
+
+    if (character->state.integers[1] == 0) return 0;
+    npc.kind = 1;
+    npc.number = object->number;
+    npc.x = object->fields[3];
+    npc.y = object->fields[4];
+    npc.direction = character->state.integers[7];
+    npc.image = character->state.integers[1];
+    npc.name = character->state.name;
+    npc.own_title = "";
+    npc.guild_name = "";
+    npc.guild_title = "";
+    npc.title = "";
+    npc.extra = "";
+    return cg_world_protocol_character_record(&npc, output, capacity, &length) ? 1 : -1;
+}
+
 int cg_character_pool_object_display(void *context, const cg_character_login_state *viewer,
                                     const cg_map_object *object, char *output, size_t capacity)
 {
@@ -7090,6 +7323,10 @@ int cg_character_pool_object_display(void *context, const cg_character_login_sta
                 !display->configure(display->context, character, &appearance)) return -1;
             return character_object_record(character, object, &appearance, output, capacity, &length,
                 cg_character_pool_pet(display->pool, character->number, 0, character->display_pet));
+        }
+        if (character != NULL && character->npc_definition != NULL &&
+            character->map_object == object->number) {
+            return cg_character_npc_object_record(character, object, output, capacity);
         }
         pet = cg_character_pool_get_pet(display->pool, object->fields[1]);
         if (pet != NULL && pet->map_object == object->number) {
@@ -7424,19 +7661,23 @@ static void read_pet_equipment_view(cg_character_pool *pool, int number, int ban
 }
 
 static int write_inventory_views(cg_character_pool *pool, int number,
-                                const cg_character_logout_context *logout,
+                                const cg_character_logout_context *logout, int house_item_floor,
                                 uint32_t current_time, cg_character_bundle **out)
 {
     cg_character_runtime *entry = cg_character_pool_get(pool, number);
     cg_character_runtime pending;
     cg_character_inventory_entry *views[2] = {NULL, NULL};
     cg_character_inventory_entry storage2[20] = {{0}};
+    cg_character_pet_slot house_pets[5];
+    size_t house_pet_count = 0;
+    size_t captured = 0;
     cg_character_pet_slot *bank_pets = NULL;
     size_t i;
     int bank;
     int result = 0;
 
     if (entry == NULL || entry->inventory == NULL || out == NULL) return 0;
+    if (entry->house_pets != NULL) memcpy(house_pets, entry->house_pets, sizeof(house_pets));
     pending = *entry;
     for (bank = 0; bank < 2; ++bank) {
         size_t count = bank ? entry->bank_inventory_count : entry->inventory_count;
@@ -7482,12 +7723,87 @@ static int write_inventory_views(cg_character_pool *pool, int number,
         }
         pending.storage2_inventory = storage2;
     }
+    if (house_item_floor > 0 && pool->objects != NULL &&
+        pool->item_access.items != NULL) {
+        size_t slot = 0;
+        size_t pet_slot = 0;
+        size_t capacity = cg_map_objects_capacity(pool->objects);
+
+        if (entry->house_pets == NULL &&
+            (!cg_character_house_pets_load(entry->source->pets, house_pets) ||
+             !cg_character_house_pets_load_equipment(entry->source->items, house_pets))) goto done;
+
+        for (i = 0; i < capacity && i <= INT_MAX; ++i) {
+            const cg_map_object *object = cg_map_objects_get(pool->objects, (int)i);
+            const cg_character_inventory_entry *item;
+
+            if (object == NULL || object->fields[2] != 3 || object->fields[5] != house_item_floor) continue;
+            if (object->fields[0] == 1) {
+                const cg_character_pet_slot *pet =
+                    cg_character_pool_house_pet_for_save(pool, object, entry->state.cdkey);
+
+                if (pet == NULL) continue;
+                while (pet_slot < 5 && house_pets[pet_slot].present) ++pet_slot;
+                if (pet_slot == 5) goto done;
+                house_pets[pet_slot] = *pet;
+                if (pet->equipment_numbered) {
+                    for (size_t equipment = 0; equipment < 5; ++equipment) {
+                        const cg_character_inventory_entry *worn =
+                            cg_item_pool_get(pool->item_access.items, pet->equipment_numbers[equipment]);
+
+                        memset(house_pets[pet_slot].equipment + equipment, 0,
+                               sizeof(house_pets[pet_slot].equipment[equipment]));
+                        if (worn != NULL) house_pets[pet_slot].equipment[equipment] = *worn;
+                    }
+                }
+                house_pets[pet_slot].pet.fields[71] = object->fields[3];
+                house_pets[pet_slot].pet.fields[72] = object->fields[4];
+                ++pet_slot;
+                ++house_pet_count;
+                if (logout != NULL && logout->house_saved_objects != NULL) logout->house_saved_objects[captured++] = *object;
+                continue;
+            }
+            if (object->fields[0] != 2) continue;
+            item = cg_item_pool_get(pool->item_access.items, object->fields[1]);
+            if (item == NULL || cg_item_pool_object(pool->item_access.items, object->fields[1]) != (int)i) goto done;
+            while (slot < 20 && storage2[slot].present) ++slot;
+            if (slot == 20) goto done;
+            storage2[slot] = *item;
+            storage2[slot].item.fields[75] = object->fields[3];
+            storage2[slot].item.fields[76] = object->fields[4];
+            if (logout != NULL && logout->house_saved_objects != NULL) logout->house_saved_objects[captured++] = *object;
+            ++slot;
+        }
+        pending.storage2_inventory = storage2;
+        pending.storage2_inventory_count = 20;
+    }
     pending.inventory = views[0];
     pending.bank_inventory = views[1];
     result = logout == NULL ? cg_character_runtime_write(&pending, current_time, out) :
                                 cg_character_runtime_logout_write(&pending, logout, current_time, out);
+    if (result && (house_pet_count != 0 || entry->house_pets != NULL)) {
+        cg_character_bundle *bundle = *out;
+        cg_character_rows *rows = NULL;
+        cg_character_rows *equipment = NULL;
+
+        if (cg_character_house_pets_write(house_pets, bundle->pets, entry->state.cdkey,
+                                          entry->state.integers[49], &rows) &&
+            cg_character_house_pet_equipment_write(house_pets, bundle->items, entry->state.cdkey,
+                                                   entry->state.integers[49], &equipment)) {
+            cg_character_rows_free(bundle->pets);
+            cg_character_rows_free(bundle->items);
+            bundle->pets = rows;
+            bundle->items = equipment;
+        } else {
+            cg_character_rows_free(rows);
+            cg_character_bundle_free(bundle);
+            *out = NULL;
+            result = 0;
+        }
+    }
 
 done:
+    if (logout != NULL && logout->house_saved_count != NULL) *logout->house_saved_count = result ? captured : 0;
     free(bank_pets);
     free(views[1]);
     free(views[0]);
@@ -7497,7 +7813,13 @@ done:
 int cg_character_pool_write(cg_character_pool *pool, int number, uint32_t current_time,
                             cg_character_bundle **out)
 {
-    return write_inventory_views(pool, number, NULL, current_time, out);
+    return write_inventory_views(pool, number, NULL, 0, current_time, out);
+}
+
+int cg_character_pool_checkpoint_write(cg_character_pool *pool, int number, int house_item_floor,
+                                        uint32_t current_time, cg_character_bundle **out)
+{
+    return write_inventory_views(pool, number, NULL, house_item_floor, current_time, out);
 }
 
 int cg_character_pool_logout_write(cg_character_pool *pool, int number,
@@ -7505,7 +7827,7 @@ int cg_character_pool_logout_write(cg_character_pool *pool, int number,
                                     uint32_t current_time, cg_character_bundle **out)
 {
     if (context == NULL) return 0;
-    return write_inventory_views(pool, number, context, current_time, out);
+    return write_inventory_views(pool, number, context, context->house_item_floor, current_time, out);
 }
 
 int cg_character_pool_set_pet_status(cg_character_pool *pool, int number, int pet_slot,
@@ -7608,6 +7930,7 @@ int cg_character_pool_release(cg_character_pool *pool, int number)
         release_pet_number(pool, pet->number);
     }
     free(entry->bank_pets);
+    free(entry->house_pets);
     if (entry->map_object >= 0) cg_character_pool_unplace(pool, number);
     free(entry->skills);
     free(entry->skill_techs);
@@ -7620,6 +7943,10 @@ int cg_character_pool_release(cg_character_pool *pool, int number)
     free(entry->bank_inventory);
     free(entry->storage2_inventory_numbers);
     free(entry->storage2_inventory);
+    for (int slot = 0; slot < entry->shop_stock_count; ++slot) {
+        cg_character_pool_release_item(pool, entry->shop_stock[slot]);
+    }
+    free(entry->shop_stock);
     memset(entry, 0, sizeof(*entry));
     entry->number = number;
     entry->map_object = -1;
@@ -10993,6 +11320,102 @@ int cg_character_pool_restore_ground_pet(cg_character_pool *pool, const cg_chara
         return -1;
     }
     return number;
+}
+
+static int restore_house_pet_equipment(cg_character_pool *pool, cg_character_pet_slot *pet,
+                                       const cg_character_pet_slot *saved)
+{
+    memcpy(pet->equipment, saved->equipment, sizeof(pet->equipment));
+    pet->equipment_weight = saved->equipment_weight;
+    if (!pet->equipment_numbered) return 1;
+    for (size_t i = 0; i < 5; ++i) {
+        cg_character_inventory_entry *entry;
+        int number;
+
+        if (!saved->equipment[i].present) continue;
+        number = cg_item_pool_reserve(pool->item_access.items);
+        if (number < 0) return 0;
+        entry = cg_item_pool_entry(pool->item_access.items, number);
+        if (entry == NULL) {
+            cg_item_pool_cancel(pool->item_access.items, number);
+            return 0;
+        }
+        *entry = saved->equipment[i];
+        entry->number = number;
+        entry->item.pool = 20;
+        entry->item.place = 2000 + (int)i;
+        pet->equipment_numbers[i] = number;
+        pet->equipment[i] = *entry;
+        cg_item_pool_set_owner(pool->item_access.items, number, pet->number);
+    }
+    return 1;
+}
+
+int cg_character_pool_load_house_pets(cg_character_pool *pool, int number)
+{
+    cg_character_runtime *owner = cg_character_pool_get(pool, number);
+    cg_character_pet_slot *pending;
+
+    if (owner == NULL || owner->source == NULL) return 0;
+    if (owner->house_pets != NULL) return 1;
+    pending = calloc(5, sizeof(*pending));
+    if (pending == NULL) return 0;
+    if (!cg_character_house_pets_load(owner->source->pets, pending) ||
+        !cg_character_house_pets_load_equipment(owner->source->items, pending)) {
+        free(pending);
+        return 0;
+    }
+    owner->house_pets = pending;
+    return 1;
+}
+
+int cg_character_pool_restore_house_pets(cg_character_pool *pool, int number, int floor, uint32_t now,
+                                    const cg_character_ground_pet_restore_context *context,
+                                    void (*restored)(void *, const cg_map_object *), void *notification_context)
+{
+    cg_character_runtime *owner = cg_character_pool_get(pool, number);
+    int placed[5] = {-1, -1, -1, -1, -1};
+
+    if (owner == NULL || floor <= 0 || context == NULL ||
+        !cg_character_pool_load_house_pets(pool, number)) return 0;
+    for (size_t i = 0; i < 5; ++i) {
+        const cg_character_pet_slot *pet = owner->house_pets + i;
+        cg_character_pet_ground_record record;
+        cg_character_pet_slot *ground_pet;
+
+        if (!pet->present || pet->pet.fields[56] != 0) continue;
+        record.pet = pet->pet;
+        record.group = 3;
+        record.floor = floor;
+        record.x = pet->pet.fields[71];
+        record.y = pet->pet.fields[72];
+        record.created = now;
+        record.pet.fields[0] = 3;
+        record.pet.fields[3] = 3;
+        record.pet.fields[4] = floor;
+        record.pet.fields[5] = record.x;
+        record.pet.fields[6] = record.y;
+        placed[i] = cg_character_pool_restore_ground_pet(pool, &record, context);
+        ground_pet = cg_character_pool_pet_by_number(pool, placed[i]);
+        if (ground_pet == NULL || !restore_house_pet_equipment(pool, ground_pet, pet) ||
+            !cg_character_pet_recalculate(ground_pet, context->stats, context->suits, context->limits, NULL, 0, NULL)) {
+            for (size_t rollback = 0; rollback <= i; ++rollback) {
+                if (placed[rollback] >= 0) cg_character_pool_release_stored_pet(pool, placed[rollback]);
+            }
+            return 0;
+        }
+    }
+    for (size_t i = 0; i < 5; ++i) {
+        const cg_character_pet_slot *pet;
+
+        if (placed[i] < 0) continue;
+        owner->house_pets[i].present = 0;
+        pet = cg_character_pool_get_pet(pool, placed[i]);
+        if (restored != NULL && pet != NULL) {
+            restored(notification_context, cg_map_objects_get(pool->objects, pet->map_object));
+        }
+    }
+    return 1;
 }
 
 int cg_character_pool_ground_pet_record(cg_character_pool *pool, int pet_number,

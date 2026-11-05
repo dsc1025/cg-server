@@ -13,6 +13,28 @@ typedef struct {
     size_t count;
 } cg_house_rooms;
 
+typedef struct {
+    char cdkey[32];
+    int32_t registration;
+    char character_name[32];
+    int32_t expires;
+    char identifier[64];
+} cg_house_contract;
+
+typedef struct {
+    int32_t marker[2];
+    int32_t location[2][4];
+    int32_t room_id;
+    int32_t deed_id;
+} cg_house_master_config;
+
+int cg_house_master_parse(const char *argument, cg_house_master_config *out);
+cg_map_result cg_house_contract_load(const char *directory, int floor, int x, int y,
+                                        cg_house_contract *out);
+cg_map_result cg_house_contract_remove(const char *directory, int floor, int x, int y);
+cg_map_result cg_house_contract_store(const char *directory, int floor, int x, int y,
+                                        const cg_house_contract *contract);
+
 cg_map_result cg_house_rooms_load(const char *path, cg_house_rooms **out);
 int cg_house_rooms_find_index(const cg_house_rooms *table, int id);
 void cg_house_rooms_free(cg_house_rooms *table);

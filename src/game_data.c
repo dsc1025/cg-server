@@ -1,6 +1,7 @@
 #include "game_data.h"
 
 #include <stdlib.h>
+#include <string.h>
 
 cg_map_result cg_game_data_load(const cg_game_data_paths *paths,
                                  const cg_game_data_limits *limits,
@@ -29,6 +30,16 @@ cg_map_result cg_game_data_load(const cg_game_data_paths *paths,
     }
     data = calloc(1, sizeof(*data));
     if (data == NULL) return CG_MAP_NO_MEMORY;
+    if (paths->npc_event_directory != NULL && *paths->npc_event_directory != '\0') {
+        size_t length = strlen(paths->npc_event_directory) + 1;
+
+        data->npc_event_directory = malloc(length);
+        if (data->npc_event_directory == NULL) {
+            result = CG_MAP_NO_MEMORY;
+            goto fail;
+        }
+        memcpy(data->npc_event_directory, paths->npc_event_directory, length);
+    }
     result = cg_localized_messages_load(paths->localized_messages,
                                         paths->localized_messages_encoding, &data->localized_messages);
     if (result != CG_MAP_OK) goto fail;
@@ -198,5 +209,6 @@ void cg_game_data_free(cg_game_data *data)
     cg_message_file_free(data->messages);
     cg_localized_messages_free(data->localized_messages);
     cg_protocol_compression_free(data->compression);
+    free(data->npc_event_directory);
     free(data);
 }

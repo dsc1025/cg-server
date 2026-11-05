@@ -64,15 +64,23 @@ static int receive_stall_start(cg_login_network *network, int slot, char *packet
 static int receive_stall_end(cg_login_network *network, int slot, const char *packet);
 static int receive_party_window(cg_login_network *network, int slot, char *packet, const int32_t current_time[2]);
 static int receive_watch_window(cg_login_network *network, int slot, char *packet, const int32_t current_time[2]);
+static int receive_npc_window(cg_login_network *network, int slot, const char *packet,
+                                const int32_t current_time[2]);
 static int receive_watch_start(cg_login_network *network, int slot, char *packet, const int32_t current_time[2]);
 static int receive_battle_command(cg_login_network *network, int slot, char *packet);
+static int receive_house_event(cg_login_network *network, int slot, const char *packet,
+                                const int32_t current_time[2]);
 static int party_network_leave_character(cg_login_network *network, cg_character_pool *pool,
                                             cg_character_runtime *owner, int notify);
 static int32_t walk_signed_value(uint32_t value);
 static void walk_linked_warp(void *context, cg_character_runtime *character, const int32_t destination[4]);
 static int broadcast_entry_object(cg_login_network *network, cg_character_runtime *character);
+static int npc_send_physical_inventory(cg_login_network *network, int slot, int32_t serial,
+                                      const int *slots, size_t count, const cg_login_inventory_context *inventory);
 static int broadcast_object_packet(cg_login_network *network, const cg_map_object *object,
                                     const char *packet, size_t length);
+
+static int house_floor_saving(const cg_login_network *network, int floor);
 
 static int watch_ground_item(cg_login_network *network, cg_character_pool *pool,
                                 int object_number, int watcher_object)
@@ -80,7 +88,7 @@ static int watch_ground_item(cg_login_network *network, cg_character_pool *pool,
     const cg_map_object *object = cg_map_objects_get(network->world->objects, object_number);
     cg_map_object previous;
 
-    if (object == NULL) return 1;
+    if (object == NULL || (object->fields[2] == 3 && house_floor_saving(network, object->fields[5]))) return 1;
     previous = *object;
     if (!cg_character_pool_watch_item(pool, object_number, watcher_object,
             (uint32_t)network->current_time, network->item_watch)) return 0;
@@ -109,7 +117,7 @@ static int watch_ground_pet(cg_login_network *network, cg_character_pool *pool,
     const cg_map_object *object = cg_map_objects_get(network->world->objects, object_number);
     cg_map_object previous;
 
-    if (object == NULL) return 1;
+    if (object == NULL || (object->fields[2] == 3 && house_floor_saving(network, object->fields[5]))) return 1;
     previous = *object;
     if (!cg_character_pool_watch_pet(pool, object_number, watcher_object, event,
             network->current_time, network->pet_watch_expiry)) return 0;
@@ -168,7 +176,7 @@ int cg_login_network_init(cg_login_network *network, size_t count,
     return 1;
 }
 
-void cg_login_network_detach(cg_login_network *network, size_t slot)
+static void release_connection(cg_login_network *network, size_t slot)
 {
     cg_login_connection *connection;
     cg_character_runtime *character;
@@ -209,6 +217,22 @@ void cg_login_network_detach(cg_login_network *network, size_t slot)
     connection->character_number = -1;
 }
 
+void cg_login_network_detach(cg_login_network *network, size_t slot)
+{
+    cg_login_connection *connection;
+
+    if (network == NULL || slot >= network->count) return;
+    connection = network->connections + slot;
+    if ((connection->session.phase == 4 && connection->loaded_character != NULL) ||
+        connection->unlock_pending) {
+        connection->session.closing = 1;
+        if (connection->socket_fd >= 0) close(connection->socket_fd);
+        connection->socket_fd = -1;
+        return;
+    }
+    release_connection(network, slot);
+}
+
 void cg_login_network_free(cg_login_network *network)
 {
     size_t i;
@@ -216,8 +240,9 @@ void cg_login_network_free(cg_login_network *network)
     if (network == NULL) return;
     cg_login_upstream_stop(network->upstream);
     network->upstream = NULL;
-    for (i = 0; i < network->count; ++i) cg_login_network_detach(network, i);
+    for (i = 0; i < network->count; ++i) release_connection(network, i);
     free(network->connections);
+    free(network->npc_event_pools);
     memset(network, 0, sizeof(*network));
 }
 
@@ -755,6 +780,13 @@ static int send_entered_at(cg_login_network *network, int slot, int x_step, int 
 int cg_login_network_send_entered_objects(cg_login_network *network, int slot, int x_step, int y_step)
 {
     return send_entered_at(network, slot, x_step, y_step, NULL);
+}
+
+static void clear_npc_windows(cg_login_connection *connection)
+{
+    connection->event_button = 0;
+    connection->house_offer_definition = NULL;
+    connection->shop_quote_definition = NULL;
 }
 
 static cg_character_runtime *item_target_character(cg_login_network *network, int slot)
@@ -2393,6 +2425,34 @@ int cg_login_network_bind_creation(cg_login_network *network,
     return 1;
 }
 
+static int house_master_allows_entry(const cg_login_network *network,
+                                     const cg_character_runtime *owner, int room_id, int32_t now,
+                                     int allow_unmanaged, int allow_expired, int32_t *expires);
+
+static int house_item_save_floor(const cg_login_network *network,
+                                const cg_character_runtime *character, uint32_t now, int allow_expired)
+{
+    int room_id = character->state.integers[258];
+    int index;
+    const cg_house_room *room;
+    const cg_map_file *map;
+    int64_t floor;
+
+    if (network->house_rooms == NULL || network->world == NULL || room_id <= 0) return 0;
+    index = cg_house_rooms_find_index(network->house_rooms, room_id);
+    if (index < 0) return 0;
+    room = network->house_rooms->entries + index;
+    floor = room->fields[15];
+    if (room->fields[1] == 0) {
+        floor += (int64_t)character->number + 1;
+    } else if (now > INT32_MAX ||
+               (!allow_expired && (int64_t)character->state.integers[259] <= now) ||
+               !house_master_allows_entry(network, character, room_id, (int32_t)now, 0, allow_expired, NULL)) return 0;
+    if (floor <= 0 || floor > room->fields[16]) return 0;
+    map = cg_map_registry_find(network->world->maps, 3, (int)floor);
+    return map != NULL && map->house_room_id == room_id ? (int)floor : 0;
+}
+
 static int prepare_logout(void *context, const cg_character_runtime *character,
                             uint32_t current_time, cg_character_bundle **out)
 {
@@ -2407,14 +2467,27 @@ static int prepare_logout(void *context, const cg_character_runtime *character,
     if (binding == NULL || binding->configure == NULL || binding->cleanup == NULL ||
         character == NULL || out == NULL ||
         !binding->configure(binding->context, character, current_time, &parameters) ||
-        parameters.position == NULL ||
-        !binding->cleanup(binding->context, character, current_time)) return 0;
+        parameters.position == NULL) return 0;
     for (i = 0; i < network->count; ++i) {
         cg_login_connection *connection = network->connections + i;
 
         if (cg_character_pool_get(connection->character_pool, connection->character_number) == character) {
-            return cg_character_pool_logout_write(connection->character_pool, connection->character_number,
-                                                    &parameters, current_time, out);
+            int result;
+
+            if (!connection->session.closing || !connection->disconnect_cleanup_done) {
+                if (!binding->cleanup(binding->context, character, current_time)) return 0;
+                if (connection->session.closing) connection->disconnect_cleanup_done = 1;
+            }
+            parameters.house_item_floor = house_item_save_floor(network, character, current_time, 1);
+            connection->house_saved_bundle = NULL;
+            connection->house_saved_count = 0;
+            connection->house_saved_floor = parameters.house_item_floor;
+            parameters.house_saved_objects = connection->house_saved_objects;
+            parameters.house_saved_count = &connection->house_saved_count;
+            result = cg_character_pool_logout_write(connection->character_pool, connection->character_number,
+                                                     &parameters, current_time, out);
+            if (result) connection->house_saved_bundle = *out;
+            return result;
         }
     }
     return 0;
@@ -2427,6 +2500,269 @@ int cg_login_network_bind_logout(cg_login_network *network, const cg_login_logou
     network->prepare_logout = prepare_logout;
     network->logout_binding = binding;
     network->logout_context = network;
+    return 1;
+}
+
+static void house_master_expire(cg_login_network *network);
+static int npc_event_now_time(uint32_t now);
+static void game_npc_event_tick(cg_login_network *network);
+static int itemshop2_prepare_stock(cg_character_runtime *shop, cg_item_pool *items,
+                                    const cg_login_selection_context *selection, uint32_t now);
+
+static int house_master_allows_entry(const cg_login_network *network,
+                                     const cg_character_runtime *owner, int room_id, int32_t now,
+                                     int allow_unmanaged, int allow_expired, int32_t *expires)
+{
+    cg_character_pool *pool = network->house_master_pool;
+    int managed = 0;
+
+    if (pool == NULL || network->house_contract_directory == NULL) return allow_unmanaged;
+    for (size_t i = 0; i < cg_character_pool_capacity(pool) && i <= INT_MAX; ++i) {
+        const cg_character_runtime *npc = cg_character_pool_get(pool, (int)i);
+        cg_house_master_config house;
+
+        if (npc == NULL || npc->state.integers[0] != 45 || npc->npc_definition == NULL ||
+            !cg_house_master_parse((const char *)npc->npc_definition->argument, &house) ||
+            house.room_id != room_id) continue;
+        managed = 1;
+        if (npc->house_contract.identifier[0] != '\0' &&
+            npc->house_contract.registration == owner->state.integers[49] &&
+            strcmp(npc->house_contract.cdkey, owner->state.cdkey) == 0) {
+            if (expires != NULL) *expires = npc->house_contract.expires;
+            if (npc->house_contract.expires > now || allow_expired) return 1;
+        }
+    }
+    return !managed && allow_unmanaged;
+}
+
+static int house_master_sign_cells_valid(const cg_login_network *network,
+                                         const cg_house_master_config *house)
+{
+    if (network->house_sign_maps == NULL) return 1;
+    if (network->world == NULL || network->world->maps != network->house_sign_maps) return 0;
+    for (int state = 0; state < 2; ++state) {
+        const int32_t *location = house->location[state];
+        const cg_map_file *map;
+
+        if (house->marker[state] >= 100000) continue;
+        map = cg_map_registry_find(network->house_sign_maps, (unsigned)location[0], location[1]);
+        if (house->marker[state] > UINT16_MAX || map == NULL || map->objects == NULL ||
+            map->cell_count != (size_t)map->width * map->height ||
+            location[2] >= map->width || location[3] >= map->height) return 0;
+    }
+    return 1;
+}
+
+static void house_master_set_sign(cg_login_network *network, const cg_house_master_config *house,
+                                  cg_character_runtime *npc, int leased)
+{
+    int32_t marker = house->marker[leased];
+
+    npc->state.integers[1] = marker >= 100000 ? marker : 0;
+    npc->state.integers[2] = npc->state.integers[1];
+    if (network->house_sign_maps == NULL) return;
+    for (int i = 0; i < 2; ++i) {
+        int state = i == 0 ? 1 - leased : leased;
+        const int32_t *location = house->location[state];
+
+        if (house->marker[state] < 100000) {
+            cg_map_registry_set_cell(network->house_sign_maps, (unsigned)location[0], location[1],
+                                     location[2], location[3], -1, i == 0 ? 0 : marker);
+        }
+    }
+}
+
+static int game_npc_event_enabled(const cg_npc_record *definition, uint32_t now)
+{
+    uint32_t mask = (uint32_t)definition->fields[21];
+
+    return mask - 1u >= 14u || (mask & (UINT32_C(1) << npc_event_now_time(now))) != 0;
+}
+
+int cg_login_network_spawn_npc(cg_login_network *network, cg_character_pool *pool,
+                                const cg_npc_record *definition, const cg_message_file *messages)
+{
+    cg_house_master_config house;
+    cg_house_contract contract = {0};
+    const char *type;
+    int leased = 0;
+    int number;
+
+    if (network == NULL || messages == NULL || definition == NULL ||
+        (network->npc_messages != NULL && network->npc_messages != messages)) return -1;
+    type = cg_npc_type_name(definition->type);
+    if (type != NULL && strcmp(type, "HouseMaster") == 0) {
+        const int32_t *location = house.location[1];
+        time_t now = time(NULL);
+
+        if ((network->house_master_pool != NULL && network->house_master_pool != pool) ||
+            !cg_house_master_parse((const char *)definition->argument, &house) ||
+            !house_master_sign_cells_valid(network, &house)) return -1;
+        if (network->house_contract_directory != NULL) {
+            cg_map_result result = cg_house_contract_load(network->house_contract_directory, location[1],
+                                                           location[2], location[3], &contract);
+
+            if (result == CG_MAP_OK) leased = now == (time_t)-1 || contract.expires > now;
+            else if (result != CG_MAP_NOT_FOUND) return -1;
+        }
+    }
+    number = cg_character_pool_spawn_npc(pool, definition);
+    if (number < 0) return -1;
+    if (type != NULL && strcmp(type, "Itemshop2") == 0) {
+        const cg_login_inventory_action_context *actions = network->inventory_actions;
+        cg_character_runtime *entry = cg_character_pool_get(pool, number);
+        uint32_t now = network->current_time != 0 ? (uint32_t)network->current_time : (uint32_t)time(NULL);
+
+        if (actions == NULL || actions->selection == NULL ||
+            !itemshop2_prepare_stock(entry, cg_character_pool_items(pool), actions->selection, now)) {
+            cg_character_pool_release(pool, number);
+            return -1;
+        }
+    }
+    if (type != NULL && strcmp(type, "Event") == 0) {
+        cg_character_runtime *entry = cg_character_pool_get(pool, number);
+        uint32_t now = network->current_time != 0 ? (uint32_t)network->current_time : (uint32_t)time(NULL);
+
+        entry->npc_timer_origin[0] = now;
+        entry->npc_timer_origin[1] = now;
+        entry->npc_timers_initialized = 1;
+    }
+    if (type != NULL && (strcmp(type, "Event") == 0 || strcmp(type, "Itemshop2") == 0)) {
+        cg_character_runtime *entry = cg_character_pool_get(pool, number);
+        uint32_t now = network->current_time != 0 ? (uint32_t)network->current_time : (uint32_t)time(NULL);
+        size_t index;
+
+        for (index = 0; index < network->npc_event_pool_count; ++index) {
+            if (network->npc_event_pools[index] == pool) break;
+        }
+        if (index == network->npc_event_pool_count) {
+            cg_character_pool **pools;
+
+            if (index >= SIZE_MAX / sizeof(*pools) - 1) {
+                cg_character_pool_release(pool, number);
+                return -1;
+            }
+            pools = realloc(network->npc_event_pools, (index + 1) * sizeof(*pools));
+            if (pools == NULL) {
+                cg_character_pool_release(pool, number);
+                return -1;
+            }
+            network->npc_event_pools = pools;
+            pools[index] = pool;
+            network->npc_event_pool_count = index + 1;
+        }
+        entry->work_804 = entry->state.integers[1];
+        entry->state.integers[9] = game_npc_event_enabled(definition, now);
+        if (entry->state.integers[9] == 0) {
+            entry->state.integers[1] = 0;
+            entry->state.integers[2] = 0;
+        }
+    }
+    if (type != NULL && strcmp(type, "HouseMaster") == 0) {
+        cg_character_runtime *entry = cg_character_pool_get(pool, number);
+
+        if (!cg_character_pool_relocate(pool, number, house.location[leased])) {
+            cg_character_pool_release(pool, number);
+            return -1;
+        }
+        entry->house_contract = contract;
+        network->house_master_pool = pool;
+        house_master_set_sign(network, &house, entry, leased);
+    }
+    network->npc_messages = messages;
+    return number;
+}
+
+static int game_npc_world_event(void *context, int number, int *kind, int *event)
+{
+    cg_login_network *network = context;
+    const cg_world_map_service *base = network->npc_base_world;
+
+    if (cg_character_pool_npc_event(network->npc_world_pool, number, kind, event)) return 1;
+    return base->character_event != NULL &&
+        base->character_event(base->character_context, number, kind, event);
+}
+
+static int game_npc_world_display(void *context, const cg_character_login_state *viewer,
+                                  const cg_map_object *object, char *output, size_t capacity)
+{
+    cg_login_network *network = context;
+    const cg_world_map_service *base = network->npc_base_world;
+    const cg_character_runtime *npc = object->fields[0] == 1 ?
+        cg_character_pool_get(network->npc_world_pool, object->fields[1]) : NULL;
+
+    if (npc != NULL && npc->npc_definition != NULL && npc->map_object == object->number) {
+        return cg_character_npc_object_record(npc, object, output, capacity);
+    }
+    return base->object_display == NULL ? 0 :
+        base->object_display(base->object_context, viewer, object, output, capacity);
+}
+
+int cg_login_network_spawn_game_npcs(cg_login_network *network, cg_character_pool *pool,
+                                     const cg_game_data *data, size_t *spawned)
+{
+    const cg_npc_table *table;
+    size_t capacity;
+
+    if (spawned == NULL) return 0;
+    *spawned = 0;
+    if (network == NULL || pool == NULL || data == NULL || data->maps == NULL ||
+        data->messages == NULL || network->world == NULL ||
+        network->world->maps != data->maps->maps ||
+        !cg_character_pool_uses_objects(pool, network->world->objects) ||
+        (network->npc_world_pool != NULL && network->npc_world_pool != pool) ||
+        (network->npc_messages != NULL && network->npc_messages != data->messages) ||
+        (network->npc_recipes != NULL &&
+         (data->items == NULL || network->npc_recipes != data->items->recipes)) ||
+        (network->npc_harbors != NULL && network->npc_harbors != data->harbors) ||
+        (network->npc_ships != NULL && network->npc_ships != data->ships) ||
+        (network->npc_job_ancestry != NULL &&
+         (data->skills == NULL || network->npc_job_ancestry != data->skills->ancestry)) ||
+        (network->house_sign_maps != NULL && network->house_sign_maps != data->maps->maps) ||
+        (network->house_rooms != NULL && network->house_rooms != data->house_rooms)) return 0;
+    table = data->maps->npcs;
+    if (table == NULL || table->base_count > table->count ||
+        (table->base_count != 0 && table->entries == NULL)) return 0;
+    network->npc_messages = data->messages;
+    network->npc_recipes = data->items == NULL ? NULL : data->items->recipes;
+    network->npc_harbors = data->harbors;
+    network->npc_ships = data->ships;
+    network->npc_job_ancestry = data->skills == NULL ? NULL : data->skills->ancestry;
+    if (network->npc_event_directory == NULL) network->npc_event_directory = data->npc_event_directory;
+    network->house_rooms = data->house_rooms;
+    network->house_sign_maps = data->maps->maps;
+    if (network->world != &network->npc_world) {
+        network->npc_base_world = network->world;
+        network->npc_world = *network->world;
+        network->npc_world.character_event = game_npc_world_event;
+        network->npc_world.character_context = network;
+        network->npc_world.object_display = game_npc_world_display;
+        network->npc_world.object_context = network;
+        network->npc_world_pool = pool;
+        network->world = &network->npc_world;
+    }
+    capacity = cg_character_pool_capacity(pool);
+    for (size_t i = 0; i < table->base_count; ++i) {
+        const cg_npc_record *definition = table->entries + i;
+        size_t slot;
+
+        if (cg_npc_fixed_runtime_kind(definition) == 0) continue;
+        for (slot = 0; slot < capacity; ++slot) {
+            const cg_character_runtime *entry = cg_character_pool_get(pool, (int)slot);
+
+            if (entry != NULL && entry->npc_definition == definition) {
+                const cg_map_object *object = cg_map_objects_get(network->world->objects, entry->map_object);
+
+                if (object == NULL || object->fields[0] != 1 || object->fields[1] != entry->number ||
+                    object->fields[2] != entry->state.integers[3] || object->fields[5] != entry->state.integers[4] ||
+                    object->fields[3] != entry->state.integers[5] || object->fields[4] != entry->state.integers[6]) return 0;
+                break;
+            }
+        }
+        if (slot < capacity) continue;
+        if (cg_login_network_spawn_npc(network, pool, definition, data->messages) < 0) return 0;
+        ++*spawned;
+    }
     return 1;
 }
 
@@ -2545,6 +2881,17 @@ int cg_login_network_prepare_selection(cg_login_network *network, int slot, int3
         cg_character_pool_release(pool, number);
         return 0;
     }
+    clear_npc_windows(connection);
+    connection->event_definition = NULL;
+    connection->event_window_count = 0;
+    connection->event_subroutine_count = 0;
+    memset(connection->event_local_counts, 0, sizeof(connection->event_local_counts));
+    connection->event_local_count32 = 0;
+    connection->album_value = 0;
+    memset(connection->event_local_flags, 0, sizeof(connection->event_local_flags));
+    connection->event_if_false = 0;
+    connection->event_if_else = 0;
+    connection->event_if_depth = 0;
     if (character->trial >= 8) cg_character_pool_register_profile(pool, number);
     return 1;
 }
@@ -2555,8 +2902,10 @@ static int submit_pending_unlock(cg_login_network *network, int slot)
     cg_login_job job = {0};
 
     if (!connection->unlock_pending) return 1;
-    job.kind = CG_LOGIN_JOB_UNLOCK;
-    job.slot = slot;
+    job.kind = CG_LOGIN_JOB_UNLOCK_SELECTION;
+    job.slot = -1;
+    job.selection.registration = connection->unlock_registration;
+    job.lock_time = connection->unlock_lock_time;
     job.serial = connection->session.serial;
     memcpy(job.cdkey, connection->session.cdkey, sizeof(job.cdkey));
     if (!cg_login_queue_submit(network->queue, &job)) return 0;
@@ -2596,6 +2945,8 @@ static void enter_selected(void *context, int slot, const cg_login_job *job)
     connection->world_character = NULL;
     cg_character_bundle_free(connection->loaded_character);
     connection->loaded_character = NULL;
+    connection->unlock_registration = job->selection.registration;
+    connection->unlock_lock_time = job->lock_time;
     connection->unlock_pending = 1;
     submit_pending_unlock(network, slot);
 }
@@ -2767,6 +3118,108 @@ static int initialize_entry_channels(cg_login_network *network, int slot,
     return 1;
 }
 
+static int broadcast_map_object(cg_login_network *network, const cg_character_login_state *viewer,
+                                 const cg_map_object *object);
+
+typedef struct {
+    cg_login_network *network;
+    cg_character_runtime *owner;
+} house_item_notifications;
+
+static void house_item_restored(void *context, const cg_map_object *object)
+{
+    house_item_notifications *binding = context;
+
+    broadcast_map_object(binding->network, &binding->owner->state, object);
+}
+
+static int recover_expired_house_contents(cg_login_network *network, cg_character_pool *pool,
+                                          cg_character_runtime *owner, uint32_t now,
+                                          const cg_login_selection_context *selection)
+{
+    int room_id = owner->state.integers[258];
+    int old_index;
+    int index;
+    int64_t floor;
+    const cg_house_room *room;
+    const cg_map_file *map;
+    const cg_map_tiles *tiles = selection == NULL || selection->position == NULL ?
+        NULL : selection->position->tiles;
+
+    if (room_id <= 1 || owner->state.integers[259] < 0 ||
+        (uint32_t)owner->state.integers[259] > now || network->house_rooms == NULL ||
+        network->world == NULL) return 0;
+    old_index = cg_house_rooms_find_index(network->house_rooms, room_id);
+    index = cg_house_rooms_find_index(network->house_rooms, 1);
+    if (old_index < 0 || index < 0 || network->house_rooms->entries[old_index].fields[1] == 0) return 0;
+    room = network->house_rooms->entries + index;
+    floor = (int64_t)room->fields[15] + owner->number + 1;
+    if (room->fields[1] != 0 || floor <= 0 || floor > room->fields[16]) return 0;
+    map = cg_map_registry_find(network->world->maps, 3, (int)floor);
+    if (map == NULL || map->house_room_id != 1 ||
+        !cg_map_registry_contains(network->world->maps, 3, (int)floor, room->fields[7], room->fields[8]) ||
+        !cg_character_pool_load_house_pets(pool, owner->number)) return 0;
+
+    for (int slot = 0; slot < 20; ++slot) {
+        cg_character_inventory_entry *entry = cg_character_pool_storage2_item(pool, owner->number, slot);
+
+        if (entry != NULL && !cg_map_registry_contains(network->world->maps, 3, (int)floor,
+                                                        entry->item.fields[75], entry->item.fields[76])) {
+            entry->item.fields[75] = room->fields[7];
+            entry->item.fields[76] = room->fields[8];
+        }
+    }
+    for (size_t slot = 0; slot < 5; ++slot) {
+        cg_character_pet_slot *pet = owner->house_pets + slot;
+        int x = pet->pet.fields[71];
+        int y = pet->pet.fields[72];
+
+        if (pet->present &&
+            (!cg_map_registry_contains(network->world->maps, 3, (int)floor, x, y) ||
+             (tiles != NULL && !cg_map_cell_walkable(map, tiles, x, y, -1)))) {
+            pet->pet.fields[71] = room->fields[7];
+            pet->pet.fields[72] = room->fields[8];
+        }
+    }
+    owner->state.integers[258] = 1;
+    owner->state.integers[259] = 0;
+    return (int)floor;
+}
+
+static void restore_house_contents(cg_login_network *network, int slot, uint32_t now,
+                                   const cg_login_selection_context *selection)
+{
+    cg_login_connection *connection = network->connections + slot;
+    cg_character_runtime *owner = item_target_character(network, slot);
+    cg_character_item_ground_context ground = {0};
+    house_item_notifications binding = {network, owner};
+    int floor;
+
+    if (owner == NULL) return;
+    if (owner->state.integers[258] > 1 && now <= INT32_MAX) {
+        int32_t expires = owner->state.integers[259];
+
+        house_master_allows_entry(network, owner, owner->state.integers[258], (int32_t)now, 0, 0, &expires);
+        owner->state.integers[259] = expires;
+    }
+    floor = house_item_save_floor(network, owner, now, 0);
+    if (floor <= 0) {
+        floor = recover_expired_house_contents(network, connection->character_pool, owner, now, selection);
+        if (floor <= 0) return;
+    }
+    ground.object_updated = house_item_restored;
+    ground.notification_context = &binding;
+    cg_character_pool_restore_house_items(connection->character_pool, owner->number,
+                                          floor, now, &ground);
+    if (selection != NULL && selection->position != NULL && selection->calculation != NULL) {
+        cg_character_ground_pet_restore_context pets = {network->world->maps, selection->position->tiles,
+            selection->calculation->stats, selection->calculation->suits, selection->calculation->limits};
+
+        cg_character_pool_restore_house_pets(connection->character_pool, owner->number, floor, now,
+                                              &pets, house_item_restored, &binding);
+    }
+}
+
 int cg_login_network_enter_selected(cg_login_network *network, int slot, int32_t serial,
                                         const cg_login_entry_context *context, uint32_t current_time)
 {
@@ -2785,14 +3238,16 @@ int cg_login_network_enter_selected(cg_login_network *network, int slot, int32_t
     if (!cg_login_network_prepare_selection(network, slot, serial, context->pool,
                                                 context->selection, current_time)) return 0;
     if (!initialize_entry_channels(network, slot, tail.messages, state.titles, context->title_rules)) return 0;
-    return cg_login_network_begin_entry(network, slot, serial, context->time,
+    if (!(cg_login_network_begin_entry(network, slot, serial, context->time,
                                         context->server, context->server_value,
                                         context->runtime_value, current_time) &&
             initialize_guild_membership(network, slot, current_time) &&
             cg_login_network_send_entry_state(network, slot, serial, &state) &&
             cg_login_network_initialize_addressbook(network, slot, serial) &&
             cg_login_network_send_entry_tail(network, slot, serial, &tail) &&
-            expire_entry_items(network, slot, serial, context, &inventory, current_time);
+            expire_entry_items(network, slot, serial, context, &inventory, current_time))) return 0;
+    restore_house_contents(network, slot, current_time, context->selection);
+    return 1;
 }
 
 static int stage_entry_packet(void *context, int slot, const char *data, size_t length)
@@ -4975,7 +5430,7 @@ int cg_login_network_send_entry_tail(cg_login_network *network, int slot, int32_
     cg_login_connection *connection;
     cg_character_runtime *character;
     cg_protocol_stream staged = {0};
-    char packet[128];
+    char packet[1024];
     char *text_packet;
     const char *lsz_text;
     const char *rankdown_message;
@@ -5030,9 +5485,9 @@ int cg_login_network_send_entry_tail(cg_login_network *network, int slot, int32_
                                     network->guild_monster_time_active == 1 ? 1499 : 1500);
         if (strlen(guild_time_message) > text_capacity) text_capacity = strlen(guild_time_message);
     }
-    if (text_capacity > (SIZE_MAX - 144) / 6) return 0;
+    if (text_capacity > (SIZE_MAX - 1080) / 6) return 0;
     text_capacity = text_capacity * 2 + 8;
-    staged_capacity = text_capacity * 3 + 120;
+    staged_capacity = text_capacity * 3 + 1024;
     if (staged_capacity > SIZE_MAX - 32 ||
         effect_count > (SIZE_MAX - staged_capacity - 32) / 32) return 0;
     staged_capacity += effect_count * 32 + 32;
@@ -5068,7 +5523,8 @@ int cg_login_network_send_entry_tail(cg_login_network *network, int slot, int32_
     }
     if (!cg_world_protocol_ov(character->state.integers[247], packet, sizeof(packet), &length) ||
         !cg_protocol_stream_append(&staged, packet, length) ||
-        !cg_world_protocol_ilz(context->ilz_value, packet, sizeof(packet), &length) ||
+        !cg_world_protocol_album(context->ilz_value, character->state.integers + 211,
+                                  packet, sizeof(packet), &length) ||
         !cg_protocol_stream_append(&staged, packet, length) ||
         !cg_world_protocol_lsz(lsz_text, text_packet, text_capacity, &length) ||
         !cg_protocol_stream_append(&staged, text_packet, length)) goto done;
@@ -5098,6 +5554,7 @@ int cg_login_network_send_entry_tail(cg_login_network *network, int slot, int32_
     cg_character_login_update_fame(&character->state, context->current_time);
     result = cg_login_network_emit(network, slot, (const char *)staged.data, staged.used);
     if (result) {
+        connection->album_value = context->ilz_value;
         character->state.integers[253] = 0;
         character->map_effect_mask = effect_mask;
         broadcast_display_pet_injury(network, connection->character_pool, character);
@@ -5168,9 +5625,11 @@ int cg_login_network_submit_checkpoint(cg_login_network *network, int slot, int3
         connection->loaded_character == NULL || character->source != connection->loaded_character ||
         strcmp(character->state.cdkey, connection->session.cdkey) != 0) return 0;
     if ((character->other_flags & 4u) != 0 || character->work_4148 != 0) return 1;
-    if (!cg_character_pool_write(connection->character_pool, character->number,
-                                    (uint32_t)network->current_time, &job.bundle)) return 0;
+    if (!cg_character_pool_checkpoint_write(connection->character_pool, character->number,
+            house_item_save_floor(network, character, network->current_time, 1),
+            network->current_time, &job.bundle)) return 0;
     job.kind = CG_LOGIN_JOB_CHECKPOINT;
+    job.lock_time = connection->selected_lock_time;
     job.slot = slot;
     job.serial = serial;
     memcpy(job.cdkey, connection->session.cdkey, sizeof(job.cdkey));
@@ -5183,6 +5642,9 @@ int cg_login_network_submit_checkpoint(cg_login_network *network, int slot, int3
     return 1;
 }
 
+static int house_snapshot_current(const cg_login_network *network, const cg_login_connection *connection,
+                                  const cg_character_bundle *prepared);
+
 int cg_login_network_submit_save(cg_login_network *network, int slot, int32_t serial,
                                 cg_character_bundle *prepared)
 {
@@ -5191,7 +5653,6 @@ int cg_login_network_submit_save(cg_login_network *network, int slot, int32_t se
     const cg_character_snapshot *snapshot;
     cg_login_job job = {0};
     size_t key_length;
-    int submitted;
 
     if (network == NULL || network->queue == NULL || slot < 0 || (size_t)slot >= network->count || serial < 0 ||
         prepared == NULL || prepared->character == NULL || prepared->skills == NULL ||
@@ -5215,25 +5676,33 @@ int cg_login_network_submit_save(cg_login_network *network, int slot, int32_t se
         cg_login_network_leave_party(network, slot, serial, 1);
         if (character->work_82c != 0) return 0;
     }
-    cg_character_pool_release_stall_position(connection->character_pool, character->number);
+    if (!house_snapshot_current(network, connection, prepared)) return 0;
     job.kind = CG_LOGIN_JOB_SAVE;
+    job.lock_time = connection->selected_lock_time;
     job.slot = slot;
     job.serial = serial;
     memcpy(job.cdkey, connection->session.cdkey, sizeof(job.cdkey));
     job.selection.registration = character->state.integers[49];
     job.bundle = prepared;
+    if (!cg_login_queue_submit(network->queue, &job)) return 0;
+    if (connection->house_saved_bundle != prepared) {
+        connection->house_saved_bundle = NULL;
+        connection->house_saved_count = 0;
+        connection->house_saved_floor = 0;
+    }
+    cg_character_pool_release_stall_position(connection->character_pool, character->number);
     if (connection->addressbook_registered != 0) addressbook_presence(network, slot, 0);
     if ((character->state.data_flags & 4u) != 0) publish_gold_rank(network, slot, character);
     cg_character_pool_close_profile(connection->character_pool, connection->character_number,
                                     profile_contact_closed, network);
-    submitted = cg_login_queue_submit(network->queue, &job);
     connection->session.phase = 4;
+    clear_npc_windows(connection);
     connection->addressbook_registered = 0;
     remove_channel_member(network, slot);
     broadcast_remove_object(network, character);
     cg_character_pool_unplace(connection->character_pool, connection->character_number);
     connection->world_character = NULL;
-    return submitted;
+    return 1;
 }
 
 int cg_login_network_submit_create(cg_login_network *network, int slot, int32_t serial,
@@ -5417,9 +5886,8 @@ static void inventory_equipment_prepared(void *context)
     }
 }
 
-static void inventory_equipment_changed(void *context)
+static void inventory_update_titles(inventory_notifications *notifications, int event)
 {
-    inventory_notifications *notifications = context;
     cg_character_runtime *character = notifications->character;
     const cg_login_entry_state_context *state = notifications->actions->state;
     const cg_localized_messages *messages = notifications->inventory.effects == NULL ? NULL :
@@ -5437,7 +5905,7 @@ static void inventory_equipment_changed(void *context)
     title_context.item = title_inventory_item;
     title_context.item_context = notifications->connection;
     if (!cg_character_titles_update(character->titles, state->titles, notifications->actions->title_rules,
-                                    1, &title_context, changes + 1, changes)) {
+                                    event, &title_context, changes + 1, changes)) {
         notifications->success = 0;
         return;
     }
@@ -5464,8 +5932,13 @@ static void inventory_equipment_changed(void *context)
     }
 }
 
+static void inventory_equipment_changed(void *context)
+{
+    inventory_update_titles(context, 1);
+}
+
 static int item_titles_updated(cg_login_network *network, cg_character_runtime *owner, int slot,
-                                const cg_login_inventory_context *inventory)
+                                const cg_login_inventory_context *inventory, int event)
 {
     inventory_notifications titles = {0};
 
@@ -5477,7 +5950,7 @@ static int item_titles_updated(cg_login_network *network, cg_character_runtime *
     titles.inventory = *inventory;
     titles.slot = slot;
     titles.success = 1;
-    inventory_equipment_changed(&titles);
+    inventory_update_titles(&titles, event);
     return titles.success;
 }
 
@@ -6815,7 +7288,7 @@ typedef struct warp_follow_path {
 } warp_follow_path;
 
 static void item_activation_warp_chain(void *context, cg_character_runtime *member, const int32_t destination[4],
-                                        const warp_follow_path *previous)
+                                        const warp_follow_path *previous, int follow_linked)
 {
     item_activation_notifications *binding = context;
     cg_login_network *network = binding->network;
@@ -6837,7 +7310,8 @@ static void item_activation_warp_chain(void *context, cg_character_runtime *memb
         }
     }
 
-    if (cg_character_pool_get(pool, member->number) != member) {
+    if (cg_character_pool_get(pool, member->number) != member ||
+        (destination[0] == 3 && house_floor_saving(network, destination[1]))) {
         binding->success = 0;
         return;
     }
@@ -6849,6 +7323,7 @@ static void item_activation_warp_chain(void *context, cg_character_runtime *memb
     for (slot = 0; slot < network->count && item_target_character(network, (int)slot) != member; ++slot) {}
     if (member->state.integers[0] == 1) {
         if (slot < network->count) {
+            clear_npc_windows(network->connections + slot);
             if (!cg_login_network_send_warp_state(network, (int)slot, network->connections[slot].session.serial,
                                                     encounters)) binding->success = 0;
         } else {
@@ -6896,7 +7371,7 @@ static void item_activation_warp_chain(void *context, cg_character_runtime *memb
                                 other->state.integers[4] != member->state.integers[4])) same_map = 0;
     }
     if (same_map && !cg_login_network_send_party_roster(network, pool, member->number)) binding->success = 0;
-    if (member->state.integers[0] == 1 && member->work_5378 >= 0) {
+    if (follow_linked && member->state.integers[0] == 1 && member->work_5378 >= 0) {
         cg_character_runtime *linked = cg_character_pool_get(pool, member->work_5378);
         int32_t linked_destination[4];
 
@@ -6906,19 +7381,19 @@ static void item_activation_warp_chain(void *context, cg_character_runtime *memb
         }
         if (linked != NULL) {
             memcpy(linked_destination, member->state.integers + 3, sizeof(linked_destination));
-            item_activation_warp_chain(binding, linked, linked_destination, &path);
+            item_activation_warp_chain(binding, linked, linked_destination, &path, 1);
         }
     }
 }
 
 static void item_activation_warp_move(void *context, cg_character_runtime *member, const int32_t destination[4])
 {
-    item_activation_warp_chain(context, member, destination, NULL);
+    item_activation_warp_chain(context, member, destination, NULL, 1);
 }
 
-static void walk_linked_warp(void *context, cg_character_runtime *character, const int32_t destination[4])
+static void network_warp_character(cg_login_network *network, cg_character_runtime *character,
+                                   const int32_t destination[4], int follow_linked)
 {
-    cg_login_network *network = context;
     size_t slot;
 
     for (slot = 0; slot < network->count; ++slot) {
@@ -6929,10 +7404,15 @@ static void walk_linked_warp(void *context, cg_character_runtime *character, con
             item_activation_notifications binding = {network, character, network->item_activation, (int)slot,
                                                         connection->session.serial, network->current_time, 1};
 
-            item_activation_warp_move(&binding, character, destination);
+            item_activation_warp_chain(&binding, character, destination, NULL, follow_linked);
             return;
         }
     }
+}
+
+static void walk_linked_warp(void *context, cg_character_runtime *character, const int32_t destination[4])
+{
+    network_warp_character(context, character, destination, 1);
 }
 
 static int item_activation_warp(item_activation_notifications *binding, cg_character_runtime *owner, int slot)
@@ -7878,7 +8358,7 @@ static void item_activation_titles(void *context, cg_character_runtime *owner)
     }
     inventory = *actions->state->inventory;
     inventory.current_time = (uint32_t)binding->current_time;
-    if (!item_titles_updated(binding->network, owner, binding->slot, &inventory)) binding->success = 0;
+    if (!item_titles_updated(binding->network, owner, binding->slot, &inventory, 1)) binding->success = 0;
 }
 
 static int receive_item_activation(cg_login_network *network, int slot, char *packet, const int32_t current_time[2])
@@ -7961,6 +8441,19 @@ static int receive_item_activation(cg_login_network *network, int slot, char *pa
     return cg_character_pool_activate_item(pool, owner->number, target, physical, mode, &activation) >= 0 && notifications.success;
 }
 
+static int npc_event_run(cg_login_network *network, int slot, cg_character_runtime *npc,
+                         const char *filename, int item_slot, int item_number, int resume, const char *chat);
+
+static const char *npc_event_item_filename(const cg_character_inventory_entry *entry)
+{
+    size_t length;
+
+    if (entry == NULL || memchr(entry->item.strings[3], '\0', sizeof(entry->item.strings[3])) == NULL) return NULL;
+    length = strlen(entry->item.strings[3]);
+    return length > 4 && strcmp(entry->item.strings[3] + length - 4, ".txt") == 0 ?
+           entry->item.strings[3] : NULL;
+}
+
 static int receive_item_use(cg_login_network *network, int slot, char *packet, const int32_t current_time[2])
 {
     cg_login_connection *connection = network->connections + slot;
@@ -8014,6 +8507,20 @@ static int receive_item_use(cg_login_network *network, int slot, char *packet, c
     physical = fields[2] > 7 ? inventory_physical_slot(fields[2], character->inventory_page) : fields[2];
     use = *network->item_use;
     if (use.targets == NULL) use.targets = network->target_actions;
+    if (physical >= 8 && physical < character->state.integers[32] && network->npc_event_directory != NULL) {
+        cg_character_pool *pool = connection->character_pool;
+        const char *filename = npc_event_item_filename(
+            cg_character_pool_inventory_item(pool, character->number, 0, physical));
+
+        if (filename != NULL) {
+            cg_character_item_target target;
+            int item_number = cg_character_pool_inventory_number(pool, character->number, 0, physical);
+
+            if (item_number < 0 || cg_character_pool_item_target(pool, character->number, fields[3],
+                    use.targets, &target) != 1 || target.character != character) return 1;
+            return npc_event_run(network, slot, character, filename, physical, item_number, 0, NULL);
+        }
+    }
     return cg_character_pool_use_field_item(connection->character_pool, character->number, physical,
                                             fields[3], current_time[0], &use);
 }
@@ -9246,6 +9753,18 @@ static void pet_state_display_updated(void *context, int pet_slot)
     }
 }
 
+static int house_floor_saving(const cg_login_network *network, int floor)
+{
+    if (floor <= 0) return 0;
+    for (size_t i = 0; i < network->count; ++i) {
+        const cg_login_connection *connection = network->connections + i;
+
+        if (connection->house_saved_floor == floor &&
+            (connection->session.phase == 4 || connection->house_saved_bundle != NULL)) return 1;
+    }
+    return 0;
+}
+
 static int receive_pet_states(cg_login_network *network, int slot, char *packet, uint32_t current_time)
 {
     cg_login_connection *connection = network->connections + slot;
@@ -9270,6 +9789,8 @@ static int receive_pet_states(cg_login_network *network, int slot, char *packet,
     if (character == NULL || character->source != connection->loaded_character ||
         connection->world_character != &character->state || !character->pets_loaded ||
         strcmp(character->state.cdkey, connection->session.cdkey) != 0) return 0;
+    if (character->state.integers[3] == 3 &&
+        house_floor_saving(network, character->state.integers[4])) return 1;
     if (character->work_698 != 0) return 1;
     size = strlen(packet);
     if (size > SIZE_MAX / sizeof(*parts) - 2) return 0;
@@ -9730,6 +10251,8 @@ static int receive_pet_drop(cg_login_network *network, int slot, char *packet, u
     if (character == NULL || character->source != connection->loaded_character ||
         connection->world_character != &character->state || !character->pets_loaded ||
         strcmp(character->state.cdkey, connection->session.cdkey) != 0) return 0;
+    if (character->state.integers[3] == 3 &&
+        house_floor_saving(network, character->state.integers[4])) return 1;
     size = strlen(packet);
     if (size > SIZE_MAX / sizeof(*parts) - 2) return 0;
     parts = malloc((size + 2) * sizeof(*parts));
@@ -9819,7 +10342,7 @@ static void item_drop_owner_updated(void *context, cg_character_runtime *owner)
 {
     item_drop_notifications *notifications = context;
 
-    if (!item_titles_updated(notifications->network, owner, notifications->slot, &notifications->inventory)) {
+    if (!item_titles_updated(notifications->network, owner, notifications->slot, &notifications->inventory, 1)) {
         notifications->success = 0;
     }
     if (owner->work_4148 == 0 && !cg_login_network_send_status(notifications->network, notifications->slot,
@@ -10127,6 +10650,8 @@ static int receive_item_drop(cg_login_network *network, int slot, char *packet, 
     if (character == NULL || character->source != connection->loaded_character ||
         connection->world_character != &character->state || character->inventory == NULL ||
         strcmp(character->state.cdkey, connection->session.cdkey) != 0) return 0;
+    if (character->state.integers[3] == 3 &&
+        house_floor_saving(network, character->state.integers[4])) return 1;
     size = strlen(packet);
     if (size > SIZE_MAX / sizeof(*parts) - 2) return 0;
     parts = malloc((size + 2) * sizeof(*parts));
@@ -10273,7 +10798,7 @@ static void gold_drop_completed(void *context, cg_character_runtime *owner, int3
         notifications->network->inventory_actions->state != NULL &&
         notifications->network->inventory_actions->state->inventory != NULL &&
         !item_titles_updated(notifications->network, owner, notifications->slot,
-                                notifications->network->inventory_actions->state->inventory)) {
+                                notifications->network->inventory_actions->state->inventory, 1)) {
         notifications->success = 0;
     }
 }
@@ -10302,6 +10827,8 @@ static int receive_gold_drop(cg_login_network *network, int slot, char *packet, 
     if (character == NULL || character->source != connection->loaded_character ||
         connection->world_character != &character->state ||
         strcmp(character->state.cdkey, connection->session.cdkey) != 0) return 0;
+    if (character->state.integers[3] == 3 &&
+        house_floor_saving(network, character->state.integers[4])) return 1;
     size = strlen(packet);
     if (size > SIZE_MAX / sizeof(*parts) - 2) return 0;
     parts = malloc((size + 2) * sizeof(*parts));
@@ -10642,7 +11169,7 @@ static void item_pickup_completed(void *context, cg_character_runtime *owner, in
 
         if (!pickup_message(notifications, owner, 506, name, 0)) notifications->success = 0;
     }
-    if (!item_titles_updated(notifications->network, owner, notifications->slot, &notifications->inventory)) {
+    if (!item_titles_updated(notifications->network, owner, notifications->slot, &notifications->inventory, 1)) {
         notifications->success = 0;
     }
 }
@@ -10715,7 +11242,7 @@ static void shovel_pickup_completed(void *context, cg_character_runtime *owner, 
     if (entry != NULL && notifications->activation != NULL && notifications->activation->audited != NULL) {
         notifications->activation->audited(notifications->activation->context, owner, &entry->item, "ShovelPickUp");
     }
-    if (!item_titles_updated(pickup->network, owner, pickup->slot, &pickup->inventory)) pickup->success = 0;
+    if (!item_titles_updated(pickup->network, owner, pickup->slot, &pickup->inventory, 1)) pickup->success = 0;
 }
 
 static int item_activation_shovel(item_activation_notifications *binding, cg_character_runtime *owner, int slot)
@@ -10980,6 +11507,8 @@ static int receive_pickup(cg_login_network *network, int slot, char *packet, uin
     if (character == NULL || character->source != connection->loaded_character ||
         connection->world_character != &character->state || !character->pets_loaded ||
         strcmp(character->state.cdkey, connection->session.cdkey) != 0) return 0;
+    if (character->state.integers[3] == 3 &&
+        house_floor_saving(network, character->state.integers[4])) return 1;
     size = strlen(packet);
     if (size > SIZE_MAX / sizeof(*parts) - 2) return 0;
     parts = malloc((size + 2) * sizeof(*parts));
@@ -11769,8 +12298,14 @@ static int receive_logout(cg_login_network *network, int slot, const char *packe
     if (prepared == connection->loaded_character) return 0;
     if (result && prepared != NULL &&
         cg_login_network_submit_save(network, slot, connection->session.serial, prepared)) return 1;
+    if (connection->house_saved_bundle == prepared) {
+        connection->house_saved_bundle = NULL;
+        connection->house_saved_count = 0;
+        connection->house_saved_floor = 0;
+    }
     cg_character_bundle_free(prepared);
-    return connection->session.phase == 4;
+    return cg_login_protocol_logout_reply("failed", "Cannot save", response, sizeof(response), &length) &&
+            cg_login_network_emit(network, slot, response, length);
 }
 
 static int receive_creation(cg_login_network *network, int slot, char *packet)
@@ -11828,6 +12363,45 @@ static void mark_connection_drop(cg_login_connection *connection)
     if (character != NULL) character->state.data_flags |= 1u << 9;
 }
 
+static int house_snapshot_current(const cg_login_network *network, const cg_login_connection *connection,
+                                  const cg_character_bundle *prepared)
+{
+    size_t matched = 0;
+    size_t capacity;
+    const cg_character_runtime *owner;
+
+    if (connection->house_saved_bundle == NULL ||
+        connection->house_saved_bundle != prepared) return 1;
+    owner = cg_character_pool_get(connection->character_pool, connection->character_number);
+    if (owner == NULL ||
+        house_item_save_floor(network, owner, network->current_time, 1) != connection->house_saved_floor) return 0;
+    if (connection->house_saved_floor == 0) return 1;
+    if (network->world->objects == NULL) return 0;
+    capacity = cg_map_objects_capacity(network->world->objects);
+    for (size_t i = 0; i < capacity && i <= INT_MAX; ++i) {
+        const cg_map_object *object = cg_map_objects_get(network->world->objects, (int)i);
+        size_t index;
+
+        if (object == NULL || object->fields[2] != 3 || object->fields[5] != connection->house_saved_floor) continue;
+        if (object->fields[0] == 2) {
+            cg_item_pool *items = cg_character_pool_items(connection->character_pool);
+
+            if (cg_item_pool_get(items, object->fields[1]) == NULL ||
+                cg_item_pool_object(items, object->fields[1]) != object->number) return 0;
+        } else if (cg_character_pool_house_pet_for_save(connection->character_pool, object,
+                                                        owner->state.cdkey) == NULL) continue;
+        for (index = 0; index < connection->house_saved_count; ++index) {
+            const cg_map_object *saved = connection->house_saved_objects + index;
+
+            if (object->number == saved->number &&
+                memcmp(object->fields, saved->fields, sizeof(saved->fields)) == 0) break;
+        }
+        if (index == connection->house_saved_count) return 0;
+        ++matched;
+    }
+    return matched == connection->house_saved_count;
+}
+
 static void disconnect_character(cg_login_network *network, size_t slot)
 {
     cg_login_connection *connection = network->connections + slot;
@@ -11835,9 +12409,28 @@ static void disconnect_character(cg_login_network *network, size_t slot)
     time_t current;
     int result;
 
+    if (connection->session.phase == 2 && connection->loaded_character != NULL &&
+        !connection->unlock_pending) {
+        connection->unlock_registration = connection->session.selection.registration;
+        connection->unlock_lock_time = connection->selected_lock_time;
+        connection->unlock_pending = 1;
+    }
+    if (connection->unlock_pending && !submit_pending_unlock(network, (int)slot)) {
+        connection->session.closing = 1;
+        if (connection->socket_fd >= 0) close(connection->socket_fd);
+        connection->socket_fd = -1;
+        return;
+    }
     if (connection->session.phase == 1 && connection->loaded_character != NULL &&
         connection->character_pool != NULL && network->prepare_logout != NULL) {
         connection->session.closing = 1;
+        if (!house_snapshot_current(network, connection, connection->disconnect_bundle)) {
+            cg_character_bundle_free(connection->disconnect_bundle);
+            connection->disconnect_bundle = NULL;
+            connection->house_saved_bundle = NULL;
+            connection->house_saved_count = 0;
+            connection->house_saved_floor = 0;
+        }
         if (connection->disconnect_bundle == NULL) {
             cg_character_bundle *prepared = NULL;
 
@@ -11879,6 +12472,43 @@ static int selected_account_present(const cg_login_network *network, const char 
             cg_character_pool_find_cdkey(connection->character_pool, cdkey, -1) != NULL) return 1;
     }
     return 0;
+}
+
+static int reject_online_selection(cg_login_network *network, int slot, const char *packet)
+{
+    const cg_login_session *session = &network->connections[slot].session;
+
+    if (session->connection_type != 2 || !session->authorized || session->phase != 0 ||
+        strncmp(packet, "emRV", 4) != 0 ||
+        (packet[4] != '\0' && strchr(" \x17\r\n", packet[4]) == NULL)) return -1;
+
+    for (size_t i = 0; i < network->count; ++i) {
+        const cg_login_session *other = &network->connections[i].session;
+        char response[256];
+        size_t length;
+
+        if (!other->active || other->closing || other->phase != 1 ||
+            other->connection_type != 2 || strcmp(other->cdkey, session->cdkey) != 0) continue;
+        return cg_login_protocol_select_reply("failed", "locked", response, sizeof(response), &length) &&
+               cg_login_network_emit(network, slot, response, length);
+    }
+    return -1;
+}
+
+static int selection_is_stale(const cg_login_network *network, const cg_login_job *job)
+{
+    const cg_login_session *session = job->slot >= 0 && (size_t)job->slot < network->count ?
+        &network->connections[job->slot].session : NULL;
+
+    return session == NULL || !session->active || session->closing ||
+            session->serial != job->serial || session->phase != 2;
+}
+
+static int discard_selection(void *context, const cg_login_job *job)
+{
+    const cg_login_network *network = context;
+
+    return selection_is_stale(network, job) && !selected_account_present(network, job->cdkey);
 }
 
 static void collect_upstream(cg_login_network *network)
@@ -11942,7 +12572,7 @@ static int tick_walk_queues(cg_login_network *network, const int32_t current_tim
     return periodic_binding.success;
 }
 
-int cg_login_network_step(cg_login_network *network)
+static int login_network_step(cg_login_network *network, int draining)
 {
     cg_login_job job;
     char packet[65536];
@@ -11959,8 +12589,29 @@ int cg_login_network_step(cg_login_network *network)
     walk_time[1] = (int32_t)clock_value.tv_usec;
     network->current_time = walk_time[0];
     network->current_microseconds = walk_time[1];
-    collect_upstream(network);
-    while (completed < 100 && cg_login_queue_collect(network->queue, &job)) {
+    if (!draining) {
+        house_master_expire(network);
+        game_npc_event_tick(network);
+        collect_upstream(network);
+    }
+    while (completed < 100) {
+        int collected = cg_login_queue_collect_or_retry(network->queue, &job, discard_selection, network);
+
+        if (collected == 0) break;
+        if (collected == CG_LOGIN_QUEUE_RETRIED) {
+            ++completed;
+            continue;
+        }
+        if (job.kind == CG_LOGIN_JOB_UNLOCK_SELECTION) {
+            cg_login_job_clear(&job);
+            ++completed;
+            continue;
+        }
+        if (job.kind == CG_LOGIN_JOB_SELECT && job.result > 0 && selection_is_stale(network, &job)) {
+            cg_login_job_clear(&job);
+            ++completed;
+            continue;
+        }
         if (job.kind == CG_LOGIN_JOB_GUILD_DISSOLVE) {
             cg_login_job_clear(&job);
             ++completed;
@@ -11997,6 +12648,10 @@ int cg_login_network_step(cg_login_network *network)
                     character->state.integers[49] == job.selection.registration &&
                     strcmp(character->state.cdkey, job.cdkey) == 0) {
                     character->other_flags &= ~UINT32_C(4);
+                    if (job.result < 0 && session->phase == 1 &&
+                        connection->selected_lock_time == job.lock_time) {
+                        cg_login_network_detach(network, (size_t)job.slot);
+                    }
                 }
             } else if (job.kind == CG_LOGIN_JOB_SELECT && job.result > 0 && session->active &&
                 !session->closing && session->serial == job.serial) {
@@ -12004,6 +12659,7 @@ int cg_login_network_step(cg_login_network *network)
 
                 cg_character_bundle_free(connection->loaded_character);
                 connection->loaded_character = job.bundle;
+                connection->selected_lock_time = job.lock_time;
                 connection->session.trial = job.trial;
                 if (network->selection_ready != NULL) {
                     network->selection_ready(network->selection_context, job.slot, &job);
@@ -12017,6 +12673,16 @@ int cg_login_network_step(cg_login_network *network)
                         cg_character_runtime *character = cg_character_pool_get(
                             connection->character_pool, connection->character_number);
 
+                        if (job.result > 0 && connection->house_saved_bundle == job.bundle) {
+                            for (size_t i = 0; i < connection->house_saved_count; ++i) {
+                                const cg_map_object *saved = connection->house_saved_objects + i;
+
+                                if (cg_character_pool_release_saved_house_object(connection->character_pool,
+                                                                                 saved, job.cdkey)) {
+                                    cg_login_network_pet_mail_removed(network, saved);
+                                }
+                            }
+                        }
                         if (character != NULL) finish_guild_save(network, character);
                         cg_character_pool_release(connection->character_pool, connection->character_number);
                     }
@@ -12025,6 +12691,9 @@ int cg_login_network_step(cg_login_network *network)
                     connection->world_character = NULL;
                     cg_character_bundle_free(connection->loaded_character);
                     connection->loaded_character = NULL;
+                    connection->house_saved_bundle = NULL;
+                    connection->house_saved_count = 0;
+                    connection->house_saved_floor = 0;
                 }
                 cg_login_service_complete(&network->connections[job.slot].session,
                     job.slot, &job, cg_login_network_emit, network);
@@ -12037,7 +12706,7 @@ int cg_login_network_step(cg_login_network *network)
         cg_login_job_clear(&job);
         ++completed;
     }
-    if (network->upstream_slot >= 0 && (size_t)network->upstream_slot < network->count) {
+    if (!draining && network->upstream_slot >= 0 && (size_t)network->upstream_slot < network->count) {
         int upstream_slot = network->upstream_slot;
         cg_login_connection *connection = network->connections + upstream_slot;
         int read_count;
@@ -12056,7 +12725,7 @@ int cg_login_network_step(cg_login_network *network)
             if (network->upstream_slot != upstream_slot) break;
         }
     }
-    if (!tick_walk_queues(network, walk_time) || !tick_pet_mail(network, walk_time)) return 0;
+    if (!draining && (!tick_walk_queues(network, walk_time) || !tick_pet_mail(network, walk_time))) return 0;
     for (slot = 0; slot < network->count; ++slot) {
         cg_login_connection *connection = network->connections + slot;
         size_t available;
@@ -12064,8 +12733,15 @@ int cg_login_network_step(cg_login_network *network)
         ssize_t received;
         int result;
 
+        if (draining && (int)slot == network->upstream_slot) continue;
+        if (connection->unlock_pending) {
+            if (!submit_pending_unlock(network, (int)slot)) continue;
+            if (connection->socket_fd < 0) {
+                cg_login_network_detach(network, slot);
+                continue;
+            }
+        }
         if (connection->socket_fd < 0) continue;
-        if (!submit_pending_unlock(network, (int)slot)) continue;
         if (connection->session.closing || network->error_limit < 0 ||
             connection->errors > (unsigned)network->error_limit) goto disconnected;
         if (connection->close_after_output) goto flush_output;
@@ -12125,6 +12801,8 @@ int cg_login_network_step(cg_login_network *network)
                 if (handled < 0) handled = receive_guild_window(network, (int)slot, packet, walk_time);
                 if (handled < 0) handled = receive_shovel_window(network, (int)slot, packet, walk_time);
                 if (handled < 0) handled = receive_profile_window(network, (int)slot, packet, walk_time);
+                if (handled < 0) handled = receive_npc_window(network, (int)slot, packet, walk_time);
+                if (handled < 0) handled = receive_house_event(network, (int)slot, packet, walk_time);
                 if (handled < 0) handled = receive_bank_window(network, (int)slot, packet, walk_time);
                 if (handled < 0) handled = receive_bank_page(network, (int)slot, packet);
                 if (handled < 0) handled = receive_pet_skill_order(network, (int)slot, packet);
@@ -12185,8 +12863,11 @@ int cg_login_network_step(cg_login_network *network)
                         network->upstream_emit, network->upstream_context, network->upstream_slot
                     };
 
-                    handled = cg_login_service_receive_with_upstream(&connection->session, (int)slot,
-                        connection->ip, packet, network->queue, cg_login_network_emit, network, &upstream);
+                    handled = reject_online_selection(network, (int)slot, packet);
+                    if (handled < 0) {
+                        handled = cg_login_service_receive_with_upstream(&connection->session, (int)slot,
+                            connection->ip, packet, network->queue, cg_login_network_emit, network, &upstream);
+                    }
                     if (previous_phase == 0 && connection->session.phase == 2) {
                         connection->fc_deadline = current_time;
                     }
@@ -12213,9 +12894,42 @@ flush_output:
 disconnected:
         disconnect_character(network, slot);
     }
-    if (network->battle_runtime != NULL &&
+    if (!draining && network->battle_runtime != NULL &&
         cg_battle_runtime_poll_all(walk_time[0], network->battle_runtime) < 0) return 0;
     return 1;
+}
+
+int cg_login_network_step(cg_login_network *network)
+{
+    return login_network_step(network, 0);
+}
+
+int cg_login_network_drain(cg_login_network *network)
+{
+    if (network == NULL || network->connections == NULL || network->queue == NULL) return -1;
+    for (size_t i = 0; i < network->count; ++i) {
+        const cg_login_connection *connection = network->connections + i;
+
+        if (connection->session.active && connection->session.connection_type == 2 &&
+            connection->session.phase == 1 &&
+            (connection->loaded_character == NULL || connection->character_pool == NULL ||
+             network->prepare_logout == NULL)) return -1;
+    }
+    for (size_t i = 0; i < network->count; ++i) {
+        cg_login_connection *connection = network->connections + i;
+
+        if ((int)i != network->upstream_slot && connection->socket_fd >= 0) {
+            connection->session.closing = 1;
+        }
+    }
+    if (!login_network_step(network, 1)) return -1;
+    for (size_t i = 0; i < network->count; ++i) {
+        const cg_login_connection *connection = network->connections + i;
+
+        if ((int)i != network->upstream_slot &&
+            (connection->socket_fd >= 0 || connection->session.active || connection->unlock_pending)) return 0;
+    }
+    return cg_login_queue_idle(network->queue);
 }
 
 int cg_login_network_send_work_result(cg_login_network *network, int slot, int32_t serial,
@@ -12461,6 +13175,124 @@ static int party_verify_position(cg_login_network *network, int slot, cg_charact
         return cg_character_pool_verify_walk(network->connections[slot].character_pool, owner->number, x, y, &queue);
     }
     return 0;
+}
+
+static int receive_house_event(cg_login_network *network, int slot, const char *packet,
+                                const int32_t current_time[2])
+{
+    static const int directions[8][2] = {
+        {0, -1}, {1, -1}, {1, 0}, {1, 1}, {0, 1}, {-1, 1}, {-1, 0}, {-1, -1}
+    };
+    cg_login_connection *connection = network->connections + slot;
+    cg_character_runtime *owner;
+    const cg_house_room *room;
+    char *parts[7];
+    char copy[128];
+    char reply[128];
+    size_t count;
+    size_t length;
+    int event;
+    unsigned direction;
+    unsigned group;
+    int floor;
+    int x;
+    int y;
+    int32_t room_id = -1;
+    int32_t lease_required = 0;
+    int index;
+    int32_t destination[4];
+    int moved = 0;
+
+    if (network->house_rooms == NULL || network->world == NULL || network->world->objects == NULL ||
+        strncmp(packet, "pg", 2) != 0 || (packet[2] != ' ' && packet[2] != '\x17')) return -1;
+    length = strlen(packet);
+    if (length >= sizeof(copy)) return -1;
+    memcpy(copy, packet, length + 1);
+    if (!cg_protocol_fields_split(copy, parts, sizeof(parts) / sizeof(parts[0]), &count) || count != 6) return -1;
+    event = cg_protocol_integer_decode(parts[1]);
+    owner = item_target_character(network, slot);
+    if (event != 11 && (event != 10 || owner == NULL || owner->state.integers[3] != 3)) return -1;
+    if (owner == NULL) return 1;
+    direction = (unsigned)cg_protocol_integer_decode(parts[5]);
+    if (!party_verify_position(network, slot, owner, cg_protocol_integer_decode(parts[3]),
+                                cg_protocol_integer_decode(parts[4]), current_time)) return 0;
+    group = (unsigned)owner->state.integers[3];
+    floor = owner->state.integers[4];
+    x = owner->state.integers[5];
+    y = owner->state.integers[6];
+    if (direction < 8) {
+        x = walk_signed_value((uint32_t)x + (uint32_t)directions[direction][0]);
+        y = walk_signed_value((uint32_t)y + (uint32_t)directions[direction][1]);
+    }
+    if (event == 10) {
+        const cg_map_file *map = cg_map_registry_find(network->world->maps, group, floor);
+
+        if (group != 3 || map == NULL || map->tiles == NULL || x < 0 || y < 0 ||
+            x >= map->width || y >= map->height || map->tiles[(size_t)y * map->width + (size_t)x] != 0x735) goto done;
+        room_id = map->house_room_id;
+    } else {
+        const cg_map_object *object = cg_map_objects_first(network->world->objects, group, floor, x, y);
+
+        while (object != NULL) {
+            const cg_character_runtime *npc = object->fields[0] == 1 ?
+                cg_character_pool_get(connection->character_pool, object->fields[1]) : NULL;
+
+            if (npc != NULL && npc->state.integers[0] == 46 && npc->npc_definition != NULL &&
+                npc->map_object == object->number) {
+                const char *argument = (const char *)npc->npc_definition->argument;
+
+                if (!bank_window_integer(argument, 0, &lease_required) ||
+                    (lease_required != 0 && lease_required != 1) ||
+                    !bank_window_integer(argument, 1, &room_id)) goto done;
+                break;
+            }
+            object = object->next == SIZE_MAX || object->next > INT_MAX ? NULL :
+                cg_map_objects_get(network->world->objects, (int)object->next);
+        }
+        if (lease_required &&
+            (room_id != owner->state.integers[258] || owner->state.integers[259] <= current_time[0] ||
+             !house_master_allows_entry(network, owner, room_id, current_time[0], 1, 0, NULL))) goto done;
+    }
+    if (room_id <= 0) goto done;
+    index = cg_house_rooms_find_index(network->house_rooms, room_id);
+    if (index < 0) goto done;
+    room = network->house_rooms->entries + index;
+    if (event == 10) {
+        destination[0] = room->fields[3];
+        destination[1] = room->fields[4];
+        destination[2] = room->fields[5];
+        destination[3] = room->fields[6];
+    } else {
+        int64_t instance = room->fields[15];
+        const cg_map_file *map;
+
+        if (room->fields[1] == 0) instance += (int64_t)owner->number + 1;
+        if (instance <= 0 || instance > room->fields[16]) goto done;
+        map = cg_map_registry_find(network->world->maps, 3, (int)instance);
+        if (map == NULL || map->house_room_id != room_id) goto done;
+        if (house_floor_saving(network, (int)instance)) goto done;
+        destination[0] = 3;
+        destination[1] = (int32_t)instance;
+        destination[2] = room->fields[7];
+        destination[3] = room->fields[8];
+    }
+    if (network->inventory_actions != NULL && network->inventory_actions->state != NULL &&
+        cg_map_registry_contains(network->world->maps, (unsigned)destination[0], destination[1],
+                                destination[2], destination[3])) {
+        item_activation_notifications binding = {network, owner, network->item_activation, slot,
+                                                    connection->session.serial, current_time[0], 1};
+
+        item_activation_warp_move(&binding, owner, destination);
+        moved = memcmp(owner->state.integers + 3, destination, sizeof(destination)) == 0;
+        if (moved && event == 11) {
+            restore_house_contents(network, slot, (uint32_t)current_time[0], network->inventory_actions->selection);
+        }
+        moved = moved && binding.success;
+    }
+done:
+    return cg_world_protocol_map_event_reply(cg_protocol_integer_decode(parts[2]), moved,
+                                            reply, sizeof(reply), &length) &&
+            cg_login_network_emit(network, slot, reply, length);
 }
 
 static int receive_battle_command(cg_login_network *network, int slot, char *packet)
@@ -17663,14 +18495,5872 @@ typedef struct {
     cg_item_template_random random;
     void *random_context;
     const cg_localized_messages *messages;
+    int sender_slot;
     int success;
 } chat_notifications;
+
+static void itemshop2_bind_window(cg_login_connection *connection, const cg_character_runtime *shop,
+                                    int sequence)
+{
+    clear_npc_windows(connection);
+    connection->shop_quote_definition = shop->npc_definition;
+    connection->shop_quote_object = shop->map_object;
+    connection->shop_window_sequence = sequence;
+}
+
+static int itemshop2_send_menu(cg_login_network *network, int slot, const cg_character_runtime *shop,
+                                unsigned message_field)
+{
+    const cg_npc_record *definition = shop->npc_definition;
+    int32_t message_id;
+    int32_t options;
+    const char *message;
+    char text[1024];
+    char packet[2304];
+    size_t length;
+    int written;
+
+    if (!bank_window_integer((const char *)definition->argument, 2, &options) ||
+        !bank_window_integer((const char *)definition->argument, message_field, &message_id) ||
+        options < 0 || message_id < 0) return 1;
+    message = cg_message_file_get(network->npc_messages, message_id);
+    if (message == NULL) return 0;
+    written = snprintf(text, sizeof(text), "%d|%s|%s|%d", (int)shop->state.integers[1],
+                        shop->state.name, message, (int)options);
+    if (written < 0 || (size_t)written >= sizeof(text) ||
+        !cg_world_protocol_window(5, 0, 333, shop->map_object, text, packet, sizeof(packet), &length) ||
+        !cg_login_network_emit(network, slot, packet, length)) return 0;
+    itemshop2_bind_window(network->connections + slot, shop, 333);
+    return 1;
+}
+
+static int npc_dialogue_reachable(const cg_character_runtime *shop, const cg_character_runtime *owner)
+{
+    static const int directions[8][2] = {
+        {0, -1}, {1, -1}, {1, 0}, {1, 1}, {0, 1}, {-1, 1}, {-1, 0}, {-1, -1}
+    };
+    int64_t dx = (int64_t)shop->state.integers[5] - owner->state.integers[5];
+    int64_t dy = (int64_t)shop->state.integers[6] - owner->state.integers[6];
+    unsigned facing = (unsigned)owner->state.integers[7] & 7u;
+    unsigned shop_facing = (unsigned)shop->state.integers[7] & 7u;
+
+    if (shop->map_object < 0 ||
+        (shop->state.integers[1] == 0 && shop->state.integers[0] == 25) ||
+        (shop->state.integers[9] == 0 && shop->state.integers[0] == 29) ||
+        owner->state.integers[3] != shop->state.integers[3] ||
+        owner->state.integers[4] != shop->state.integers[4]) return 0;
+    if (dx == directions[facing][0] && dy == directions[facing][1]) return 1;
+    if (shop->state.integers[0] == 45) return 0;
+    return dx == directions[facing][0] * 2 && dy == directions[facing][1] * 2 &&
+            (shop_facing == ((facing + 4u) & 7u) ||
+             (shop->state.integers[0] == 29 && shop->npc_definition->fields[17] > 7));
+}
+
+static int house_master_find_deed(cg_character_pool *pool, const cg_character_runtime *owner,
+                                    int32_t deed_id)
+{
+    int limit = owner->state.integers[32];
+
+    if (limit < 8 || (size_t)limit > owner->inventory_count) return -1;
+    for (int slot = 8; slot < limit; ++slot) {
+        const cg_character_inventory_entry *item =
+            cg_character_pool_inventory_item(pool, owner->number, 0, slot);
+
+        if (item != NULL && item->item.fields[0] == deed_id) return slot;
+    }
+    return -1;
+}
+
+static int house_master_room_has_contents(const cg_login_network *network,
+                                          cg_character_pool *pool, int room_id)
+{
+    const cg_map_objects *objects;
+    const cg_house_room *room;
+    int index;
+
+    if (network->house_rooms == NULL || network->world == NULL || network->world->objects == NULL) return 0;
+    index = cg_house_rooms_find_index(network->house_rooms, room_id);
+    if (index < 0) return 0;
+    room = network->house_rooms->entries + index;
+    if (room->fields[1] == 0 || room->fields[15] <= 0) return 0;
+    if (house_floor_saving(network, room->fields[15])) return 1;
+    objects = network->world->objects;
+    for (size_t i = 0; i < cg_map_objects_capacity(objects) && i <= INT_MAX; ++i) {
+        const cg_map_object *object = cg_map_objects_get(objects, (int)i);
+        const cg_character_runtime *occupant;
+        const cg_character_pet_slot *pet;
+
+        if (object == NULL || object->fields[2] != 3 || object->fields[5] != room->fields[15]) continue;
+        if (object->fields[0] == 2 || object->fields[0] == 3) return 1;
+        if (object->fields[0] != 1) continue;
+        occupant = cg_character_pool_get(pool, object->fields[1]);
+        if (occupant != NULL && occupant->state.integers[0] == 1 &&
+            occupant->map_object == object->number) return 1;
+        pet = cg_character_pool_get_pet(pool, object->fields[1]);
+        if (pet != NULL && pet->map_object == object->number) return 1;
+    }
+    return 0;
+}
+
+static int house_master_can_sign(const cg_login_network *network, const cg_character_runtime *npc,
+                                    const cg_character_runtime *owner)
+{
+    return network->house_contract_directory != NULL && network->house_contract_duration > 0 &&
+            (int64_t)network->current_time + network->house_contract_duration <= INT32_MAX &&
+            npc->house_contract.identifier[0] == '\0' &&
+            (int64_t)owner->state.integers[259] <= network->current_time;
+}
+
+static int house_master_send_status(cg_login_network *network, int slot,
+                                    const cg_character_runtime *npc,
+                                    const cg_character_runtime *owner)
+{
+    cg_login_connection *connection = network->connections + slot;
+    const cg_house_contract *contract = &npc->house_contract;
+    cg_house_master_config house;
+    int buttons = 1;
+    int offer;
+    int sequence;
+    int written;
+    char text[512];
+    char packet[1200];
+    size_t length;
+
+    connection->house_offer_definition = NULL;
+    offer = house_master_can_sign(network, npc, owner) &&
+        cg_house_master_parse((const char *)npc->npc_definition->argument, &house) &&
+        house_master_find_deed(connection->character_pool, owner, house.deed_id) >= 0;
+    if (offer && house_master_room_has_contents(network, connection->character_pool, house.room_id)) {
+        sequence = 1;
+        written = snprintf(text, sizeof(text), "%s", cg_localized_message_get(NULL, 885));
+    } else if (offer) {
+        sequence = 0;
+        buttons = 12;
+        char duration[128];
+        int seconds = network->house_contract_duration;
+        int unit = seconds > 0x4f1a00 ? 0x4f1a00 : seconds > 0x34bc0 ? 0x34bc0 : 60;
+        int message = unit == 0x4f1a00 ? 876 : unit == 0x34bc0 ? 877 : 878;
+
+        written = snprintf(duration, sizeof(duration), cg_localized_message_get(NULL, message),
+                           seconds / unit);
+        if (written < 0 || (size_t)written >= sizeof(duration)) return 0;
+        written = snprintf(text, sizeof(text), cg_localized_message_get(NULL, 858), duration);
+    } else if (contract->identifier[0] == '\0' || (int64_t)contract->expires <= network->current_time) {
+        sequence = 1;
+        written = snprintf(text, sizeof(text), "%s", cg_localized_message_get(NULL, 0x35d));
+    } else if (contract->registration != owner->state.integers[49] ||
+               strcmp(contract->cdkey, owner->state.cdkey) != 0) {
+        sequence = 9;
+        written = snprintf(text, sizeof(text), cg_localized_message_get(NULL, 0x363),
+                           contract->character_name);
+    } else {
+        char remaining[128];
+        int seconds = (int)((uint32_t)contract->expires - network->current_time);
+
+        sequence = 5;
+        if (seconds >= 0x4f1a00) {
+            written = snprintf(remaining, sizeof(remaining), cg_localized_message_get(NULL, 870),
+                               seconds / 0x4f1a00, seconds % 0x4f1a00 / 0x34bc0);
+        } else if (seconds >= 0x34bc0) {
+            written = snprintf(remaining, sizeof(remaining), cg_localized_message_get(NULL, 871),
+                               seconds / 0x34bc0, seconds % 0x34bc0 / 60);
+        } else {
+            written = snprintf(remaining, sizeof(remaining), cg_localized_message_get(NULL, 872),
+                               seconds / 60, seconds % 60);
+        }
+        if (written < 0 || (size_t)written >= sizeof(remaining)) return 0;
+        written = snprintf(text, sizeof(text), cg_localized_message_get(NULL, 0x377),
+                           contract->character_name, remaining);
+    }
+    if (written < 0 || (size_t)written >= sizeof(text) ||
+        !cg_world_protocol_window(0, buttons, sequence, npc->map_object, text,
+                                  packet, sizeof(packet), &length) ||
+        !cg_login_network_emit(network, slot, packet, length)) return 0;
+    clear_npc_windows(connection);
+    if (sequence == 0) {
+        connection->house_offer_definition = npc->npc_definition;
+        connection->house_offer_object = npc->map_object;
+    }
+    return 1;
+}
+
+static int house_master_refresh_sign(cg_login_network *network, const cg_house_master_config *house)
+{
+    int result = 1;
+
+    if (network->house_sign_maps == NULL) return 1;
+    for (size_t i = 0; i < network->count; ++i) {
+        const cg_character_runtime *viewer = item_target_character(network, (int)i);
+
+        if (viewer == NULL) continue;
+        for (int state = 0; state < 2; ++state) {
+            const int32_t *location = house->location[state];
+            int64_t dx = (int64_t)location[2] - viewer->state.integers[5];
+            int64_t dy = (int64_t)location[3] - viewer->state.integers[6];
+
+            if (house->marker[state] < 100000 && viewer->state.integers[3] == location[0] &&
+                viewer->state.integers[4] == location[1] && dx >= -13 && dx <= 13 &&
+                dy >= -13 && dy <= 13 &&
+                !cg_world_map_service_send_cell_at(network->world, location, (int)i,
+                                                  cg_login_network_emit, network)) result = 0;
+        }
+    }
+    return result;
+}
+
+static void house_master_send_occupants_to_exit(cg_login_network *network, int room_id)
+{
+    const cg_house_room *room;
+    const cg_map_file *map;
+    int index;
+    int32_t destination[4];
+
+    if (network->house_rooms == NULL || network->world == NULL ||
+        network->inventory_actions == NULL || network->inventory_actions->state == NULL) return;
+    index = cg_house_rooms_find_index(network->house_rooms, room_id);
+    if (index < 0) return;
+    room = network->house_rooms->entries + index;
+    if (room->fields[1] == 0 || room->fields[15] <= 0) return;
+    map = cg_map_registry_find(network->world->maps, 3, room->fields[15]);
+    if (map == NULL || map->house_room_id != room_id) return;
+    for (size_t i = 0; i < 4; ++i) destination[i] = room->fields[3 + i];
+    if (!cg_map_registry_contains(network->world->maps, (unsigned)destination[0], destination[1],
+                                  destination[2], destination[3])) return;
+    for (size_t slot = 0; slot < network->count; ++slot) {
+        cg_character_runtime *occupant = item_target_character(network, (int)slot);
+        item_activation_notifications binding = {network, occupant, network->item_activation, (int)slot,
+            network->connections[slot].session.serial, (int32_t)network->current_time, 1};
+
+        if (occupant != NULL && occupant->state.integers[3] == 3 &&
+            occupant->state.integers[4] == room->fields[15]) {
+            item_activation_warp_chain(&binding, occupant, destination, NULL, 0);
+        }
+    }
+}
+
+typedef struct {
+    cg_map_object saved[25];
+    size_t count;
+    int target_floor;
+    int target_x;
+    int target_y;
+    int reset_coordinates;
+} house_content_migration;
+
+static void house_master_rollback_contents(cg_character_pool *pool, house_content_migration *migration)
+{
+    while (migration->count > 0) {
+        const cg_map_object *original = migration->saved + --migration->count;
+
+        cg_character_pool_move_house_object(pool, original->number, original->fields[5],
+                                          original->fields[3], original->fields[4]);
+    }
+}
+
+static void house_master_item_destination(const cg_login_network *network,
+                                          const house_content_migration *migration, int *x, int *y)
+{
+    if (migration->reset_coordinates ||
+        !cg_map_registry_contains(network->world->maps, 3, migration->target_floor, *x, *y)) {
+        *x = migration->target_x;
+        *y = migration->target_y;
+    }
+}
+
+static void house_master_commit_contents(cg_login_network *network, cg_character_pool *pool,
+                                       cg_character_runtime *owner, const house_content_migration *migration)
+{
+    for (int slot = 0; slot < 20; ++slot) {
+        cg_character_inventory_entry *entry = cg_character_pool_storage2_item(pool, owner->number, slot);
+        int x;
+        int y;
+
+        if (entry == NULL) continue;
+        x = entry->item.fields[75];
+        y = entry->item.fields[76];
+        house_master_item_destination(network, migration, &x, &y);
+        entry->item.fields[75] = x;
+        entry->item.fields[76] = y;
+    }
+    for (size_t slot = 0; slot < 5; ++slot) {
+        cg_character_pet_slot *pet = owner->house_pets + slot;
+        int x;
+        int y;
+
+        if (!pet->present) continue;
+        x = pet->pet.fields[71];
+        y = pet->pet.fields[72];
+        house_master_item_destination(network, migration, &x, &y);
+        pet->pet.fields[71] = x;
+        pet->pet.fields[72] = y;
+    }
+    for (size_t i = 0; i < migration->count; ++i) {
+        const cg_map_object *saved = migration->saved + i;
+
+        cg_login_network_pet_mail_removed(network, saved);
+        broadcast_map_object(network, &owner->state, cg_map_objects_get(network->world->objects, saved->number));
+    }
+}
+
+static int house_master_migrate_contents(cg_login_network *network, cg_character_pool *pool,
+                                      cg_character_runtime *owner, int source_id, int target_id,
+                                      house_content_migration *migration)
+{
+    const cg_map_objects *objects = network->world->objects;
+    const cg_house_room *source;
+    const cg_house_room *target;
+    size_t count = 0;
+    size_t items = 0;
+    size_t pets = 0;
+    int source_index = cg_house_rooms_find_index(network->house_rooms, source_id);
+    int target_index = cg_house_rooms_find_index(network->house_rooms, target_id);
+    int64_t source_floor;
+    int64_t target_floor;
+    const cg_map_file *map;
+
+    if (source_index < 0 || target_index < 0 || objects == NULL) return 0;
+    source = network->house_rooms->entries + source_index;
+    target = network->house_rooms->entries + target_index;
+    source_floor = source->fields[15];
+    target_floor = target->fields[15];
+    if (source->fields[1] == 0) source_floor += (int64_t)owner->number + 1;
+    if (target->fields[1] == 0) target_floor += (int64_t)owner->number + 1;
+    if (source_floor <= 0 || source_floor > source->fields[16] || target_floor <= 0 ||
+        target_floor > target->fields[16] || source_floor == target_floor ||
+        house_floor_saving(network, (int)source_floor) || house_floor_saving(network, (int)target_floor) ||
+        !cg_map_registry_contains(network->world->maps, 3, (int)target_floor,
+                                  target->fields[7], target->fields[8])) return 0;
+    map = cg_map_registry_find(network->world->maps, 3, (int)source_floor);
+    if (map == NULL || map->house_room_id != source_id) return 0;
+    map = cg_map_registry_find(network->world->maps, 3, (int)target_floor);
+    if (map == NULL || map->house_room_id != target_id) return 0;
+    for (size_t i = 0; i < cg_map_objects_capacity(objects) && i <= INT_MAX; ++i) {
+        const cg_map_object *object = cg_map_objects_get(objects, (int)i);
+
+        if (object == NULL || object->fields[2] != 3 ||
+            (object->fields[5] != source_floor && object->fields[5] != target_floor)) continue;
+        if (object->fields[0] == 2) {
+            ++items;
+        } else if (cg_character_pool_house_pet_for_save(pool, object, owner->state.cdkey) != NULL) {
+            ++pets;
+        } else continue;
+        if (object->fields[5] != source_floor) continue;
+        if (count == sizeof(migration->saved) / sizeof(*migration->saved)) return 0;
+        migration->saved[count++] = *object;
+    }
+    for (int i = 0; i < 20; ++i) {
+        if (cg_character_pool_storage2_item(pool, owner->number, i) != NULL) ++items;
+    }
+    if (!cg_character_pool_load_house_pets(pool, owner->number)) return 0;
+    for (size_t slot = 0; slot < 5; ++slot) {
+        if (owner->house_pets[slot].present) ++pets;
+    }
+    if (items > 20 || pets > 5) return 0;
+    migration->target_floor = (int)target_floor;
+    migration->target_x = target->fields[7];
+    migration->target_y = target->fields[8];
+    migration->reset_coordinates = target->fields[1] != 0;
+    for (size_t i = 0; i < count; ++i) {
+        const cg_map_object *original = migration->saved + i;
+        int x = original->fields[3];
+        int y = original->fields[4];
+
+        house_master_item_destination(network, migration, &x, &y);
+        if (!cg_character_pool_move_house_object(pool, original->number, (int)target_floor, x, y)) {
+            house_master_rollback_contents(pool, migration);
+            return 0;
+        }
+        ++migration->count;
+    }
+    return 1;
+}
+
+static void house_master_expire(cg_login_network *network)
+{
+    cg_character_pool *pool = network->house_master_pool;
+
+    if (pool == NULL || network->house_contract_directory == NULL ||
+        network->house_expiry_checked_at == network->current_time) return;
+    network->house_expiry_checked_at = network->current_time;
+    for (size_t i = 0; i < cg_character_pool_capacity(pool) && i <= INT_MAX; ++i) {
+        cg_character_runtime *npc = cg_character_pool_get(pool, (int)i);
+        cg_house_master_config house;
+        int32_t previous[4];
+        const int32_t *active = house.location[1];
+        cg_character_runtime *owner = NULL;
+        int owner_saving = 0;
+        house_content_migration migration = {0};
+
+        if (npc == NULL || npc->state.integers[0] != 45 || npc->npc_definition == NULL ||
+            npc->house_contract.identifier[0] == '\0' ||
+            (int64_t)npc->house_contract.expires > network->current_time ||
+            !cg_house_master_parse((const char *)npc->npc_definition->argument, &house) ||
+            !house_master_sign_cells_valid(network, &house)) continue;
+
+        for (size_t slot = 0; slot < network->count; ++slot) {
+            cg_login_connection *connection = network->connections + slot;
+            cg_character_runtime *candidate = connection->character_pool == pool ?
+                cg_character_pool_get(pool, connection->character_number) : NULL;
+
+            if (candidate != NULL && candidate->state.integers[0] == 1 &&
+                connection->loaded_character != NULL && candidate->source == connection->loaded_character &&
+                candidate->state.integers[258] == house.room_id &&
+                candidate->state.integers[49] == npc->house_contract.registration &&
+                strcmp(candidate->state.cdkey, npc->house_contract.cdkey) == 0) {
+                owner_saving = connection->session.closing || connection->session.phase == 4 ||
+                               connection->house_saved_bundle != NULL;
+                owner = item_target_character(network, (int)slot);
+                break;
+            }
+        }
+        if (owner_saving) continue;
+        memcpy(previous, npc->state.integers + 3, sizeof(previous));
+        if (!cg_character_pool_relocate(pool, npc->number, house.location[0])) continue;
+        if ((owner != NULL && (network->world == NULL ||
+             !house_master_migrate_contents(network, pool, owner, house.room_id, 1, &migration))) ||
+            cg_house_contract_remove(network->house_contract_directory, active[1],
+                                     active[2], active[3]) != CG_MAP_OK) {
+            house_master_rollback_contents(pool, &migration);
+            cg_character_pool_relocate(pool, npc->number, previous);
+            continue;
+        }
+        if (owner != NULL) {
+            owner->state.integers[258] = 1;
+            owner->state.integers[259] = 0;
+            house_master_commit_contents(network, pool, owner, &migration);
+        }
+        house_master_send_occupants_to_exit(network, house.room_id);
+        memset(&npc->house_contract, 0, sizeof(npc->house_contract));
+        house_master_set_sign(network, &house, npc, 0);
+        house_master_refresh_sign(network, &house);
+    }
+}
+
+static int house_master_sign(cg_login_network *network, int slot, cg_character_runtime *npc,
+                                cg_character_runtime *owner)
+{
+    cg_login_connection *connection = network->connections + slot;
+    cg_character_pool *pool = connection->character_pool;
+    const cg_login_inventory_action_context *actions = network->inventory_actions;
+    cg_house_master_config house;
+    cg_house_contract contract = {0};
+    cg_character_inventory_entry detached;
+    house_content_migration migration = {0};
+    const int32_t *location = house.location[1];
+    int32_t previous[4];
+    int deed_slot;
+    int deed_number;
+    int written;
+    int refreshed;
+    int source_room = owner->state.integers[258];
+    int source_index = cg_house_rooms_find_index(network->house_rooms, source_room);
+
+    if ((source_room != 0 && (source_index < 0 ||
+         network->house_rooms->entries[source_index].fields[1] != 0)) ||
+        !house_master_can_sign(network, npc, owner) ||
+        !cg_house_master_parse((const char *)npc->npc_definition->argument, &house) ||
+        !house_master_sign_cells_valid(network, &house) ||
+        house_master_room_has_contents(network, pool, house.room_id) ||
+        actions == NULL || actions->state == NULL || actions->state->inventory == NULL) return 1;
+    deed_slot = house_master_find_deed(pool, owner, house.deed_id);
+    if (deed_slot < 0) return 1;
+    deed_number = cg_character_pool_inventory_number(pool, owner->number, 0, deed_slot);
+    if (deed_number < 0) return 1;
+    if (memchr(owner->state.cdkey, '\0', sizeof(owner->state.cdkey)) == NULL ||
+        memchr(owner->state.name, '\0', sizeof(owner->state.name)) == NULL ||
+        strlen(owner->state.cdkey) >= sizeof(contract.cdkey) ||
+        strlen(owner->state.name) >= sizeof(contract.character_name)) return 1;
+    strcpy(contract.cdkey, owner->state.cdkey);
+    strcpy(contract.character_name, owner->state.name);
+    contract.registration = owner->state.integers[49];
+    contract.expires = (int32_t)(network->current_time + network->house_contract_duration);
+    written = snprintf(contract.identifier, sizeof(contract.identifier), "%s_%u",
+                       contract.cdkey, (unsigned)network->current_time);
+    if (written < 0 || (size_t)written >= sizeof(contract.identifier)) return 0;
+
+    memcpy(previous, npc->state.integers + 3, sizeof(previous));
+    if (!cg_character_pool_relocate(pool, npc->number, location)) return 0;
+    if (cg_character_pool_detach_inventory(pool, owner->number, deed_slot, &detached) != 1) {
+        cg_character_pool_relocate(pool, npc->number, previous);
+        return 0;
+    }
+    if ((source_room != 0 &&
+         (network->world == NULL ||
+          !house_master_migrate_contents(network, pool, owner, source_room, house.room_id, &migration))) ||
+        cg_house_contract_store(network->house_contract_directory, location[1],
+                                location[2], location[3], &contract) != CG_MAP_OK) {
+        house_master_rollback_contents(pool, &migration);
+        cg_character_pool_attach_inventory(pool, owner->number, deed_slot, deed_number);
+        cg_character_pool_relocate(pool, npc->number, previous);
+        return 0;
+    }
+    npc->house_contract = contract;
+    house_master_set_sign(network, &house, npc, 1);
+    owner->state.integers[258] = house.room_id;
+    owner->state.integers[259] = contract.expires;
+    if (migration.target_floor > 0) house_master_commit_contents(network, pool, owner, &migration);
+    if (!cg_character_pool_release_item(pool, deed_number)) return 0;
+    refreshed = house_master_refresh_sign(network, &house);
+    return cg_login_network_send_inventory(network, slot, connection->session.serial,
+                                           &deed_slot, 1, actions->state->inventory) &&
+            house_master_send_status(network, slot, npc, owner) && refreshed;
+}
+
+static int itemshop2_read_number(const char **cursor, int *out)
+{
+    const char *text = *cursor;
+    int value = 0;
+
+    if (*text == '+') ++text;
+    if (*text < '0' || *text > '9') return 0;
+    do {
+        int digit = *text++ - '0';
+
+        if (value > (INT_MAX - digit) / 10) return 0;
+        value = value * 10 + digit;
+    } while (*text >= '0' && *text <= '9');
+    *cursor = text;
+    *out = value;
+    return 1;
+}
+
+static int npc_event_read_integer(const char **cursor, int32_t *out)
+{
+    const char *text = *cursor;
+    uint32_t value = 0;
+    int negative = *text == '-';
+
+    if (*text == '+' || negative) ++text;
+    if (*text < '0' || *text > '9') return 0;
+    do {
+        value = value * 10u + (uint32_t)(*text++ - '0');
+    } while (*text >= '0' && *text <= '9');
+    *cursor = text;
+    *out = walk_signed_value(negative ? 0u - value : value);
+    return 1;
+}
+
+static int itemshop2_prepare_stock(cg_character_runtime *shop, cg_item_pool *items,
+                                    const cg_login_selection_context *selection, uint32_t now)
+{
+    const char *argument = (const char *)shop->npc_definition->argument;
+    const cg_character_item_factory *factory = selection->item_factory;
+    int *stock;
+    int count = 0;
+
+    if (shop->shop_stock != NULL) return 1;
+    if (items == NULL || factory == NULL || factory->templates == NULL ||
+        selection->maximum_items <= 0 || (size_t)selection->maximum_items > SIZE_MAX / sizeof(*stock)) return 0;
+    stock = malloc((size_t)selection->maximum_items * sizeof(*stock));
+    if (stock == NULL) return 0;
+    while (count < selection->maximum_items) {
+        int32_t id;
+
+        if (!bank_window_integer(argument, 57u + (unsigned)count, &id) || id == -1 ||
+            cg_item_template_find(factory->templates, id) == NULL) break;
+        stock[count] = cg_item_pool_generate(items, factory, id, now);
+        if (stock[count] < 0) {
+            while (count > 0) cg_item_pool_release(items, stock[--count]);
+            free(stock);
+            return 0;
+        }
+        {
+            cg_character_inventory_entry *entry = cg_item_pool_get(items, stock[count]);
+
+            entry->item.fields[9] = 1;
+            entry->item.fields[63] = 1;
+        }
+        ++count;
+    }
+    shop->shop_stock = stock;
+    shop->shop_stock_count = count;
+    return 1;
+}
+
+static const cg_character_item *itemshop2_product(const cg_character_runtime *shop, cg_item_pool *items,
+                                                  int slot, int32_t rate, int32_t *price)
+{
+    const cg_character_inventory_entry *entry;
+    const cg_character_item *item;
+
+    if (slot < 0 || slot >= shop->shop_stock_count) return NULL;
+    entry = cg_item_pool_get(items, shop->shop_stock[slot]);
+    if (entry == NULL) return NULL;
+    item = &entry->item;
+    *price = walk_signed_value((uint32_t)item->fields[2] * (uint32_t)rate) / 100;
+    return item;
+}
+
+static int itemshop2_buy_list(cg_login_network *network, int slot, cg_character_runtime *shop,
+                                const cg_character_runtime *owner)
+{
+    const cg_login_inventory_action_context *actions = network->inventory_actions;
+    const cg_login_selection_context *selection;
+    cg_item_pool *items = cg_character_pool_items(network->connections[slot].character_pool);
+    const char *argument = (const char *)shop->npc_definition->argument;
+    const char *messages[3];
+    int32_t rate;
+    char text[32768];
+    char packet[65664];
+    size_t used;
+    size_t length;
+    int written;
+    int i;
+
+    if (actions == NULL || actions->selection == NULL || actions->state == NULL ||
+        actions->state->inventory == NULL) return 0;
+    selection = actions->selection;
+    if (!bank_window_integer(argument, 0, &rate)) return 1;
+    if (!itemshop2_prepare_stock(shop, items, selection, network->current_time)) return 0;
+    if (shop->shop_stock_revision == 0) shop->shop_stock_revision = ++network->shop_stock_revision;
+    for (i = 0; i < 3; ++i) {
+        int32_t id;
+
+        if (!bank_window_integer(argument, 4u + (unsigned)i, &id) || id < 0) return 1;
+        messages[i] = cg_message_file_get(network->npc_messages, id);
+        if (messages[i] == NULL) return 0;
+    }
+    written = snprintf(text, sizeof(text), "%d|%s|%s|%s|%s|",
+                        (int)shop->state.integers[1], shop->state.name,
+                        messages[0], messages[1], messages[2]);
+    if (written < 0 || (size_t)written >= sizeof(text)) return 0;
+    used = (size_t)written;
+    for (i = 0; i < shop->shop_stock_count; ++i) {
+        const cg_character_item *product;
+        cg_character_item item = {0};
+        const char *name;
+        char description[512] = "";
+        int32_t price;
+        int allowed = 0;
+
+        product = itemshop2_product(shop, items, i, rate, &price);
+        if (product == NULL) break;
+        memcpy(item.fields, product->fields, sizeof(item.fields));
+        memcpy(item.strings, product->strings, sizeof(product->strings));
+        item.fields[63] = product->fields[63];
+        name = cg_character_item_display_name(&item);
+        if (name == NULL) return 0;
+        if (actions->state->inventory->effects != NULL) {
+            cg_character_item_effects_context effects = *actions->state->inventory->effects;
+
+            effects.owner_kind = owner->state.integers[0];
+            if (!cg_character_item_effects_text(&item, &effects, description, sizeof(description), &length)) return 0;
+        }
+        if (item.fields[3] >= 23) allowed = 1;
+        else if (actions->movement != NULL && actions->movement->jobs != NULL) {
+            cg_character_item_use_check(&owner->state, &item, actions->movement->jobs,
+                cg_character_item_category(item.fields[3], -1), actions->movement->level_limit,
+                actions->movement->extended_rank, actions->movement->context, &allowed);
+        }
+        if (!cg_world_protocol_shop_buy_record_optional(name,
+                item.fields[1] == -1 ? NULL : &item.fields[1],
+                item.fields[2] == -1 ? NULL : &price, description, allowed,
+                item.fields[10] == -1 ? 1 : item.fields[10],
+                text + used, sizeof(text) - used, &length)) return 0;
+        used += length;
+    }
+    text[used - 1] = '\0';
+    if (!cg_world_protocol_window(6, 0, 335, shop->map_object, text, packet, sizeof(packet), &length) ||
+        !cg_login_network_emit(network, slot, packet, length)) return 0;
+    itemshop2_bind_window(network->connections + slot, shop, 335);
+    return 1;
+}
+
+typedef struct {
+    int stock_slot;
+    int quantity;
+    int last_in_request;
+} itemshop2_purchase;
+
+static int itemshop2_buy(cg_login_network *network, int slot, cg_character_runtime *shop,
+                            cg_character_runtime *owner, const char *text)
+{
+    const cg_login_inventory_action_context *actions = network->inventory_actions;
+    const cg_login_selection_context *selection;
+    cg_login_connection *connection = network->connections + slot;
+    cg_character_pool *pool = connection->character_pool;
+    cg_item_pool *items = cg_character_pool_items(pool);
+    const char *argument = (const char *)shop->npc_definition->argument;
+    const char *cursor = text;
+    itemshop2_purchase *purchases;
+    int32_t rate;
+    int32_t remaining_gold = owner->state.integers[54];
+    uint64_t total_cost = 0;
+    int limit;
+    int free_slots = 0;
+    int count = 0;
+    int i;
+    int result = 1;
+
+    if (actions == NULL || actions->selection == NULL || actions->state == NULL ||
+        actions->state->inventory == NULL || actions->state->status == NULL || items == NULL ||
+        network->npc_gold_limit <= 0) return 0;
+    selection = actions->selection;
+    if (remaining_gold < 0 || !bank_window_integer(argument, 0, &rate)) return 1;
+    limit = owner->state.integers[32];
+    if (limit > selection->maximum_items) limit = selection->maximum_items;
+    if (limit <= 8 || (size_t)limit > owner->inventory_count) return 1;
+    for (i = 8; i < limit; ++i) {
+        if (cg_character_pool_inventory_item(pool, owner->number, 0, i) == NULL) ++free_slots;
+    }
+    if (free_slots == 0 || *text == '\0') return 1;
+    purchases = calloc((size_t)free_slots, sizeof(*purchases));
+    if (purchases == NULL) return 0;
+    while (*cursor != '\0') {
+        const cg_character_inventory_entry *entry;
+        const cg_character_item *item;
+        int product;
+        int quantity;
+        int stack;
+        int needed;
+        int64_t price;
+
+        if (!itemshop2_read_number(&cursor, &product) || *cursor++ != '|' ||
+            !itemshop2_read_number(&cursor, &quantity) || quantity < 1 ||
+            product < 0 || product >= selection->maximum_items ||
+            product >= shop->shop_stock_count) goto done;
+        entry = cg_item_pool_get(items, shop->shop_stock[product]);
+        if (entry == NULL || entry->item.fields[2] < 0) goto done;
+        item = &entry->item;
+        price = (int64_t)item->fields[2] * rate / 100;
+        stack = item->fields[10] > 1 ? item->fields[10] : 1;
+        needed = 1 + (quantity - 1) / stack;
+        if (needed > free_slots - count ||
+            (price > 0 && price > network->npc_gold_limit / quantity)) goto done;
+        total_cost += (uint64_t)price * (uint64_t)quantity;
+        while (quantity > 0) {
+            purchases[count].stock_slot = product;
+            purchases[count].quantity = quantity < stack ? quantity : stack;
+            quantity -= purchases[count].quantity;
+            purchases[count].last_in_request = quantity == 0;
+            ++count;
+        }
+        if (*cursor == '\0') break;
+        if (*cursor++ != '|' || *cursor == '\0') goto done;
+    }
+
+    if (total_cost > (uint64_t)remaining_gold) goto done;
+    owner->state.integers[54] = remaining_gold - (int32_t)total_cost;
+    result = cg_login_network_send_status_mask(network, slot, walk_signed_value(UINT32_C(0x88000000)),
+                                               actions->state->status);
+    for (i = 0; i < count; ++i) {
+        int stock_slot = purchases[i].stock_slot;
+        int number = shop->shop_stock[stock_slot];
+        cg_character_inventory_entry *entry = cg_item_pool_get(items, number);
+        cg_character_inventory_entry detached;
+        int destination;
+        int failed;
+        int32_t id;
+        int replacement;
+
+        if (entry == NULL) goto done;
+        shop->shop_stock[stock_slot] = -1;
+        shop->shop_stock_revision = ++network->shop_stock_revision;
+        entry->item.fields[9] = purchases[i].quantity;
+        detached = *entry;
+        destination = cg_character_pool_add_inventory(pool, owner->number, selection->maximum_items, &detached);
+        failed = destination < 0 || destination >= limit;
+        if (failed) {
+            if (destination >= 0) cg_character_pool_detach_inventory(pool, owner->number, destination, &detached);
+            cg_character_pool_release_item(pool, number);
+        } else if (!npc_send_physical_inventory(network, slot, connection->session.serial,
+                                                &destination, 1, actions->state->inventory)) result = 0;
+        if (!bank_window_integer(argument, 57u + (unsigned)stock_slot, &id)) goto done;
+        replacement = cg_item_pool_generate(items, selection->item_factory, id, (uint32_t)network->current_time);
+        entry = cg_item_pool_get(items, replacement);
+        if (entry == NULL) {
+            while (i + 1 < count && !purchases[i].last_in_request) ++i;
+            continue;
+        }
+        entry->item.fields[9] = 1;
+        entry->item.fields[63] = 1;
+        shop->shop_stock[stock_slot] = replacement;
+        shop->shop_stock_revision = ++network->shop_stock_revision;
+        if (failed) goto done;
+    }
+done:
+    free(purchases);
+    return result;
+}
+
+static int itemshop2_sell_count(const cg_character_item *item, const char *argument)
+{
+    int32_t accepted;
+    int type = item->fields[3];
+    int32_t stack = item->fields[10];
+    int32_t unit = item->fields[66];
+
+    if (item->fields[56] == 0 || item->fields[13] != item->fields[65] ||
+        type < 0 || (type > 47 && type != 55) ||
+        !bank_window_integer(argument, type == 55 ? 26u : 9u + (unsigned)type, &accepted) ||
+        accepted == 0) return 0;
+    if (stack < 2) return stack == 1;
+    if (unit <= 0) return item->fields[9] == stack;
+    return item->fields[9] / unit;
+}
+
+static int itemshop2_sell_quote(const cg_character_item *item, const char *argument,
+                                int32_t rate, int32_t *price)
+{
+    *price = item->fields[63] == 0 ? 1 :
+        walk_signed_value((uint32_t)item->fields[2] * (uint32_t)rate) / 100;
+    return itemshop2_sell_count(item, argument);
+}
+
+static int itemshop2_sell_list(cg_login_network *network, int slot, const cg_character_runtime *shop,
+                                const cg_character_runtime *owner)
+{
+    const cg_login_inventory_action_context *actions = network->inventory_actions;
+    const cg_login_inventory_context *inventory;
+    cg_character_pool *pool = network->connections[slot].character_pool;
+    const char *argument = (const char *)shop->npc_definition->argument;
+    const char *message;
+    int32_t message_id;
+    int32_t rate;
+    char text[32768];
+    char packet[65664];
+    size_t used;
+    size_t length;
+    int written;
+    int wire;
+
+    if (actions == NULL || actions->state == NULL || actions->state->inventory == NULL ||
+        network->npc_gold_limit <= 0) return 0;
+    inventory = actions->state->inventory;
+    if (!bank_window_integer(argument, 1, &rate) ||
+        !bank_window_integer(argument, 7, &message_id) || message_id < 0) return 1;
+    message = cg_message_file_get(network->npc_messages, message_id);
+    if (message == NULL) return 0;
+    written = snprintf(text, sizeof(text), "%d|%s|%s|", (int)shop->state.integers[1],
+                        shop->state.name, message);
+    if (written < 0 || (size_t)written >= sizeof(text)) return 0;
+    used = (size_t)written;
+    for (wire = 8; wire < 28; ++wire) {
+        const cg_character_inventory_entry *entry;
+        cg_world_bank_item view;
+        cg_character_item_view_context display = {0};
+        char description[512] = "";
+        int physical;
+        int available;
+        int32_t price;
+        int32_t unit;
+
+        if (!cg_character_inventory_slot(wire, owner->state.integers[32], inventory->maximum_items,
+                                            owner->inventory_page, &physical) ||
+            physical >= owner->state.integers[32] || physical >= inventory->maximum_items) continue;
+        entry = cg_character_pool_inventory_item(pool, owner->number, 0, physical);
+        if (entry == NULL) continue;
+        if (!cg_character_item_bank_view(&entry->item, NULL, NULL, &view) ||
+            !prepare_inventory_view(inventory, &owner->state, &entry->item, owner->level_limit, &display) ||
+            !prepare_inventory_effects(&entry->item, &display, owner->state.integers[0],
+                                        pool, owner->number, inventory->limits, description)) return 0;
+        available = itemshop2_sell_quote(&entry->item, argument, rate, &price);
+        if (entry->item.fields[63] != 0) view.image = entry->item.fields[1];
+        view.quantity = entry->item.fields[10] < 2 ? 1 : entry->item.fields[9];
+        unit = entry->item.fields[66] > 0 ? entry->item.fields[66] : entry->item.fields[10];
+        if (!cg_world_protocol_shop_sell_record_optional_price(wire, &view,
+                entry->item.fields[2] == -1 ? NULL : &price, display.effects, available, unit,
+                text + used, sizeof(text) - used, &length)) return 0;
+        used += length;
+    }
+    text[used - 1] = '\0';
+    if (!cg_world_protocol_window(7, 0, 334, shop->map_object, text, packet, sizeof(packet), &length) ||
+        !cg_login_network_emit(network, slot, packet, length)) return 0;
+    itemshop2_bind_window(network->connections + slot, shop, 334);
+    return 1;
+}
+
+static int itemshop2_sell(cg_login_network *network, int slot, const cg_character_runtime *shop,
+                            cg_character_runtime *owner, const char *text)
+{
+    const cg_login_inventory_action_context *actions = network->inventory_actions;
+    cg_login_connection *connection = network->connections + slot;
+    cg_character_pool *pool = connection->character_pool;
+    const cg_login_inventory_context *inventory;
+    const char *argument = (const char *)shop->npc_definition->argument;
+    const char *cursor = text;
+    int32_t rate;
+    int64_t gold = owner->state.integers[54];
+    int sold = 0;
+    int result = 1;
+
+    if (actions == NULL || actions->state == NULL || actions->state->inventory == NULL ||
+        actions->state->status == NULL || network->npc_gold_limit <= 0 ||
+        cg_character_pool_items(pool) == NULL) return 0;
+    inventory = actions->state->inventory;
+    if (!bank_window_integer(argument, 1, &rate) || *text == '\0') return 1;
+    for (;;) {
+        cg_character_inventory_entry *entry;
+        int wire;
+        int physical;
+        int quantity;
+        int64_t remaining;
+        int32_t price;
+        int64_t proceeds;
+
+        if (!itemshop2_read_number(&cursor, &wire) || *cursor++ != '|' ||
+            !itemshop2_read_number(&cursor, &quantity) || quantity < 1 ||
+            wire < 8 || wire >= 28 ||
+            !cg_character_inventory_slot(wire, owner->state.integers[32], inventory->maximum_items,
+                                            owner->inventory_page, &physical) ||
+            physical >= owner->state.integers[32] || physical >= inventory->maximum_items) return result;
+        entry = cg_character_pool_inventory_item(pool, owner->number, 0, physical);
+        if (entry == NULL || entry->item.fields[2] == -1 ||
+            quantity > itemshop2_sell_count(&entry->item, argument)) return result;
+        price = walk_signed_value((uint32_t)entry->item.fields[2] * (uint32_t)rate) / 100;
+        proceeds = entry->item.fields[63] == 0 ? 1 : walk_signed_value((uint32_t)price * (uint32_t)quantity);
+        remaining = walk_signed_value((uint32_t)entry->item.fields[9] -
+                                      (uint32_t)entry->item.fields[66] * (uint32_t)quantity);
+        if (entry->item.fields[10] < 2 || entry->item.fields[66] <= 0 || remaining < 1) {
+            cg_character_inventory_entry detached;
+            int number = cg_character_pool_inventory_number(pool, owner->number, 0, physical);
+
+            if (number < 0 || cg_character_pool_detach_inventory(pool, owner->number, physical, &detached) != 1) return 0;
+            if (!cg_character_pool_release_item(pool, number)) result = 0;
+        } else entry->item.fields[9] = (int32_t)remaining;
+        gold += proceeds;
+        sold = 1;
+        if (!cg_login_network_send_inventory(network, slot, connection->session.serial,
+                                             &physical, 1, inventory)) result = 0;
+        if (*cursor == '\0') break;
+        if (*cursor++ != '|' || *cursor == '\0') return result;
+    }
+    if (sold) {
+        if (gold > network->npc_gold_limit) gold = network->npc_gold_limit;
+        owner->state.integers[54] = gold < 0 ? 0 : (int32_t)gold;
+        if (!cg_login_network_send_status_mask(network, slot, walk_signed_value(UINT32_C(0x88000000)),
+                                                actions->state->status)) result = 0;
+    }
+    return result;
+}
+
+static int npc_event_find_inventory_slot(cg_character_pool *pool, int number, int id, int first)
+{
+    const cg_character_runtime *owner = cg_character_pool_get(pool, number);
+    int limit;
+
+    if (owner == NULL) return -1;
+    limit = owner->state.integers[32];
+    if (limit < 0 || (size_t)limit > owner->inventory_count) return -1;
+    for (int i = first; i < limit; ++i) {
+        const cg_character_inventory_entry *entry = cg_character_pool_inventory_item(pool, number, 0, i);
+
+        if (entry != NULL && entry->item.fields[0] == id) return i;
+    }
+    return -1;
+}
+
+static int npc_event_compare(const char *text, int64_t actual)
+{
+    char operation = *text;
+    int inclusive;
+    int32_t expected;
+
+    if (operation != '=' && operation != '!' && operation != '>' && operation != '<') return -1;
+    ++text;
+    inclusive = *text == '=';
+    if (inclusive) ++text;
+    else if (operation == '=' || operation == '!') return -1;
+    if (!npc_event_read_integer(&text, &expected) || *text != '\0') return -1;
+    if (operation == '=') return actual == expected;
+    if (operation == '!') return actual != expected;
+    if (operation == '>') return actual > expected || (inclusive && actual == expected);
+    return actual < expected || (inclusive && actual == expected);
+}
+
+static int npc_event_is_drug_dish(const cg_character_inventory_entry *entry)
+{
+    return entry != NULL && (entry->item.fields[3] == 23 || entry->item.fields[3] == 43);
+}
+
+static int npc_event_inventory_value(const cg_login_network *network, const char **argument,
+                                      cg_character_pool *pool, int number, int32_t *out)
+{
+    const cg_login_inventory_action_context *actions = network->inventory_actions;
+    const char *text = *argument;
+    const cg_character_runtime *owner = cg_character_pool_get(pool, number);
+    int32_t id = -1;
+    int bank = strncmp(text, "bankitem", 8) == 0;
+    int backpack = strncmp(text, "hitem", 5) == 0;
+    int space = strncmp(text, "itemspace", 9) == 0;
+    int identified = -1;
+    int limit;
+    uint32_t actual = 0;
+
+    if (owner == NULL) return -1;
+    if (space) text += 9;
+    else {
+        if (strncmp(text, "leak0item", 9) == 0 || strncmp(text, "leak1item", 9) == 0) {
+            identified = text[4] - '0';
+            text += 9;
+        } else text += bank ? 8 : backpack ? 5 : 4;
+        if (*text == '_') ++text;
+        if (!npc_event_read_integer(&text, &id)) return -1;
+    }
+    if (bank) {
+        if (owner->bank_inventory_count > INT_MAX) return -1;
+        limit = owner->state.integers[244];
+        if (limit < 0) limit = 0;
+        if ((size_t)limit > owner->bank_inventory_count) limit = (int)owner->bank_inventory_count;
+    } else if (space) {
+        if (actions == NULL || actions->selection == NULL) return -1;
+        limit = owner->state.integers[32];
+        if (limit > actions->selection->maximum_items) limit = actions->selection->maximum_items;
+    } else {
+        if (actions == NULL || actions->selection == NULL) return -1;
+        limit = actions->selection->maximum_items;
+    }
+    for (int slot = bank || (!backpack && !space) ? 0 : 8; slot < limit; ++slot) {
+        const cg_character_inventory_entry *entry = cg_character_pool_inventory_item(pool, number, bank, slot);
+
+        if (space) actual += entry != NULL;
+        else if (entry != NULL && entry->item.fields[0] == id &&
+                 (identified < 0 || (identified == 0 ? entry->item.fields[63] != 1 : entry->item.fields[63] != 0))) {
+            actual += bank ? 1u : (uint32_t)entry->item.fields[9];
+        }
+    }
+    if (space) actual = (uint32_t)limit - 8u - actual;
+    *argument = text;
+    *out = walk_signed_value(actual);
+    return 1;
+}
+
+static int npc_event_inventory_condition(const cg_login_network *network, const char *text,
+                                          cg_character_pool *pool, int number)
+{
+    int32_t actual;
+
+    if (npc_event_inventory_value(network, &text, pool, number, &actual) != 1) return -1;
+    return npc_event_compare(text, actual);
+}
+
+static int npc_event_has_item(const cg_login_network *network, const char *argument,
+                              cg_character_pool *pool, int number, int equipped, int identified)
+{
+    const cg_character_runtime *owner = cg_character_pool_get(pool, number);
+    const cg_login_inventory_action_context *actions = network->inventory_actions;
+    const char *comparison = argument;
+    int32_t id;
+    int limit;
+
+    if (owner == NULL || actions == NULL || actions->selection == NULL ||
+        (strncmp(argument, "==", 2) != 0 && strncmp(argument, "!=", 2) != 0)) return -1;
+    argument += 2;
+    if (!npc_event_read_integer(&argument, &id) || *argument != '\0') return -1;
+    limit = equipped ? 8 : actions->selection->maximum_items;
+    for (int slot = 0; slot < limit; ++slot) {
+        const cg_character_inventory_entry *entry = cg_character_pool_inventory_item(pool, number, 0, slot);
+
+        if (entry != NULL && entry->item.fields[0] == id &&
+            (identified < 0 || (identified == 0 ? entry->item.fields[63] != 1 : entry->item.fields[63] != 0))) {
+            return npc_event_compare(comparison, id);
+        }
+    }
+    return equipped || identified == 1 ? npc_event_compare(comparison, -1) : 0;
+}
+
+static int npc_event_check_real_time(const char **argument, uint32_t now, int32_t *out)
+{
+    static const char separators[] = "//,::";
+    const char *text = *argument;
+    int32_t values[6];
+    struct tm date = {0};
+    time_t threshold;
+
+    for (size_t i = 0; i < 6; ++i) {
+        if (!npc_event_read_integer(&text, &values[i])) return 0;
+        if (i < 5 && *text++ != separators[i]) return 0;
+    }
+    date.tm_year = walk_signed_value((uint32_t)values[0] - 1900u);
+    date.tm_mon = walk_signed_value((uint32_t)values[1] - 1u);
+    date.tm_mday = values[2];
+    date.tm_hour = values[3];
+    date.tm_min = values[4];
+    date.tm_sec = values[5];
+    threshold = mktime(&date);
+    *argument = text;
+    *out = threshold == 0 ? 2 : (int64_t)now >= (int64_t)threshold;
+    return 1;
+}
+
+static const struct {
+    const char *name;
+    size_t length;
+    int field;
+} character_conditions[] = {
+    {"floor", 5, 4},
+    {"xpos", 4, 5},
+    {"ypos", 4, 6},
+    {"level", 5, 8},
+    {"lp", 2, 9},
+    {"fp", 2, 10},
+    {"gold", 4, 54},
+    {"fame", 4, 61},
+    {"bbimage", 7, 2},
+    {"bimage", 6, 1},
+    {"imagetype", 9, 43},
+    {"jobancestry", 11, 52},
+    {"jobrank", 7, 51},
+    {"job", 3, 50},
+    {"charm", 5, 60},
+    {"luck", 4, 16},
+    {"houseid", 7, 258},
+    {"trueimage", 9, 262},
+    {"maxlp", 5, -1},
+    {"maxfp", 5, -2},
+    {"metamocount", 11, -3},
+    {"trialflg", 8, -4}
+};
+
+static int32_t npc_event_character_value(const cg_character_runtime *owner, int field)
+{
+    if (field == -1) return owner->status.values[0];
+    if (field == -2) return owner->status.values[1];
+    if (field == -3) return owner->work_8a8;
+    if (field == -4) return owner->trial;
+    return owner->state.integers[field];
+}
+
+static int npc_event_runtime_value(const cg_character_runtime *owner, const cg_character_runtime *npc,
+                                   int item_slot, uint32_t now, const char **argument, int32_t *out)
+{
+    const char *text = *argument;
+
+    if (strncmp(text, "albumitemflg", 12) == 0 || strncmp(text, "getalbumflgtotal", 16) == 0) {
+        *out = 0;
+        *argument = text + (text[0] == 'a' ? 12 : 16);
+    } else if (strncmp(text, "sex", 3) == 0) {
+        uint32_t image;
+
+        if (owner == NULL) return -1;
+        image = (uint32_t)owner->state.integers[2];
+        *out = image - 100000u < 174u || image - 105000u < 174u || image - 106000u < 174u;
+        *argument = text + 3;
+    } else if (strncmp(text, "houselimit", 10) == 0) {
+        if (owner == NULL) return -1;
+        *out = walk_signed_value((uint32_t)owner->state.integers[259] - now);
+        *argument = text + 10;
+    } else if (strncmp(text, "visitor", 7) == 0) {
+        if (item_slot >= 0 || npc == NULL) return -1;
+        *out = npc->state.integers[10];
+        *argument = text + 7;
+    } else if (strncmp(text, "globaltimer", 11) == 0) {
+        int timer = text[11] - 'a';
+
+        if (item_slot >= 0 || npc == NULL || timer < 0 || timer > 1) return -1;
+        *out = walk_signed_value(now - npc->npc_timer_origin[timer]);
+        *argument = text + 12;
+    } else {
+        return 0;
+    }
+    return 1;
+}
+
+static int32_t npc_event_fever_value(const cg_character_runtime *owner, uint32_t now, int active)
+{
+    int32_t remaining = walk_signed_value((uint32_t)owner->fever_deadline - now);
+
+    if (active) return owner->fever_deadline != 0 && remaining > 0;
+    if (owner->fever_deadline == 0) remaining = owner->state.integers[257];
+    return remaining < 0 ? 0 : remaining;
+}
+
+static int npc_event_skill_count(const cg_character_runtime *owner, const char **argument, int32_t *out)
+{
+    const char *text = *argument;
+    int32_t id;
+    int32_t count = 0;
+
+    if (*text == '_') ++text;
+    if (owner == NULL || !npc_event_read_integer(&text, &id) ||
+        owner->skill_count > INT_MAX || (owner->skill_count != 0 && owner->skills == NULL)) return 0;
+    for (size_t slot = 0; slot < owner->skill_count; ++slot) {
+        if (owner->skills[slot].id == id) ++count;
+    }
+    *argument = text;
+    *out = count;
+    return 1;
+}
+
+static int npc_event_skill_level(const cg_character_runtime *owner, const char **argument, int32_t *out)
+{
+    const char *text = *argument;
+    int32_t id;
+
+    if (*text == '_') ++text;
+    if (owner == NULL || !npc_event_read_integer(&text, &id) ||
+        (owner->skill_count != 0 && owner->skills == NULL)) return 0;
+    *out = 0;
+    for (size_t slot = 0; slot < owner->skill_count; ++slot) {
+        if (owner->skills[slot].id != -1 && owner->skills[slot].id == id) {
+            *out = owner->skills[slot].level;
+            break;
+        }
+    }
+    *argument = text;
+    return 1;
+}
+
+static int npc_event_guild_member(const cg_login_network *network, const cg_character_runtime *owner)
+{
+    const cg_guild *guild;
+
+    if (owner->state.guild_id == -1) return 0;
+    guild = cg_guild_find(network->guilds, owner->state.guild_id);
+    if (guild == NULL) return 0;
+    return guild->registration == owner->state.integers[49] && strcmp(guild->cdkey, owner->state.cdkey) == 0 ? 1 : 2;
+}
+
+static int npc_event_rank(const cg_login_network *network, int job)
+{
+    const cg_job_ancestry_table *table = network->npc_job_ancestry;
+
+    if (table == NULL || (table->count != 0 && table->entries == NULL)) return 0;
+    for (size_t i = 0; i < table->count; ++i) {
+        for (int rank = 1; rank <= 7; ++rank) {
+            if (table->entries[i].fields[rank] == job) return rank;
+        }
+    }
+    return 0;
+}
+
+static int npc_event_stack_space(const cg_login_network *network, cg_character_pool *pool,
+                                   int number, int id, int32_t *out)
+{
+    const cg_login_inventory_action_context *actions = network->inventory_actions;
+    const cg_character_item_factory *factory;
+    const cg_item_template *definition;
+    uint32_t available = 0;
+
+    if (cg_character_pool_get(pool, number) == NULL || actions == NULL || actions->selection == NULL ||
+        actions->selection->item_factory == NULL) return 0;
+    factory = actions->selection->item_factory;
+    definition = cg_item_template_find(factory->templates, id);
+    if (definition != NULL && definition->fields[10] >= 2) {
+        for (int slot = 8; slot < actions->selection->maximum_items; ++slot) {
+            const cg_character_inventory_entry *entry = cg_character_pool_inventory_item(pool, number, 0, slot);
+
+            if (entry == NULL) available += (uint32_t)definition->fields[10];
+            else if (entry->item.fields[0] == id && entry->item.fields[63] != 0) {
+                available += (uint32_t)definition->fields[10] - (uint32_t)entry->item.fields[9];
+            }
+        }
+    }
+    *out = walk_signed_value(available);
+    return 1;
+}
+
+static int npc_event_item_value(const cg_login_network *network, cg_character_pool *pool,
+                                  int number, uint32_t now, const char **argument, int32_t *out)
+{
+    const cg_login_inventory_action_context *actions = network->inventory_actions;
+    const cg_character_inventory_entry *entry = NULL;
+    const char *text = *argument;
+    int age = strncmp(text, "itemcreatetime", 14) == 0;
+    int percent = strncmp(text, "itemdurper", 10) == 0;
+    int32_t id;
+
+    if (!age && !percent && strncmp(text, "itemdur", 7) != 0) return 0;
+    text += age ? 14 : percent ? 10 : 7;
+    if (*text == '_') ++text;
+    if (!npc_event_read_integer(&text, &id) ||
+        cg_character_pool_get(pool, number) == NULL || actions == NULL || actions->selection == NULL) return -1;
+    for (int slot = 0; slot < actions->selection->maximum_items; ++slot) {
+        entry = cg_character_pool_inventory_item(pool, number, 0, slot);
+        if (entry != NULL && entry->item.fields[0] == id) break;
+        entry = NULL;
+    }
+    *argument = text;
+    *out = 0;
+    if (entry == NULL) return 1;
+    if (age) {
+        *out = walk_signed_value(now - (uint32_t)entry->item.fields[67]) / 60;
+    } else if (percent) {
+        int32_t scaled = walk_signed_value((uint32_t)entry->item.fields[65] * 100u);
+        int32_t maximum = entry->item.fields[13];
+
+        if (maximum == 0) return -1;
+        *out = walk_signed_value((uint32_t)((int64_t)scaled / maximum));
+    } else {
+        *out = entry->item.fields[65];
+    }
+    return 1;
+}
+
+static int npc_event_find_stamp_slot(const cg_login_network *network, cg_character_pool *pool,
+                                       int number, int id)
+{
+    const cg_login_inventory_action_context *actions = network->inventory_actions;
+
+    if (cg_character_pool_get(pool, number) == NULL || actions == NULL || actions->selection == NULL) return -1;
+    for (int slot = 8; slot < actions->selection->maximum_items; ++slot) {
+        const cg_character_inventory_entry *entry = cg_character_pool_inventory_item(pool, number, 0, slot);
+
+        if (entry != NULL && entry->item.fields[0] == id) return slot;
+    }
+    return -1;
+}
+
+static int npc_event_stamp_value(const cg_login_network *network, cg_character_pool *pool,
+                                   int number, const char **argument, int32_t *out)
+{
+    const char *text = *argument;
+    const cg_character_inventory_entry *entry;
+    int32_t id;
+    int slot;
+
+    if (*text == '_') ++text;
+    if (!npc_event_read_integer(&text, &id) ||
+        cg_character_pool_get(pool, number) == NULL) return 0;
+    slot = npc_event_find_stamp_slot(network, pool, number, (int32_t)id);
+    entry = slot < 0 ? NULL : cg_character_pool_inventory_item(pool, number, 0, slot);
+    *out = entry == NULL ? -1 : entry->item.fields[71];
+    *argument = text;
+    return 1;
+}
+
+static int npc_event_party_flag_value(const cg_login_network *network, cg_character_pool *pool,
+                                        int number, const char **argument, int32_t *out)
+{
+    const char *text = *argument;
+
+    if (strncmp(text, "gaglobalflag", 12) == 0) {
+        int members[5];
+        int flag;
+        int count;
+        int actual = 0;
+
+        text += 12;
+        if (!itemshop2_read_number(&text, &flag) || flag > 512) return -1;
+        count = cg_character_pool_party_members(pool, number, members);
+        if (count < 0) return -1;
+        for (int i = 0; i < count && !actual; ++i) {
+            const cg_character_runtime *member = cg_character_pool_get(pool, members[i]);
+
+            if (member == NULL) continue;
+            if (flag < 512) actual = (int)((member->state.global_flags[flag / 32] >> (flag % 32)) & 1u);
+            else {
+                /* The native unchecked word 16 aliases LocalFlag0. */
+                for (size_t j = 0; j < network->count; ++j) {
+                    const cg_login_connection *peer = network->connections + j;
+
+                    if (peer->character_pool == pool && peer->character_number == member->number &&
+                        peer->loaded_character == member->source && peer->world_character == &member->state) {
+                        actual = (int)(peer->event_local_flags[0] & 1u);
+                        break;
+                    }
+                }
+            }
+        }
+        *argument = text;
+        *out = actual;
+        return 1;
+    }
+    if (strncmp(text, "pgflag", 6) == 0) {
+        int members[5];
+        int flag;
+        int selected;
+        int count;
+        int actual = 0;
+
+        text += 6;
+        if (!itemshop2_read_number(&text, &flag) || flag > 512 || *text++ != ',' ||
+            !itemshop2_read_number(&text, &selected)) return -1;
+        count = cg_character_pool_party_members(pool, number, members);
+        if (count < 0) return -1;
+        if (selected > count) actual = -1;
+        else if (flag < 512) {
+            int first = selected == 0 ? 0 : selected - 1;
+            int end = selected == 0 ? count : selected;
+
+            for (int i = first; i < end; ++i) {
+                const cg_character_runtime *member = cg_character_pool_get(pool, members[i]);
+
+                if (member != NULL && ((member->state.global_flags[flag / 32] >> (flag % 32)) & 1u) != 0) {
+                    actual = 1;
+                    break;
+                }
+            }
+        }
+        *argument = text;
+        *out = actual;
+        return 1;
+    }
+    if (strncmp(text, "pallgflag", 9) == 0) {
+        int members[5];
+        int flag;
+        int count;
+        uint32_t mask;
+
+        text += 9;
+        if (!itemshop2_read_number(&text, &flag) || flag > 512) return -1;
+        count = cg_character_pool_party_members(pool, number, members);
+        if (count < 0) return -1;
+        mask = UINT32_C(1) << (flag % 32);
+        for (int i = 0; i < count; ++i) {
+            const cg_character_runtime *member = cg_character_pool_get(pool, members[i]);
+
+            if (member == NULL || flag == 512 || (member->state.global_flags[flag / 32] & mask) == 0) {
+                *argument = text;
+                *out = 0;
+                return 1;
+            }
+        }
+        *argument = text;
+        *out = 1;
+        return 1;
+    }
+    return 0;
+}
+
+static int npc_event_ship_value(const cg_login_network *network, const char **argument, int32_t *out)
+{
+    const cg_world_map_service *world = network->world;
+    const cg_ship_runtime *ship;
+    const char *text = *argument;
+    int down = strncmp(text, "shipchardown", 12) == 0;
+    int take = strncmp(text, "shipchartake", 12) == 0;
+    int32_t id;
+    int32_t harbor = 0;
+
+    if (!down && !take && strncmp(text, "shipgetstoptime", 15) != 0) return 0;
+    text += down || take ? 12 : 15;
+    if (!npc_event_read_integer(&text, &id)) return -1;
+    if (take) {
+        if (*text++ != ',' || !npc_event_read_integer(&text, &harbor)) return -1;
+    }
+    ship = world == NULL || world->ship_runtime == NULL ? NULL :
+        world->ship_runtime(world->ship_context, (int32_t)id);
+    *argument = text;
+    if (down || take) {
+        *out = ship != NULL && ship->state == 1 &&
+            (take ? ship->current_harbor == harbor :
+             cg_harbor_find(network->npc_harbors, ship->current_harbor) != NULL);
+    } else {
+        const cg_ship_route *route = world == NULL || world->ship_route == NULL ? NULL :
+            world->ship_route(world->ship_context, (int32_t)id);
+        uint32_t remaining;
+
+        *out = -1;
+        if (ship == NULL || route == NULL || route->count == 0 || route->count > 5 ||
+            ship->current_stop >= route->count) return 1;
+        if (ship->state == 1 && ship->current_harbor == route->stops[ship->current_stop].harbor_id) {
+            *out = 0;
+            return 1;
+        }
+        remaining = (uint32_t)ship->deadline - (uint32_t)network->current_time;
+        if (ship->state == 1) remaining += (uint32_t)route->stops[ship->current_stop].travel_time + 15u;
+        else if (ship->state == 2) remaining += 15u;
+        else if (ship->state != 3) remaining = 0;
+        *out = walk_signed_value(remaining);
+    }
+    return 1;
+}
+
+static int npc_event_party_item_value(const cg_login_network *network, cg_character_pool *pool,
+                                        int number, const char **argument, int32_t *out)
+{
+    const cg_login_inventory_action_context *actions = network->inventory_actions;
+    const char *text = *argument;
+    int equipment = text[1] == 'e';
+    int backpack = text[1] == 'h';
+    int32_t id;
+    int members[5];
+    int member;
+    int count;
+    int first_member;
+    int limit;
+    uint32_t quantity = 0;
+
+    text += equipment ? 10 : backpack ? 6 : 5;
+    if (*text == '_') ++text;
+    if (!npc_event_read_integer(&text, &id) ||
+        actions == NULL || actions->selection == NULL) return 0;
+    if (*text++ != ',' || !itemshop2_read_number(&text, &member)) return 0;
+    count = cg_character_pool_party_members(pool, number, members);
+    if (count < 0) return 0;
+    *argument = text;
+    if (member > count) {
+        *out = -1;
+        return 1;
+    }
+    first_member = member == 0 ? 0 : member - 1;
+    if (member != 0) count = member;
+    limit = equipment ? 8 : actions->selection->maximum_items;
+    for (int i = first_member; i < count; ++i) {
+        for (int slot = backpack ? 8 : 0; slot < limit; ++slot) {
+            const cg_character_inventory_entry *entry = cg_character_pool_inventory_item(pool, members[i], 0, slot);
+
+            if (entry != NULL && entry->item.fields[0] == id) quantity += (uint32_t)entry->item.fields[9];
+        }
+    }
+    *out = walk_signed_value(quantity);
+    return 1;
+}
+
+static int npc_event_party_all_item(const cg_login_network *network, cg_character_pool *pool,
+                                      int number, const char **argument, int32_t *out)
+{
+    const cg_login_inventory_action_context *actions = network->inventory_actions;
+    const char *text = *argument;
+    int32_t id;
+    int members[5];
+    int count;
+
+    if (*text == '_') ++text;
+    if (!npc_event_read_integer(&text, &id) ||
+        actions == NULL || actions->selection == NULL) return 0;
+    count = cg_character_pool_party_members(pool, number, members);
+    if (count < 0) return 0;
+    *argument = text;
+    *out = 1;
+    for (int i = 0; i < count; ++i) {
+        int found = 0;
+
+        for (int slot = 0; slot < actions->selection->maximum_items; ++slot) {
+            const cg_character_inventory_entry *entry = cg_character_pool_inventory_item(pool, members[i], 0, slot);
+
+            if (entry != NULL && entry->item.fields[0] == id) {
+                found = 1;
+                break;
+            }
+        }
+        if (!found) {
+            *out = 0;
+            break;
+        }
+    }
+    return 1;
+}
+
+static size_t npc_event_title_values(const cg_character_runtime *owner, int32_t values[48])
+{
+    size_t count = 0;
+
+    for (size_t i = 0; i < sizeof(owner->titles) / sizeof(owner->titles[0]); ++i) {
+        if (owner->titles[i].id != -1) values[count++] = owner->titles[i].id;
+    }
+    return count;
+}
+
+static int npc_event_pet_levels(cg_character_pool *pool, int number, const char **argument,
+                                  int32_t levels[5], size_t *count)
+{
+    const cg_character_runtime *owner = cg_character_pool_get(pool, number);
+    const char *text = *argument;
+    int32_t id;
+
+    if (*text == '_') ++text;
+    if (owner == NULL || !owner->pets_loaded || !npc_event_read_integer(&text, &id)) return 0;
+    *count = 0;
+    for (int slot = 0; slot < 5; ++slot) {
+        const cg_character_pet_slot *pet = cg_character_pool_pet(pool, number, 0, slot);
+
+        if (pet != NULL && pet->pet.fields[69] == id) levels[(*count)++] = pet->pet.fields[8];
+    }
+    *argument = text;
+    return 1;
+}
+
+static int npc_event_pet_space(cg_character_pool *pool, int number)
+{
+    const cg_character_runtime *owner = cg_character_pool_get(pool, number);
+    int free_slots = 0;
+
+    if (owner == NULL || !owner->pets_loaded) return -1;
+    for (int slot = 0; slot < 5; ++slot) {
+        if (cg_character_pool_pet(pool, number, 0, slot) == NULL) ++free_slots;
+    }
+    return free_slots;
+}
+
+static int npc_event_drug_dish_count(const cg_login_network *network, cg_character_pool *pool,
+                                       int number, int32_t *out)
+{
+    const cg_login_inventory_action_context *actions = network->inventory_actions;
+    uint32_t quantity = 0;
+
+    if (cg_character_pool_get(pool, number) == NULL || actions == NULL || actions->selection == NULL) return 0;
+    for (int slot = 8; slot < actions->selection->maximum_items; ++slot) {
+        const cg_character_inventory_entry *entry = cg_character_pool_inventory_item(pool, number, 0, slot);
+
+        if (npc_event_is_drug_dish(entry)) quantity += (uint32_t)entry->item.fields[9];
+    }
+    *out = walk_signed_value(quantity);
+    return 1;
+}
+
+static int npc_event_has_item_category(const cg_login_network *network, cg_character_pool *pool,
+                                      int number, int category)
+{
+    const cg_login_inventory_action_context *actions = network->inventory_actions;
+
+    if (cg_character_pool_get(pool, number) == NULL || actions == NULL || actions->selection == NULL) return -1;
+    for (int slot = 0; slot < actions->selection->maximum_items; ++slot) {
+        const cg_character_inventory_entry *entry = cg_character_pool_inventory_item(pool, number, 0, slot);
+
+        if (entry != NULL && (uint32_t)entry->item.fields[3] < 62u && entry->item.fields[3] == category) return 1;
+    }
+    return 0;
+}
+
+static int npc_event_weapon(cg_character_pool *pool, int number)
+{
+    for (int slot = 2; slot <= 3; ++slot) {
+        const cg_character_inventory_entry *entry = cg_character_pool_inventory_item(pool, number, 0, slot);
+
+        if (entry != NULL && (uint32_t)entry->item.fields[3] < 7u) return entry->item.fields[3];
+    }
+    return 7;
+}
+
+static const char *const npc_event_player_fields[263] = {
+    "whichtype", "baseimagenumber", "basebaseimagenumber", "mapid", "floor", "x",
+    "y", "dir", "lv", "hp", "forcepoint", "vital",
+    "str", "tough", "quick", "magic", "luck", "tribe",
+    "attribearth", "attribwater", "attribfire", "attribwind", "poison", "sleep",
+    "stone", "drunk", "confusion", "amnesia", "critical", "counter",
+    "hitrate", "avoid", "itemlimit", "haveskilllimit", "deadcount", "damagecount",
+    "killpetcount", "lasttimesetluck", "injury", "walkinterval", "loopinterval", "exp",
+    "leveluppoint", "imagetype", "namecolor", "allocpoint", "eattime", "thankflower",
+    "dataplacenumber", "registnumber", "job", "jobrank", "jobancestry", "faceimagenumber",
+    "gold", "crystal", "poolgold", "stamina", "dex", "intelligence",
+    "charm", "fame", "equiptitle", "savepoint", "defaultpet", "chatvolume",
+    "helppoint", "logincount", "talkcount", "getpetcount", "sendmailcount", "mergeitemcount",
+    "walkcount", "deadpetcount", "resurrectpetcount", "healpetcount", "capturecount", "otherflg",
+    "famegetvalue", "famegettime", "fameautodowntime", "sicklevel", "renewalflg", "endevent1",
+    "endevent2", "endevent3", "endevent4", "endevent5", "endevent6", "endevent7",
+    "endevent8", "endevent9", "endevent10", "endevent11", "endevent12", "endevent13",
+    "endevent14", "endevent15", "endevent16", "endevent17", "endevent18", "endevent19",
+    "endevent20", "endevent21", "endevent22", "endevent23", "endevent24", "endevent25",
+    "endevent26", "endevent27", "endevent28", "endevent29", "endevent30", "endevent31",
+    "endevent32", "nowevent1", "nowevent2", "nowevent3", "nowevent4", "nowevent5",
+    "nowevent6", "nowevent7", "nowevent8", "nowevent9", "nowevent10", "nowevent11",
+    "nowevent12", "nowevent13", "nowevent14", "nowevent15", "nowevent16", "nowevent17",
+    "nowevent18", "nowevent19", "nowevent20", "nowevent21", "nowevent22", "nowevent23",
+    "nowevent24", "nowevent25", "nowevent26", "nowevent27", "nowevent28", "nowevent29",
+    "nowevent30", "nowevent31", "nowevent32", "recipe1", "recipe2", "recipe3",
+    "recipe4", "recipe5", "recipe6", "recipe7", "recipe8", "recipe9",
+    "recipe10", "recipe11", "recipe12", "recipe13", "recipe14", "recipe15",
+    "recipe16", "recipe17", "recipe18", "recipe19", "recipe20", "recipe21",
+    "recipe22", "recipe23", "recipe24", "recipe25", "recipe26", "recipe27",
+    "recipe28", "recipe29", "recipe30", "recipe31", "recipe32", "recipe33",
+    "recipe34", "recipe35", "recipe36", "recipe37", "recipe38", "recipe39",
+    "recipe40", "recipe41", "recipe42", "recipe43", "recipe44", "recipe45",
+    "recipe46", "recipe47", "recipe48", "recipe49", "recipe50", "recipe51",
+    "recipe52", "recipe53", "recipe54", "recipe55", "recipe56", "recipe57",
+    "recipe58", "recipe59", "recipe60", "recipe61", "recipe62", "recipe63",
+    "recipe64", "album1", "album2", "album3", "album4", "album5",
+    "album6", "album7", "album8", "album9", "album10", "album11",
+    "album12", "album13", "album14", "album15", "album16", "album17",
+    "album18", "album19", "album20", "album21", "album22", "album23",
+    "album24", "album25", "album26", "album27", "album28", "album29",
+    "album30", "album31", "album32", "maxpoolpethavelimit", "maxpoolitemhavelimit", "duelpoint",
+    "popupnamecolor", "position", "debugger", "dungeonclr1", "dungeonclr2", "dungeonclr3",
+    "lastsavetime", "rankdownflg", "penalty", "loginpoint", "feverresettime", "feverhavetime",
+    "houseid", "houselimit", "timeoutdungeonid", "timeoutservernumber", "originalimagenumber"
+};
+
+static const char *const npc_event_pet_fields[48] = {
+    "whichtype", "baseimagenumber", "basebaseimagenumber", "mapid", "floor", "x",
+    "y", "dir", "lv", "hp", "forcepoint", "vital",
+    "str", "tough", "quick", "magic", "luck", "tribe",
+    "attribearth", "attribwater", "attribfire", "attribwind", "poison", "sleep",
+    "stone", "drunk", "confusion", "amnesia", "critical", "counter",
+    "hitrate", "avoid", "itemlimit", "haveskilllimit", "deadcount", "damagecount",
+    "killpetcount", "lasttimesetluck", "injury", "walkinterval", "loopinterval", "exp",
+    "leveluppoint", "imagetype", "namecolor", "allocpoint", "eattime", "thankflower"
+};
+
+static const char *const npc_event_item_fields[76] = {
+    "id", "baseimagenumber", "cost", "type", "otherflg", "equipbothhand",
+    "ableusefield", "ableusebattle", "target", "remain", "maxremain", "level",
+    "basefailedprob", "maxdurability", "attacknum_min", "attacknum_max", "ableeffectbetweenhave", "modifymodflg",
+    "modifyattack", "modifydefence", "modifyagility", "modifymagic", "modifyrecovery", "modifycritical",
+    "modifycounter", "modifyhitrate", "modifyavoid", "modifyhp", "modifyforcepoint", "modifyluck",
+    "modifycharisma", "modifycharm", "modifyattrib", "modifyattrib2", "modifyattribvalue", "modifyattribvalue2",
+    "modifystamina", "modifydex", "modifyintelligence", "poison", "sleep", "stone",
+    "drunk", "confusion", "amnesia", "specialeffect", "specialeffectvalue", "specialeffectvalue2",
+    "material_weapon", "material_armour", "material_accessory", "useaction", "dropatlogout", "vanishatdrop",
+    "canpetmail", "rss", "cansell", "explanation1", "explanation2", "leakedprob",
+    "rare_flg", "inbox_flg", "puttime", "leaklevel", "mergeflg", "durability",
+    "sellunit", "createtime", "var1", "var2", "var3", "var4",
+    "adm", "housex", "housey", "monsterattrib"
+};
+
+static int npc_event_get_field(cg_login_network *network, const cg_login_connection *connection,
+                                const char *text, int kind)
+{
+    const char *const *fields = kind == 0 ? npc_event_player_fields :
+                                kind == 1 ? npc_event_pet_fields : npc_event_item_fields;
+    size_t count = kind == 0 ? 263 : kind == 1 ? 48 : 76;
+    size_t name_length = strcspn(text, ",=+-*/!<>");
+    const char *comparison = text + name_length;
+    cg_character_pool *pool = connection->character_pool;
+    const cg_character_runtime *owner = cg_character_pool_get(pool, connection->character_number);
+    const cg_character_pet_slot *pet = NULL;
+    const cg_character_inventory_entry *item = NULL;
+    size_t field;
+    int result;
+
+    if (owner == NULL || owner->state.integers[0] != 1) return 0;
+    if (kind == 1) pet = cg_character_pool_pet(pool, owner->number, 0, 0);
+    else if (kind == 2) item = cg_character_pool_inventory_item(pool, owner->number, 0, 8);
+    if ((kind == 1 && pet == NULL) || (kind == 2 && item == NULL)) {
+        const cg_localized_messages *messages = NULL;
+        const cg_login_inventory_action_context *actions = network->inventory_actions;
+        char packet[1024];
+        size_t length;
+
+        if (kind == 1 && network->pet_actions != NULL) messages = network->pet_actions->messages;
+        else if (actions != NULL && actions->state != NULL && actions->state->inventory != NULL &&
+                 actions->state->inventory->effects != NULL) messages = actions->state->inventory->effects->messages;
+        if (owner->work_4148 == 0 && cg_world_protocol_zd(cg_localized_message_get(messages, kind == 1 ? 565 : 568),
+                                                       packet, sizeof(packet), &length)) {
+            cg_login_network_emit(network, (int)(connection - network->connections), packet, length);
+        }
+        return 0;
+    }
+    if (name_length == 0) return 0;
+    for (field = 0; field < count; ++field) {
+        if (strlen(fields[field]) == name_length && memcmp(text, fields[field], name_length) == 0) break;
+    }
+    if (field == count) return 0;
+    if (*comparison == ',') ++comparison;
+    result = npc_event_compare(comparison, kind == 0 ? owner->state.integers[field] :
+                              kind == 1 ? pet->pet.fields[field] : item->item.fields[field]);
+    return result < 0 ? 0 : result;
+}
+
+static int npc_event_now_time(uint32_t now)
+{
+    uint32_t time = (((now + UINT32_C(0xc517fa19)) % UINT32_C(0x278d00)) %
+                     UINT32_C(0x34bc0)) % UINT32_C(0x1c20);
+
+    if (time < 1200u || time >= 5700u) return 3;
+    if (time < 2100u) return 0;
+    return time < 4800u ? 1 : 2;
+}
+
+static void game_npc_event_tick_pool(cg_login_network *network, cg_character_pool *pool)
+{
+    size_t capacity = cg_character_pool_capacity(pool);
+
+    for (size_t i = 0; i < capacity; ++i) {
+        cg_character_runtime *npc = cg_character_pool_get(pool, (int)i);
+        int enabled;
+
+        if (npc == NULL || (npc->state.integers[0] != 29 && npc->state.integers[0] != 25) ||
+            npc->npc_definition == NULL) continue;
+        if (npc->npc_battle_respawning) {
+            if (npc->npc_battle_respawn_time > walk_signed_value((uint32_t)network->current_time)) continue;
+            npc->state.integers[1] = npc->npc_battle_respawn_image;
+            npc->state.integers[2] = npc->npc_battle_respawn_image;
+            npc->npc_battle_respawning = 0;
+            broadcast_entry_object(network, npc);
+            continue;
+        }
+        enabled = game_npc_event_enabled(npc->npc_definition, (uint32_t)network->current_time);
+        if (npc->state.integers[9] == enabled) continue;
+        if (enabled) {
+            npc->state.integers[1] = npc->work_804;
+            npc->state.integers[2] = npc->work_804;
+            npc->state.integers[9] = 1;
+            if (npc->state.integers[0] == 29) npc->state.integers[10] = 0;
+            broadcast_entry_object(network, npc);
+        } else {
+            npc->state.integers[1] = 0;
+            npc->state.integers[2] = 0;
+            broadcast_remove_object(network, npc);
+            npc->state.integers[9] = 0;
+        }
+    }
+}
+
+static void game_npc_event_tick(cg_login_network *network)
+{
+    game_npc_event_tick_pool(network, network->npc_world_pool);
+    for (size_t i = 0; i < network->npc_event_pool_count; ++i) {
+        cg_character_pool *pool = network->npc_event_pools[i];
+
+        if (pool != network->npc_world_pool) game_npc_event_tick_pool(network, pool);
+    }
+}
+
+static int npc_event_random_value(const cg_login_network *network, const char **argument, int32_t *out)
+{
+    const char *text = *argument;
+    int32_t value;
+    const cg_login_inventory_action_context *actions = network->inventory_actions;
+    const cg_character_item_factory *factory;
+    int32_t maximum;
+    int minimum;
+    int32_t mode;
+
+    text += 6;
+    if (!npc_event_read_integer(&text, &maximum) || *text++ != ',' ||
+        !npc_event_read_integer(&text, &mode)) return 0;
+    value = 1;
+    if (maximum != 1) {
+        int upper = maximum > 1 ? maximum : 1;
+
+        minimum = maximum > 1 ? 1 : maximum;
+        if (actions == NULL || actions->selection == NULL) return 0;
+        factory = actions->selection->item_factory;
+        if (factory == NULL || factory->random == NULL) return 0;
+        value = factory->random(factory->random_context, minimum, upper);
+        if (value < minimum || value > upper) return 0;
+    }
+    if (mode == 1) {
+        value = walk_signed_value((uint32_t)(value / 2 * 2) + 1u);
+        if (value > maximum) value = walk_signed_value((uint32_t)value - 2u);
+    } else if (mode == 2) {
+        value = value / 2 * 2;
+        if (value <= 0) value += 2;
+    } else if (mode != 0) value = 1;
+    *argument = text;
+    *out = value;
+    return 1;
+}
+
+static int npc_event_test(const char *text, const char *original, const char *chat,
+                                const cg_message_file *messages, cg_character_pool *pool, int number,
+                                uint32_t now, const cg_login_connection *connection, int item_slot,
+                                const cg_character_runtime *npc, cg_login_network *network)
+{
+    int current;
+    int event;
+
+    if (*text == '\0') return 1;
+    for (size_t i = 0; i < sizeof(character_conditions) / sizeof(character_conditions[0]); ++i) {
+        const cg_character_runtime *owner;
+
+        if (strncmp(text, character_conditions[i].name, character_conditions[i].length) != 0) continue;
+        owner = cg_character_pool_get(pool, number);
+        if (owner == NULL) return -1;
+        return npc_event_compare(text + character_conditions[i].length,
+                                 npc_event_character_value(owner, character_conditions[i].field));
+    }
+    if (strncmp(text, "getplayer", 9) == 0) return npc_event_get_field(network, connection, text + 9, 0);
+    if (strncmp(text, "getpet", 6) == 0) return npc_event_get_field(network, connection, text + 6, 1);
+    if (strncmp(text, "getitem", 7) == 0) return npc_event_get_field(network, connection, text + 7, 2);
+    if (strncmp(text, "random", 6) == 0) {
+        int32_t random;
+
+        if (!npc_event_random_value(network, &text, &random)) return -1;
+        return npc_event_compare(text, random);
+    }
+    if (strncmp(text, "guildmember", 11) == 0) {
+        const cg_character_runtime *owner = cg_character_pool_get(pool, number);
+
+        return owner == NULL ? -1 : npc_event_compare(text + 11, npc_event_guild_member(network, owner));
+    }
+    if (strncmp(text, "rank", 4) == 0) {
+        const cg_character_runtime *owner = cg_character_pool_get(pool, number);
+
+        return owner == NULL ? -1 : npc_event_compare(text + 4, npc_event_rank(network, owner->state.integers[50]));
+    }
+    if (strncmp(text, "stackitemspace", 14) == 0) {
+        int32_t id;
+        int32_t available;
+
+        text += 14;
+        if (!npc_event_read_integer(&text, &id) ||
+            !npc_event_stack_space(network, pool, number, id, &available)) return -1;
+        return npc_event_compare(text, available);
+    }
+    if (strncmp(text, "checkitemcategory", 17) == 0) {
+        int32_t category;
+        int actual;
+
+        text += 17;
+        if (!npc_event_read_integer(&text, &category)) return -1;
+        actual = npc_event_has_item_category(network, pool, number, category);
+        return actual < 0 ? -1 : npc_event_compare(text, actual);
+    }
+    if (strncmp(text, "weapon", 6) == 0) {
+        const cg_character_runtime *owner = cg_character_pool_get(pool, number);
+
+        return owner == NULL ? -1 : npc_event_compare(text + 6, npc_event_weapon(pool, number));
+    }
+    if (strncmp(text, "nowtime", 7) == 0) return npc_event_compare(text + 7, npc_event_now_time(now));
+    if (strncmp(text, "havetitle", 9) == 0) {
+        const cg_character_runtime *owner = cg_character_pool_get(pool, number);
+        int32_t values[48];
+        size_t count;
+
+        text += 9;
+        if (owner == NULL || npc_event_compare(text, 0) < 0) return -1;
+        count = npc_event_title_values(owner, values);
+        for (size_t i = 0; i < count; ++i) {
+            if (npc_event_compare(text, values[i]) == 1) return 1;
+        }
+        return 0;
+    }
+    if (strncmp(text, "globaltimer", 11) == 0 || strncmp(text, "visitor", 7) == 0 ||
+        strncmp(text, "houselimit", 10) == 0 || strncmp(text, "sex", 3) == 0 ||
+        strncmp(text, "albumitemflg", 12) == 0 || strncmp(text, "getalbumflgtotal", 16) == 0) {
+        int32_t value;
+
+        if (npc_event_runtime_value(cg_character_pool_get(pool, number), npc, item_slot,
+                                    now, &text, &value) != 1) return -1;
+        return npc_event_compare(text, value);
+    }
+    if (strncmp(text, "drugdish", 8) == 0) {
+        int32_t quantity;
+
+        if (!npc_event_drug_dish_count(network, pool, number, &quantity)) return -1;
+        return npc_event_compare(text + 8, quantity);
+    }
+    if (strncmp(text, "checkrealtime", 13) == 0) {
+        int32_t actual;
+
+        text += 13;
+        if (!npc_event_check_real_time(&text, now, &actual)) return -1;
+        return npc_event_compare(text, actual);
+    }
+    if (strncmp(text, "strcmpchat==", 12) == 0 || strncmp(text, "strcmpchat!=", 12) == 0) {
+        const char *argument = original + 12;
+        const char *expected;
+        int32_t id;
+
+        if (chat == NULL) chat = "";
+        if (strcmp(text + 12, "r") == 0) return (*chat == '\0') != (text[10] == '!');
+        if (!npc_event_read_integer(&argument, &id) || *argument != '\0') return -1;
+        expected = cg_message_file_get(messages, id);
+        if (expected == NULL) return -1;
+        return npc_event_compare(text + 10, strcmp(chat, expected) == 0 ? id : -1);
+    }
+    if (strncmp(text, "strstrchat==", 12) == 0 || strncmp(text, "strstrchat!=", 12) == 0) {
+        const char *argument = text + 12;
+        int32_t id;
+        const char *message;
+
+        if (chat == NULL) chat = "";
+        if (strcmp(text + 12, "r") == 0) return (*chat == '\0') != (text[10] == '!');
+        if (!npc_event_read_integer(&argument, &id) || *argument != '\0') return -1;
+        message = cg_message_file_get(messages, id);
+        if (message == NULL) return -1;
+        return npc_event_compare(text + 10, strstr(message, chat) == NULL ? -1 : id);
+    }
+    if (strncmp(text, "haveitem", 8) == 0) {
+        return npc_event_has_item(network, text + 8, pool, number, 0, -1);
+    }
+    if (strncmp(text, "equipitem", 9) == 0) {
+        return npc_event_has_item(network, text + 9, pool, number, 1, -1);
+    }
+    if (strncmp(text, "haveleak0item", 13) == 0 || strncmp(text, "haveleak1item", 13) == 0) {
+        return npc_event_has_item(network, text + 13, pool, number, 0, text[8] - '0');
+    }
+    if (strncmp(text, "leak0item", 9) == 0 || strncmp(text, "leak1item", 9) == 0) {
+        if (text[9] == '=' || text[9] == '!') {
+            return npc_event_has_item(network, text + 9, pool, number, 0, text[4] - '0');
+        }
+        return npc_event_inventory_condition(network, text, pool, number);
+    }
+    if (strncmp(text, "pequipitem", 10) == 0 || strncmp(text, "phitem", 6) == 0 ||
+        strncmp(text, "pitem", 5) == 0) {
+        int32_t actual;
+
+        if (!npc_event_party_item_value(network, pool, number, &text, &actual)) return -1;
+        return npc_event_compare(text, actual);
+    }
+    if (strncmp(text, "pallitem", 8) == 0) {
+        int32_t actual;
+
+        text += 8;
+        if (!npc_event_party_all_item(network, pool, number, &text, &actual)) return -1;
+        return npc_event_compare(text, actual);
+    }
+    if (strncmp(text, "stampcount", 10) == 0) {
+        int32_t value;
+
+        text += 10;
+        if (!npc_event_stamp_value(network, pool, number, &text, &value)) return -1;
+        return npc_event_compare(text, value);
+    }
+    if (strncmp(text, "itemcreatetime", 14) == 0 || strncmp(text, "itemdur", 7) == 0) {
+        int32_t value;
+
+        if (npc_event_item_value(network, pool, number, now, &text, &value) != 1) return -1;
+        return npc_event_compare(text, value);
+    }
+    if (strncmp(text, "item", 4) == 0 || strncmp(text, "bankitem", 8) == 0 ||
+        strncmp(text, "hitem", 5) == 0) {
+        return npc_event_inventory_condition(network, text, pool, number);
+    }
+    if (strncmp(text, "feverflg", 8) == 0 || strncmp(text, "feversec", 8) == 0) {
+        const cg_character_runtime *owner = cg_character_pool_get(pool, number);
+
+        return owner == NULL ? -1 : npc_event_compare(text + 8, npc_event_fever_value(owner, now, text[5] == 'f'));
+    }
+    if (strncmp(text, "recipeflg", 9) == 0) {
+        const cg_character_runtime *owner = cg_character_pool_get(pool, number);
+        int32_t id;
+
+        text += 9;
+        if (*text == '_') ++text;
+        if (owner == NULL || !npc_event_read_integer(&text, &id)) return -1;
+        return npc_event_compare(text, cg_character_login_has_recipe(&owner->state, id));
+    }
+    if (strncmp(text, "gaglobalflag", 12) == 0 || strncmp(text, "pgflag", 6) == 0 ||
+        strncmp(text, "pallgflag", 9) == 0) {
+        int32_t actual;
+
+        if (npc_event_party_flag_value(network, pool, number, &text, &actual) != 1) return -1;
+        return npc_event_compare(text, actual);
+    }
+    if (strncmp(text, "globalflag", 10) == 0 || strncmp(text, "tglobalflag", 11) == 0) {
+        const cg_character_runtime *owner = cg_character_pool_get(pool, number);
+        const uint32_t *flags;
+        int temporary = text[0] == 't';
+        int flag;
+
+        text += temporary ? 11 : 10;
+        if (owner == NULL || !itemshop2_read_number(&text, &flag) || flag >= (temporary ? 256 : 513)) return -1;
+        flags = temporary ? owner->state.temporary_global_flags : owner->state.global_flags;
+        return npc_event_compare(text, !temporary && flag == 512 ? 0 : (flags[flag / 32] >> (flag % 32)) & 1u);
+    }
+    if (strncmp(text, "localflag", 9) == 0) {
+        int id;
+
+        text += 9;
+        if (!itemshop2_read_number(&text, &id) || id > 256) return -1;
+        return npc_event_compare(text, (connection->event_local_flags[id / 32] >> (id % 32)) & 1u);
+    }
+    if (strncmp(text, "localcount", 10) == 0) {
+        int id;
+        int count;
+
+        text += 10;
+        if (!itemshop2_read_number(&text, &id) || id > 32) return -1;
+        if (id == 32) return npc_event_compare(text, connection->event_local_count32);
+        count = connection->event_local_counts[id];
+        return npc_event_compare(text, count < 128 ? count : count - 256);
+    }
+    if (strncmp(text, "skilllevel", 10) == 0) {
+        const cg_character_runtime *owner = cg_character_pool_get(pool, number);
+        int32_t level;
+
+        text += 10;
+        if (!npc_event_skill_level(owner, &text, &level)) return -1;
+        return npc_event_compare(text, level);
+    }
+    if (strncmp(text, "checkskillslot", 14) == 0) {
+        const cg_character_runtime *owner = cg_character_pool_get(pool, number);
+
+        return owner == NULL ? -1 : npc_event_compare(text + 14, owner->state.integers[33]);
+    }
+    if (strncmp(text, "skill", 5) == 0) {
+        const cg_character_runtime *owner = cg_character_pool_get(pool, number);
+        int32_t count;
+
+        text += 5;
+        if (!npc_event_skill_count(owner, &text, &count)) return -1;
+        return npc_event_compare(text, count);
+    }
+    if (strncmp(text, "petlevel", 8) == 0) {
+        int32_t levels[5];
+        size_t count;
+
+        text += 8;
+        if (!npc_event_pet_levels(pool, number, &text, levels, &count) || npc_event_compare(text, 0) < 0) return -1;
+        for (size_t i = 0; i < count; ++i) {
+            if (npc_event_compare(text, levels[i]) == 1) return 1;
+        }
+        return 0;
+    }
+    if (strncmp(text, "petspace", 8) == 0) {
+        int free_slots = npc_event_pet_space(pool, number);
+
+        return free_slots < 0 ? -1 : npc_event_compare(text + 8, free_slots);
+    }
+    if (strncmp(text, "shipchardown", 12) == 0 || strncmp(text, "shipchartake", 12) == 0 ||
+        strncmp(text, "shipgetstoptime", 15) == 0) {
+        int32_t actual;
+
+        if (npc_event_ship_value(network, &text, &actual) != 1) return -1;
+        return npc_event_compare(text, actual);
+    }
+    if (strncmp(text, "group", 5) == 0) {
+        int members[5];
+        int count = cg_character_pool_party_members(pool, number, members);
+
+        return count < 0 ? -1 : npc_event_compare(text + 5, count);
+    }
+    if (strncmp(text, "endevent", 8) == 0) current = 0;
+    else if (strncmp(text, "nowevent", 8) == 0) current = 1;
+    else return -1;
+    text += 8;
+    if (*text == '_') ++text;
+    if (!itemshop2_read_number(&text, &event) || event >= 1024) return -1;
+    {
+        int value = cg_character_pool_get_event(pool, number, current, event);
+
+        return value < 0 ? -1 : npc_event_compare(text, value);
+    }
+}
+
+static int npc_event_if_operand(const char **text, const cg_character_runtime *owner,
+                                  const cg_login_connection *connection, uint32_t *value,
+                                  const cg_login_network *network, const cg_character_runtime *npc,
+                                  int item_slot)
+{
+    static const struct {
+        const char *name;
+        size_t length;
+        int limit;
+    } indexed[] = {
+        {"localcount", 10, 33}, {"localflag", 9, 257},
+        {"globalflag", 10, 513}, {"tglobalflag", 11, 256},
+        {"endevent", 8, 1024}, {"nowevent", 8, 1024}
+    };
+    const char *cursor = *text;
+    int32_t runtime_value;
+    int runtime_found = npc_event_runtime_value(owner, npc, item_slot,
+        (uint32_t)network->current_time, &cursor, &runtime_value);
+
+    if (runtime_found != 0) {
+        if (runtime_found < 0) return -1;
+        *value = (uint32_t)runtime_value;
+        *text = cursor;
+        return 1;
+    }
+    if (strncmp(cursor, "feverflg", 8) == 0 || strncmp(cursor, "feversec", 8) == 0) {
+        *value = (uint32_t)npc_event_fever_value(owner, (uint32_t)network->current_time, cursor[5] == 'f');
+        *text = cursor + 8;
+        return 1;
+    }
+    if (strncmp(cursor, "recipeflg", 9) == 0) {
+        int32_t id;
+
+        cursor += 9;
+        if (*cursor == '_') ++cursor;
+        if (!npc_event_read_integer(&cursor, &id)) return -1;
+        *value = (uint32_t)cg_character_login_has_recipe(&owner->state, id);
+        *text = cursor;
+        return 1;
+    }
+    if (strncmp(cursor, "skilllevel", 10) == 0) {
+        int32_t level;
+
+        cursor += 10;
+        if (!npc_event_skill_level(owner, &cursor, &level)) return -1;
+        *value = (uint32_t)level;
+        *text = cursor;
+        return 1;
+    }
+    if (strncmp(cursor, "skill", 5) == 0) {
+        int32_t count;
+
+        cursor += 5;
+        if (!npc_event_skill_count(owner, &cursor, &count)) return -1;
+        *value = (uint32_t)count;
+        *text = cursor;
+        return 1;
+    }
+    if (strncmp(cursor, "checkskillslot", 14) == 0) {
+        *value = (uint32_t)owner->state.integers[33];
+        *text = cursor + 14;
+        return 1;
+    }
+    if (strncmp(cursor, "group", 5) == 0) {
+        int members[5];
+        int count = cg_character_pool_party_members(connection->character_pool, owner->number, members);
+
+        if (count < 0) return -1;
+        *value = (uint32_t)count;
+        *text = cursor + 5;
+        return 1;
+    }
+    if (strncmp(cursor, "guildmember", 11) == 0) {
+        *value = (uint32_t)npc_event_guild_member(network, owner);
+        *text = cursor + 11;
+        return 1;
+    }
+    if (strncmp(cursor, "rank", 4) == 0) {
+        *value = (uint32_t)npc_event_rank(network, owner->state.integers[50]);
+        *text = cursor + 4;
+        return 1;
+    }
+    if (strncmp(cursor, "stackitemspace", 14) == 0) {
+        int32_t id;
+        int32_t available;
+
+        cursor += 14;
+        if (!npc_event_read_integer(&cursor, &id) ||
+            !npc_event_stack_space(network, connection->character_pool, owner->number, id, &available)) return -1;
+        *value = (uint32_t)available;
+        *text = cursor;
+        return 1;
+    }
+    if (strncmp(cursor, "checkitemcategory", 17) == 0) {
+        int32_t category;
+        int actual;
+
+        cursor += 17;
+        if (!npc_event_read_integer(&cursor, &category)) return -1;
+        actual = npc_event_has_item_category(network, connection->character_pool, owner->number, category);
+        if (actual < 0) return -1;
+        *value = (uint32_t)actual;
+        *text = cursor;
+        return 1;
+    }
+    if (strncmp(cursor, "itemcreatetime", 14) == 0 || strncmp(cursor, "itemdur", 7) == 0) {
+        int32_t item_value;
+
+        if (npc_event_item_value(network, connection->character_pool, owner->number,
+                                 (uint32_t)network->current_time, &cursor, &item_value) != 1) return -1;
+        *value = (uint32_t)item_value;
+        *text = cursor;
+        return 1;
+    }
+    if (strncmp(cursor, "item", 4) == 0 || strncmp(cursor, "bankitem", 8) == 0 ||
+        strncmp(cursor, "hitem", 5) == 0 || strncmp(cursor, "leak0item", 9) == 0 ||
+        strncmp(cursor, "leak1item", 9) == 0) {
+        int32_t actual;
+
+        if (npc_event_inventory_value(network, &cursor, connection->character_pool, owner->number, &actual) != 1) return -1;
+        *value = (uint32_t)actual;
+        *text = cursor;
+        return 1;
+    }
+    if (strncmp(cursor, "stampcount", 10) == 0) {
+        int32_t count;
+
+        cursor += 10;
+        if (!npc_event_stamp_value(network, connection->character_pool, owner->number, &cursor, &count)) return -1;
+        *value = (uint32_t)count;
+        *text = cursor;
+        return 1;
+    }
+    if (strncmp(cursor, "gaglobalflag", 12) == 0 || strncmp(cursor, "pgflag", 6) == 0 ||
+        strncmp(cursor, "pallgflag", 9) == 0) {
+        int32_t actual;
+
+        if (npc_event_party_flag_value(network, connection->character_pool, owner->number, &cursor, &actual) != 1) return -1;
+        *value = (uint32_t)actual;
+        *text = cursor;
+        return 1;
+    }
+    if (strncmp(cursor, "shipchardown", 12) == 0 || strncmp(cursor, "shipchartake", 12) == 0 ||
+        strncmp(cursor, "shipgetstoptime", 15) == 0) {
+        int32_t actual;
+
+        if (npc_event_ship_value(network, &cursor, &actual) != 1) return -1;
+        *value = (uint32_t)actual;
+        *text = cursor;
+        return 1;
+    }
+    if (strncmp(cursor, "pequipitem", 10) == 0 || strncmp(cursor, "phitem", 6) == 0 ||
+        strncmp(cursor, "pitem", 5) == 0) {
+        int32_t actual;
+
+        if (!npc_event_party_item_value(network, connection->character_pool, owner->number, &cursor, &actual)) return -1;
+        *value = (uint32_t)actual;
+        *text = cursor;
+        return 1;
+    }
+    if (strncmp(cursor, "pallitem", 8) == 0) {
+        int32_t actual;
+
+        cursor += 8;
+        if (!npc_event_party_all_item(network, connection->character_pool, owner->number, &cursor, &actual)) return -1;
+        *value = (uint32_t)actual;
+        *text = cursor;
+        return 1;
+    }
+    if (strncmp(cursor, "checkrealtime", 13) == 0) {
+        int32_t actual;
+
+        cursor += 13;
+        if (!npc_event_check_real_time(&cursor, (uint32_t)network->current_time, &actual)) return -1;
+        *value = (uint32_t)actual;
+        *text = cursor;
+        return 1;
+    }
+    if (strncmp(cursor, "petspace", 8) == 0) {
+        int free_slots = npc_event_pet_space(connection->character_pool, owner->number);
+
+        if (free_slots < 0) return -1;
+        *value = (uint32_t)free_slots;
+        *text = cursor + 8;
+        return 1;
+    }
+    if (strncmp(cursor, "drugdish", 8) == 0) {
+        int32_t quantity;
+
+        if (!npc_event_drug_dish_count(network, connection->character_pool, owner->number, &quantity)) return -1;
+        *value = (uint32_t)quantity;
+        *text = cursor + 8;
+        return 1;
+    }
+    if (strncmp(cursor, "weapon", 6) == 0) {
+        *value = (uint32_t)npc_event_weapon(connection->character_pool, owner->number);
+        *text = cursor + 6;
+        return 1;
+    }
+    if (strncmp(cursor, "nowtime", 7) == 0) {
+        *value = (uint32_t)npc_event_now_time((uint32_t)network->current_time);
+        *text = cursor + 7;
+        return 1;
+    }
+    if (strncmp(cursor, "random", 6) == 0) {
+        int32_t random;
+
+        if (!npc_event_random_value(network, text, &random)) return -1;
+        *value = (uint32_t)random;
+        return 1;
+    }
+    for (size_t i = 0; i < sizeof(character_conditions) / sizeof(character_conditions[0]); ++i) {
+        size_t length = character_conditions[i].length;
+        char next;
+
+        if (strncmp(cursor, character_conditions[i].name, length) != 0) continue;
+        next = cursor[length];
+        if (next != '+' && next != '-' && next != '=' && next != '!' && next != '<' && next != '>') continue;
+        *value = (uint32_t)npc_event_character_value(owner, character_conditions[i].field);
+        *text = cursor + length;
+        return 1;
+    }
+    for (size_t i = 0; i < sizeof(indexed) / sizeof(indexed[0]); ++i) {
+        int id;
+
+        if (strncmp(cursor, indexed[i].name, indexed[i].length) != 0) continue;
+        cursor += indexed[i].length;
+        if (i >= 4 && *cursor == '_') ++cursor;
+        if (!itemshop2_read_number(&cursor, &id) || id >= indexed[i].limit) return -1;
+        if (i == 0) {
+            if (id == 32) *value = (uint32_t)connection->event_local_count32;
+            else {
+                int count = connection->event_local_counts[id];
+
+                *value = (uint32_t)(count < 128 ? count : count - 256);
+            }
+        } else if (i == 1) *value = (connection->event_local_flags[id / 32] >> (id % 32)) & 1u;
+        else if (i == 2) *value = id == 512 ? 0 : (owner->state.global_flags[id / 32] >> (id % 32)) & 1u;
+        else if (i == 3) *value = (owner->state.temporary_global_flags[id / 32] >> (id % 32)) & 1u;
+        else *value = ((uint32_t)owner->state.integers[(i == 5 ? 115 : 83) + id / 32] >> (id % 32)) & 1u;
+        *text = cursor;
+        return 1;
+    }
+    return 0;
+}
+
+static int npc_event_if_arithmetic(const char *text, const cg_character_runtime *owner,
+                                     const cg_login_connection *connection, const cg_login_network *network,
+                                     const cg_character_runtime *npc, int item_slot)
+{
+    const char *cursor = text;
+    uint32_t actual = 0;
+    char operation = '=';
+    int combined = 0;
+
+    if (owner == NULL) return -1;
+    for (;;) {
+        uint32_t value;
+        int32_t levels[48];
+        size_t count = 1;
+        int found;
+
+        if (strncmp(cursor, "havetitle", 9) == 0) {
+            cursor += 9;
+            count = npc_event_title_values(owner, levels);
+            value = count == 0 ? 0 : (uint32_t)levels[0];
+            found = 1;
+        } else if (strncmp(cursor, "petlevel", 8) == 0) {
+            cursor += 8;
+            found = npc_event_pet_levels(connection->character_pool, owner->number, &cursor, levels, &count) ? 1 : -1;
+            value = found == 1 && count != 0 ? (uint32_t)levels[0] : 0;
+        } else {
+            found = npc_event_if_operand(&cursor, owner, connection, &value, network, npc, item_slot);
+        }
+        if (found <= 0) return found < 0 || combined ? -1 : -2;
+        /* The native second result aliases the saved arithmetic accumulator. */
+        if (operation != '=' && count > 1) actual = (uint32_t)levels[1];
+        if (operation == '+') actual += value;
+        else if (operation == '-') actual -= value;
+        else actual = value;
+        if (*cursor != '+' && *cursor != '-') {
+            int result = npc_event_compare(cursor, walk_signed_value(actual));
+
+            if (result < 0) return -1;
+            if (count == 0) return 0;
+            if (result == 1) return 1;
+            for (size_t i = 1; i < count; ++i) {
+                if (npc_event_compare(cursor, levels[i]) == 1) return 1;
+            }
+            return 0;
+        }
+        operation = *cursor++;
+        combined = 1;
+    }
+}
+
+static int npc_event_condition(char *text, char *original, const char *chat,
+                                const cg_message_file *messages, cg_character_pool *pool, int number,
+                                uint32_t now, const cg_login_connection *connection, int item_slot,
+                                const cg_character_runtime *npc, int arithmetic, cg_login_network *network)
+{
+    int all = 1;
+
+    if (*text == '\0') return 1;
+    for (;;) {
+        char *separator = text;
+        char operation;
+        char *source_separator;
+        int quoted = 0;
+
+        while (*separator != '\0') {
+            if (!quoted && (*separator == '&' || *separator == '|')) break;
+            if (*separator == '"') quoted = !quoted;
+            if (((unsigned char)*separator >= 0x80 && separator[1] != '\0') ||
+                (quoted && *separator == '\\' && (separator[1] == '"' || separator[1] == '\\'))) {
+                separator += 2;
+            } else ++separator;
+        }
+        if (quoted) return -1;
+        operation = *separator;
+        source_separator = original + (separator - text);
+
+        if (operation != '\0' && separator[1] != operation) return -1;
+        if (*text == '\0' || separator == text) return -1;
+        if (all) {
+            char resolved[1024];
+            const char *condition = text;
+            const char *expected;
+            int test;
+
+            *separator = '\0';
+            *source_separator = '\0';
+            expected = strncmp(text, "strcmpchat", 10) == 0 || strncmp(text, "strstrchat", 10) == 0 ||
+                strncmp(text, "getplayer", 9) == 0 || strncmp(text, "getpet", 6) == 0 || strncmp(text, "getitem", 7) == 0 ?
+                NULL : strpbrk(text, "=!<>");
+            if (expected != NULL) {
+                ++expected;
+                if (*expected == '=') ++expected;
+                for (size_t i = 0; i < sizeof(character_conditions) / sizeof(character_conditions[0]); ++i) {
+                    const cg_character_runtime *owner;
+                    int written;
+
+                    if (strcmp(expected, character_conditions[i].name) != 0) continue;
+                    owner = cg_character_pool_get(pool, number);
+                    if (owner == NULL) {
+                        condition = "";
+                        break;
+                    }
+                    written = snprintf(resolved, sizeof(resolved), "%.*s%d", (int)(expected - text), text,
+                                       npc_event_character_value(owner, character_conditions[i].field));
+                    condition = written < 0 || (size_t)written >= sizeof(resolved) ? "" : resolved;
+                    break;
+                }
+            }
+            test = *condition == '\0' ? -1 : arithmetic ?
+                npc_event_if_arithmetic(condition, cg_character_pool_get(pool, number), connection, network, npc, item_slot) : -2;
+            if (test == -2) {
+                test = npc_event_test(condition, original, chat, messages, pool, number, now, connection, item_slot, npc, network);
+            }
+            *separator = operation;
+            *source_separator = operation;
+            if (test < 0) return -1;
+            all = test != 0;
+        }
+        if (operation == '\0') return all;
+        if (operation == '|') {
+            if (all) return 1;
+            all = 1;
+        }
+        text = separator + 2;
+        original = source_separator + 2;
+    }
+}
+
+static int npc_send_physical_inventory(cg_login_network *network, int slot, int32_t serial,
+                                    const int *slots, size_t count, const cg_login_inventory_context *inventory)
+{
+    const cg_character_runtime *owner = item_target_character(network, slot);
+    cg_login_inventory_context current;
+    int *visible;
+    size_t visible_count = 0;
+    int result;
+
+    if (owner == NULL || network->connections[slot].session.serial != serial ||
+        inventory == NULL || slots == NULL || count == 0 || owner->inventory_page < 0 ||
+        count > SIZE_MAX / sizeof(*visible)) return 0;
+    current = *inventory;
+    current.current_time = (uint32_t)network->current_time;
+    visible = malloc(count * sizeof(*visible));
+    if (visible == NULL) return 0;
+    for (size_t i = 0; i < count; ++i) {
+        int physical = slots[i];
+        cg_character_inventory_entry *entry;
+
+        if (physical < 0 || physical >= owner->state.integers[32] ||
+            physical >= inventory->maximum_items) {
+            free(visible);
+            return 0;
+        }
+        entry = cg_character_pool_inventory_item(network->connections[slot].character_pool, owner->number, 0, physical);
+        if (entry != NULL && !cg_character_item_start_timer(&entry->item, current.limits, current.current_time)) {
+            free(visible);
+            return 0;
+        }
+        if (physical < 8 || (physical - 8) / 20 == owner->inventory_page) visible[visible_count++] = physical;
+    }
+    result = visible_count == 0 || cg_login_network_send_inventory(network, slot, serial,
+                                                                   visible, visible_count, &current);
+    free(visible);
+    return result;
+}
+
+static int npc_event_reward_items(cg_login_network *network, int slot, int id, int quantity, int identified,
+                                    const int32_t *minutes, int32_t notice_id)
+{
+    const cg_login_inventory_action_context *actions = network->inventory_actions;
+    cg_login_connection *connection = network->connections + slot;
+    cg_character_pool *pool = connection->character_pool;
+    cg_item_pool *items = cg_character_pool_items(pool);
+    const cg_character_item_factory *factory;
+    const cg_localized_messages *messages = NULL;
+    const char *format;
+    cg_character_runtime *owner = item_target_character(network, slot);
+    int limit;
+    int result = 1;
+
+    if (owner == NULL || actions == NULL || actions->selection == NULL || actions->state == NULL ||
+        actions->selection->calculation == NULL || actions->state->status == NULL ||
+        actions->state->inventory == NULL || items == NULL) return 0;
+    factory = actions->selection->item_factory;
+    limit = owner->state.integers[32] < actions->selection->maximum_items ?
+                owner->state.integers[32] : actions->selection->maximum_items;
+    if (factory == NULL || limit < 0 || (size_t)limit > owner->inventory_count) return 0;
+    if (actions->state->inventory->effects != NULL) messages = actions->state->inventory->effects->messages;
+    format = notice_id == -1 ? cg_localized_message_get(messages, 1212) :
+                              cg_message_file_get(network->npc_messages, notice_id);
+    if (format == NULL) return 0;
+    while (quantity > 0) {
+        int start = walk_signed_value((uint32_t)owner->inventory_page * 20u + 8u);
+        int destination = -1;
+        int number;
+        cg_character_inventory_entry *entry;
+        const char *name;
+        int delivered = 1;
+        char notice[1024];
+        char packet[2072];
+        size_t length;
+        int written;
+
+        if (start >= 8 && start < limit) {
+            for (int physical = start; physical < limit; ++physical) {
+                if (cg_character_pool_inventory_number(pool, owner->number, 0, physical) < 0) {
+                    destination = physical;
+                    break;
+                }
+            }
+        }
+        if (destination < 0) {
+            for (int physical = 8; physical < limit; ++physical) {
+                if (cg_character_pool_inventory_number(pool, owner->number, 0, physical) < 0) {
+                    destination = physical;
+                    break;
+                }
+            }
+        }
+        if (destination < 0) return 0;
+        number = cg_item_pool_generate(items, factory, id, (uint32_t)network->current_time);
+        entry = cg_item_pool_get(items, number);
+        if (entry == NULL) return 0;
+        if (identified >= 0) entry->item.fields[63] = identified;
+        if (minutes != NULL) {
+            entry->item.fields[63] = 1;
+            entry->item.fields[68] = 1;
+            entry->item.fields[69] = walk_signed_value((uint32_t)network->current_time + (uint32_t)*minutes * 60u);
+        }
+        name = entry->item.strings[entry->item.fields[63] == 1 ? 1 : 0];
+        if (memchr(name, '\0', sizeof(entry->item.strings[0])) == NULL) {
+            cg_character_pool_release_item(pool, number);
+            return 0;
+        }
+        written = snprintf(notice, sizeof(notice), format, name);
+        if (written < 0 || (size_t)written >= sizeof(notice)) {
+            cg_character_pool_release_item(pool, number);
+            return 0;
+        }
+        if (owner->work_4148 == 0 &&
+            (!cg_world_protocol_zd(notice, packet, sizeof(packet), &length) ||
+             !cg_login_network_emit(network, slot, packet, length))) result = 0;
+        if (entry->item.fields[63] == 1 && entry->item.fields[10] > 1) {
+            delivered = quantity < entry->item.fields[10] ? quantity : entry->item.fields[10];
+            entry->item.fields[9] = delivered;
+        }
+        if (!cg_character_pool_attach_inventory(pool, owner->number, destination, number)) {
+            cg_character_pool_release_item(pool, number);
+            return 0;
+        }
+        quantity -= delivered;
+        if (!npc_send_physical_inventory(network, slot, connection->session.serial,
+                                         &destination, 1, actions->state->inventory)) result = 0;
+    }
+    if (!cg_character_pool_recalculate_login(pool, owner->number, actions->selection->calculation) ||
+        !cg_login_network_send_status_mask(network, slot, -1, actions->state->status)) result = 0;
+    if (!broadcast_entry_object(network, owner)) result = 0;
+    return result;
+}
+
+static int npc_event_reward(cg_login_network *network, int slot, int id, int quantity, int identified)
+{
+    return npc_event_reward_items(network, slot, id, quantity, identified, NULL, -1);
+}
+
+static int npc_event_reward_option(const char **cursor, int *id, int *weight, int *quantity)
+{
+    const char *text = *cursor;
+
+    if (!itemshop2_read_number(&text, id) || *id <= 0 || *text != '%') return 0;
+    ++text;
+    if (!itemshop2_read_number(&text, weight) || *weight <= 0) return 0;
+    if (quantity != NULL && (*text++ != '$' ||
+        !itemshop2_read_number(&text, quantity) || *quantity <= 0)) return 0;
+    *cursor = text;
+    return 1;
+}
+
+static int npc_event_weighted_reward_choice(cg_login_network *network, const char **options,
+                                            int *reward_id, int *reward_quantity, int allow_notice)
+{
+    const cg_login_inventory_action_context *actions = network->inventory_actions;
+    const cg_character_item_factory *factory;
+    const char *cursor = *options;
+    const char *end;
+    int total = 0;
+    int id;
+    int weight;
+    int quantity;
+    int roll;
+
+    if (actions == NULL || actions->selection == NULL) return 0;
+    factory = actions->selection->item_factory;
+    if (factory == NULL || factory->random == NULL) return 0;
+    for (;;) {
+        if (!npc_event_reward_option(&cursor, &id, &weight, &quantity) || weight > INT_MAX - total) return 0;
+        total += weight;
+        if (*cursor == ')') {
+            end = cursor + 1;
+            if (*end != '\0' && (!allow_notice || *end != ',' || end[1] != '(')) return 0;
+            break;
+        }
+        if (*cursor++ != ',') return 0;
+    }
+    roll = factory->random(factory->random_context, 1, total);
+    if (roll < 1 || roll > total) return 0;
+    cursor = *options;
+    while (npc_event_reward_option(&cursor, &id, &weight, &quantity)) {
+        if (roll <= weight) {
+            *reward_id = id;
+            *reward_quantity = quantity;
+            *options = end;
+            return 1;
+        }
+        roll -= weight;
+        if (*cursor++ != ',') break;
+    }
+    return 0;
+}
+
+static int npc_event_give_item(cg_login_network *network, int slot, const char *text,
+                               int identified, int timed)
+{
+    int32_t id;
+    int32_t quantity = 1;
+    int32_t minutes = 0;
+    int32_t notice = -1;
+
+    if (*text == '(') {
+        ++text;
+        if (!npc_event_weighted_reward_choice(network, &text, &id, &quantity, 1)) return 0;
+    } else {
+        if (!npc_event_read_integer(&text, &id)) return 0;
+        if (*text == ',') {
+            ++text;
+            if (!npc_event_read_integer(&text, &quantity)) return 0;
+            if (timed && *text == ',') {
+                ++text;
+                if (!npc_event_read_integer(&text, &minutes)) return 0;
+            }
+        }
+    }
+    if (*text == ',') {
+        ++text;
+        if (*text++ != '(' || !npc_event_read_integer(&text, &notice) || *text++ != ')') return 0;
+    }
+    if (*text != '\0') return 0;
+    return npc_event_reward_items(network, slot, id, quantity, timed ? 1 : identified,
+                                   timed ? &minutes : NULL, notice);
+}
+
+static int32_t npc_event_ship_seconds(const cg_login_network *network, int id, int target, int specified)
+{
+    const cg_world_map_service *world = network->world;
+    const cg_ship_runtime *ship;
+    const cg_ship_route *route;
+    int64_t seconds;
+
+    if (world == NULL || world->ship_runtime == NULL || world->ship_route == NULL) return -1;
+    ship = world->ship_runtime(world->ship_context, id);
+    route = world->ship_route(world->ship_context, id);
+    if (ship == NULL || route == NULL || route->count == 0 || route->count > 5 ||
+        ship->current_stop >= route->count) return -1;
+    if (!specified) target = route->stops[ship->current_stop].harbor_id;
+    else if (ship->state == 1 && ship->current_harbor == target) {
+        return walk_signed_value((uint32_t)ship->deadline - (uint32_t)network->current_time);
+    }
+    if (!cg_ship_time_to_harbor(route, ship->current_stop, ship->state, ship->current_harbor,
+        walk_signed_value((uint32_t)ship->deadline), walk_signed_value((uint32_t)network->current_time),
+        target, &seconds)) return -1;
+    return walk_signed_value((uint32_t)seconds);
+}
+
+static int npc_event_duration(int32_t seconds, int ship, int *format, char *output, size_t capacity)
+{
+    int days = seconds / 86400;
+    int hours = seconds % 86400 / 3600;
+    int remaining = seconds % 3600;
+    int minutes = remaining / 60;
+    int written = 0;
+    int base = ship ? 1223 : 1219;
+
+    if (days == 0) {
+        if (hours == 0) {
+            remaining = seconds;
+            *format -= !ship && minutes == 0 ? 3 : 2;
+        } else {
+            --*format;
+        }
+    }
+    if (*format == 0) {
+        written = snprintf(output, capacity, cg_localized_message_get(NULL, base), remaining);
+    } else if (*format == 1) {
+        if (ship) written = snprintf(output, capacity, cg_localized_message_get(NULL, base + 1),
+                                     minutes, remaining - minutes * 60);
+        else written = snprintf(output, capacity, cg_localized_message_get(NULL, base + 1), minutes);
+    } else if (*format == 2) {
+        written = snprintf(output, capacity, cg_localized_message_get(NULL, base + 2), hours, minutes);
+    } else if (*format == 3) {
+        written = snprintf(output, capacity, cg_localized_message_get(NULL, base + 3), days, hours, minutes);
+    }
+    return written >= 0 && (size_t)written < capacity;
+}
+
+static int npc_event_center_message(char *text, size_t capacity)
+{
+    char centered[1024];
+    const char *cursor = text;
+    size_t used = 0;
+
+    while (*cursor != '\0') {
+        const char *end = cursor;
+        size_t length;
+        size_t padding;
+
+        if (cursor[0] == '\\' && cursor[1] == 'n') {
+            if (sizeof(centered) - used <= 2) return 0;
+            memcpy(centered + used, cursor, 2);
+            used += 2;
+            cursor += 2;
+            continue;
+        }
+        while (*end != '\0' && !(end[0] == '\\' && end[1] == 'n')) ++end;
+        length = (size_t)(end - cursor);
+        padding = length < 46 ? 23 - length / 2 : 0;
+        if (padding + length >= sizeof(centered) - used) return 0;
+        memset(centered + used, ' ', padding);
+        used += padding;
+        memcpy(centered + used, cursor, length);
+        used += length;
+        cursor = end;
+    }
+    if (used >= capacity) return 0;
+    centered[used] = '\0';
+    memcpy(text, centered, used + 1);
+    return 1;
+}
+
+static int npc_event_expand_message(cg_login_network *network, int slot, const char *text,
+                                    char *expanded, size_t capacity, int *center)
+{
+    const cg_character_runtime *owner = item_target_character(network, slot);
+    size_t used = 0;
+    char duration[128] = {0};
+    int duration_format = 3;
+
+    if (center != NULL) *center = 0;
+    if (owner == NULL || capacity == 0 || text == NULL ||
+        memchr(owner->state.name, '\0', sizeof(owner->state.name)) == NULL) return 0;
+    while (*text != '\0') {
+        const char *source = text;
+        char stamp[128];
+        size_t width = 1;
+        size_t advance = 1;
+
+        if ((unsigned char)*text >= 0x80 && text[1] != '\0') {
+            width = advance = 2;
+        } else if (text[0] == '@' && (text[1] == 'n' || text[1] == 'N')) {
+            source = owner->state.name;
+            width = strlen(source);
+            advance = 2;
+        } else if (text[0] == '@' && (text[1] == 'c' || text[1] == 'C')) {
+            if (center != NULL) *center = 1;
+            width = 0;
+            advance = 2;
+        } else if (text[0] == '@' && (text[1] == 'h' || text[1] == 'H')) {
+            int32_t seconds = walk_signed_value((uint32_t)owner->state.integers[259] -
+                                                  (uint32_t)network->current_time);
+
+            if (!npc_event_duration(seconds, 0, &duration_format, duration, sizeof(duration))) return 0;
+            source = duration;
+            width = strlen(source);
+            advance = 2;
+        } else if (text[0] == '@' && (text[1] == 'd' || text[1] == 'D' ||
+                                    text[1] == 't' || text[1] == 'T')) {
+            const char *cursor = text + 2;
+            int32_t id;
+            int specified = text[1] == 't' || text[1] == 'T';
+            int32_t target = 0;
+
+            width = 0;
+            advance = 2;
+            if (npc_event_read_integer(&cursor, &id)) {
+                int32_t seconds;
+                int complete = !specified;
+
+                advance = (size_t)(cursor - text);
+                if (specified && *cursor == ',') {
+                    ++cursor;
+                    advance = (size_t)(cursor - text);
+                    complete = npc_event_read_integer(&cursor, &target);
+                }
+                if (complete) {
+                    seconds = npc_event_ship_seconds(network, (int32_t)id, target, specified);
+                    if (!npc_event_duration(seconds, 1, &duration_format, duration, sizeof(duration))) return 0;
+                    source = duration;
+                    width = strlen(source);
+                    advance = (size_t)(cursor - text);
+                }
+            }
+        } else if (text[0] == '@' && (text[1] == 's' || text[1] == 'S')) {
+            const char *cursor = text + 2;
+            int32_t id;
+
+            width = 0;
+            advance = 2;
+            if (npc_event_read_integer(&cursor, &id)) {
+                const cg_login_inventory_action_context *actions = network->inventory_actions;
+                cg_character_pool *pool = network->connections[slot].character_pool;
+
+                if (actions == NULL || actions->selection == NULL) return 0;
+                source = "";
+                width = 0;
+                for (int physical = 0; physical < actions->selection->maximum_items; ++physical) {
+                    const cg_character_inventory_entry *item =
+                        cg_character_pool_inventory_item(pool, owner->number, 0, physical);
+
+                    if (item == NULL || item->item.fields[0] != id) continue;
+                    if (item->item.fields[3] == 48) {
+                        int written = snprintf(stamp, sizeof(stamp), "%d", item->item.fields[71]);
+
+                        if (written < 0 || (size_t)written >= sizeof(stamp)) return 0;
+                        source = stamp;
+                        width = (size_t)written;
+                    }
+                    break;
+                }
+                advance = (size_t)(cursor - text);
+            }
+        } else if (text[0] == '@' && (text[1] == 'i' || text[1] == 'I')) {
+            const char *cursor = text + 2;
+            int32_t item_slot;
+
+            width = 0;
+            advance = 2;
+            if (npc_event_read_integer(&cursor, &item_slot)) {
+                const cg_login_inventory_action_context *actions = network->inventory_actions;
+                cg_character_pool *pool = network->connections[slot].character_pool;
+                const cg_character_inventory_entry *item;
+
+                if (actions == NULL || actions->selection == NULL) return 0;
+                item = item_slot < 0 || item_slot >= actions->selection->maximum_items ? NULL :
+                    cg_character_pool_inventory_item(pool, owner->number, 0, (int32_t)item_slot);
+                source = item == NULL ? "" : cg_character_item_display_name(&item->item);
+                if (source == NULL) return 0;
+                width = strlen(source);
+                advance = (size_t)(cursor - text);
+            }
+        }
+        if (width >= capacity - used) return 0;
+        memcpy(expanded + used, source, width);
+        used += width;
+        text += advance;
+    }
+    expanded[used] = '\0';
+    return 1;
+}
+
+static const char *npc_event_message_source(const cg_message_file *messages, char *text,
+                                            const char **tail)
+{
+    const char *cursor = text;
+    int32_t id;
+
+    if (*text == '"') {
+        char *end = strchr(text + 1, '"');
+
+        if (end == NULL) return NULL;
+        *end = '\0';
+        *tail = end + 1;
+        return text + 1;
+    }
+    if (!npc_event_read_integer(&cursor, &id)) return NULL;
+    *tail = cursor;
+    return cg_message_file_get(messages, id);
+}
+
+static int npc_event_send_message(cg_login_network *network, int slot,
+                                  const cg_character_runtime *npc, char *text)
+{
+    char expanded[1024];
+    char packet[4144];
+    size_t length;
+    const char *tail;
+    const char *source = npc_event_message_source(network->npc_messages, text, &tail);
+
+    if (source == NULL || *tail != '\0' ||
+        !npc_event_expand_message(network, slot, source, expanded, sizeof(expanded), NULL)) return 0;
+    return cg_world_protocol_chat_message(npc->map_object, npc->state.name, expanded, NULL, 0, 0,
+                                          packet, sizeof(packet), &length) &&
+        cg_login_network_emit(network, slot, packet, length);
+}
+
+typedef enum {
+    NPC_EVENT_MESSAGE_PLAYER,
+    NPC_EVENT_MESSAGE_ALL,
+    NPC_EVENT_MESSAGE_MAP
+} npc_event_message_scope;
+
+static int npc_event_send_system_message(cg_login_network *network, int slot, char *text,
+                                         npc_event_message_scope scope)
+{
+    const cg_character_runtime *owner = item_target_character(network, slot);
+    const char *argument = text;
+    const char *message;
+    char expanded[1024];
+    char packet[4144];
+    size_t length;
+
+    if (owner == NULL) return 0;
+    if (*text == '"' && scope != NPC_EVENT_MESSAGE_PLAYER) {
+        message = npc_event_message_source(network->npc_messages, text, &argument);
+        if (message == NULL || *argument != '\0') return 0;
+    } else {
+        int negative = *argument == '-';
+        int id;
+
+        if (negative) ++argument;
+        if (!itemshop2_read_number(&argument, &id) || *argument != '\0') return 0;
+        message = cg_message_file_get(network->npc_messages, negative ? -id : id);
+        if (message == NULL) return 0;
+        if (*message != '\0') {
+            if (!npc_event_expand_message(network, slot, message, expanded, sizeof(expanded), NULL)) return 0;
+            message = expanded;
+        }
+    }
+    if (scope == NPC_EVENT_MESSAGE_PLAYER && owner->work_4148 != 0) return 1;
+    if (!cg_world_protocol_zd(message, packet, sizeof(packet), &length)) return 0;
+    if (scope == NPC_EVENT_MESSAGE_PLAYER) return cg_login_network_emit(network, slot, packet, length);
+
+    int group = owner->state.integers[3];
+    int floor = owner->state.integers[4];
+
+    for (size_t i = 0; i < network->count; ++i) {
+        const cg_character_runtime *recipient = item_target_character(network, (int)i);
+
+        if (recipient == NULL || recipient->work_784 != 1 || recipient->work_4148 != 0) continue;
+        if (scope == NPC_EVENT_MESSAGE_MAP &&
+            (recipient->state.integers[3] != group || recipient->state.integers[4] != floor)) continue;
+        cg_login_network_emit(network, (int)i, packet, length);
+    }
+    return 1;
+}
+
+static int npc_event_give_recipe(cg_login_network *network, int slot, const char *text)
+{
+    cg_character_runtime *owner = item_target_character(network, slot);
+    const cg_login_inventory_action_context *actions = network->inventory_actions;
+    const cg_item_recipes *recipes = network->npc_recipes;
+    const cg_item_recipe *recipe;
+    const cg_localized_messages *messages = NULL;
+    int32_t id;
+    int index;
+    int written;
+    int result;
+    char notice[1024];
+    char packet[2072];
+    size_t length;
+
+    if (owner == NULL || !npc_event_read_integer(&text, &id) || *text != '\0') return 0;
+    if (cg_character_login_has_recipe(&owner->state, id)) return 1;
+    if ((uint32_t)id >= 2048u || actions == NULL || actions->state == NULL ||
+        actions->state->skills == NULL || actions->state->skill_display == NULL) return 0;
+    if (recipes == NULL && network->skill_execution != NULL && network->skill_execution->recipe != NULL &&
+        network->skill_execution->recipe->prepare != NULL) {
+        recipes = network->skill_execution->recipe->prepare->recipes;
+    }
+    if (recipes == NULL || (recipes->count != 0 && recipes->entries == NULL)) return 0;
+    index = cg_item_recipes_find_index(recipes, id);
+    if (index < 0) return 0;
+    recipe = recipes->entries + index;
+    if (memchr(recipe->name, '\0', sizeof(recipe->name)) == NULL) return 0;
+    if (actions->state->inventory != NULL && actions->state->inventory->effects != NULL) {
+        messages = actions->state->inventory->effects->messages;
+    }
+    if (!cg_character_login_learn_recipe(&owner->state, id)) return 0;
+    result = cg_login_network_send_skills(network, slot, network->connections[slot].session.serial,
+                                          actions->state->skills, actions->state->skill_display);
+    written = snprintf(notice, sizeof(notice), cg_localized_message_get(messages, 1218),
+                         (const char *)recipe->name);
+    if (written < 0 || (size_t)written >= sizeof(notice)) return 0;
+    if (owner->work_4148 == 0 &&
+        (!cg_world_protocol_zd(notice, packet, sizeof(packet), &length) ||
+         !cg_login_network_emit(network, slot, packet, length))) result = 0;
+    return result;
+}
+
+static int npc_event_set_login_point(cg_login_network *network, int slot, const char *text)
+{
+    cg_character_runtime *owner = item_target_character(network, slot);
+    int32_t id;
+
+    if (owner == NULL || !npc_event_read_integer(&text, &id) || *text != '\0') return 0;
+    owner->state.integers[255] = id;
+    return 1;
+}
+
+static int npc_event_add_gold(cg_login_network *network, int slot, const char *text, int by_level)
+{
+    cg_character_runtime *owner = item_target_character(network, slot);
+    cg_login_connection *connection = network->connections + slot;
+    const cg_login_inventory_action_context *actions = network->inventory_actions;
+    const cg_localized_messages *messages = NULL;
+    const char *format;
+    int32_t amount;
+    int32_t notice = -1;
+    int32_t delta;
+    int32_t gold;
+    int32_t displayed;
+    char message[1024];
+    char packet[2072];
+    size_t length;
+    int written;
+    int result;
+
+    if (owner == NULL || actions == NULL || actions->selection == NULL || actions->state == NULL ||
+        actions->selection->calculation == NULL || actions->state->status == NULL ||
+        network->npc_gold_limit < 0 || !npc_event_read_integer(&text, &amount)) return 0;
+    if (*text == ',') {
+        ++text;
+        if (*text++ != '(' || !npc_event_read_integer(&text, &notice) || *text++ != ')') return 0;
+    }
+    if (*text != '\0') return 0;
+    delta = by_level ? walk_signed_value((uint32_t)amount * (uint32_t)owner->state.integers[8]) : amount;
+    gold = walk_signed_value((uint32_t)owner->state.integers[54] + (uint32_t)delta);
+    if (gold < 0 || gold > network->npc_gold_limit) return 0;
+    owner->state.integers[54] = gold;
+    result = cg_character_pool_recalculate_login(connection->character_pool, owner->number,
+                                                  actions->selection->calculation);
+    if (!cg_login_network_send_status_mask(network, slot, INT32_C(0x08000000), actions->state->status)) result = 0;
+    if (actions->state->inventory != NULL && actions->state->inventory->effects != NULL) {
+        messages = actions->state->inventory->effects->messages;
+    }
+    format = notice == -1 ? cg_localized_message_get(messages, delta < 0 ? 1211 : 1210) :
+                            cg_message_file_get(network->npc_messages, notice);
+    if (format == NULL) return 0;
+    displayed = delta < 0 ? walk_signed_value(0u - (uint32_t)delta) : delta;
+    written = snprintf(message, sizeof(message), format, (int)displayed);
+    if (written < 0 || (size_t)written >= sizeof(message)) return 0;
+    if (owner->work_4148 == 0 &&
+        (!cg_world_protocol_zd(message, packet, sizeof(packet), &length) ||
+         !cg_login_network_emit(network, slot, packet, length))) result = 0;
+    return result;
+}
+
+static int npc_event_add_stamp_count(const cg_login_network *network, cg_character_pool *pool,
+                                      int number, const char *text, int32_t now)
+{
+    cg_character_inventory_entry *entry;
+    int id;
+    int32_t delta = 1;
+    int slot;
+    char *end;
+    long long parsed;
+
+    if (*text == '_') ++text;
+    parsed = strtoll(text, &end, 10);
+    if (end == text || parsed < INT32_MIN || parsed > INT32_MAX) return -1;
+    id = (int32_t)parsed;
+    text = end;
+    if (*text == ',') {
+        char *end;
+        long long value;
+
+        ++text;
+        value = strtoll(text, &end, 10);
+        if (end == text || value < INT32_MIN || value > INT32_MAX) return -1;
+        delta = (int32_t)value;
+        text = end;
+    }
+    if (*text != '\0') return -1;
+    slot = npc_event_find_stamp_slot(network, pool, number, id);
+    if (slot < 0) return -1;
+    entry = cg_character_pool_inventory_item(pool, number, 0, slot);
+    if (entry == NULL || entry->item.fields[3] != 48) return -1;
+    entry->item.fields[71] = walk_signed_value((uint32_t)entry->item.fields[71] + (uint32_t)delta);
+    entry->item.fields[67] = now;
+    return slot;
+}
+
+static int npc_event_set_player(cg_login_network *network, int slot, const char *text)
+{
+    const char *const *fields = npc_event_player_fields;
+    cg_login_connection *connection = network->connections + slot;
+    cg_character_runtime *owner = item_target_character(network, slot);
+    const cg_login_inventory_action_context *actions = network->inventory_actions;
+    const cg_character_item_factory *factory;
+    size_t name_length = strcspn(text, ",=+-*/");
+    size_t field;
+    char operation;
+    char *end;
+    long long parsed;
+    int32_t limit = -1;
+    int32_t operand;
+    int32_t updated;
+    uint32_t current;
+    char packet[1024];
+    size_t length;
+
+    if (owner == NULL || actions == NULL || actions->selection == NULL ||
+        actions->selection->calculation == NULL || actions->state == NULL ||
+        actions->state->status == NULL || actions->state->skills == NULL || name_length == 0) return 0;
+    for (field = 0; field < 263; ++field) {
+        if (strlen(fields[field]) == name_length && memcmp(text, fields[field], name_length) == 0) break;
+    }
+    if (field == 263) return 0;
+    text += name_length;
+    if (*text == ',') {
+        ++text;
+        parsed = strtoll(text, &end, 10);
+        if (end == text || parsed < INT32_MIN || parsed > INT32_MAX) return 0;
+        limit = (int32_t)parsed;
+        text = end;
+    }
+    operation = *text++;
+    if (operation != '=' && operation != '+' && operation != '-' && operation != '*' && operation != '/') return 0;
+    if (*text == '=') ++text;
+    else if (operation != '=') return 0;
+    parsed = strtoll(text, &end, 10);
+    if (end == text || *end != '\0' || parsed < INT32_MIN || parsed > INT32_MAX) return 0;
+    operand = (int32_t)parsed;
+    if (limit == 0) {
+        factory = actions->selection->item_factory;
+        if (operand < 1 || factory == NULL || factory->random == NULL) return 0;
+        operand = factory->random(factory->random_context, 0, operand - 1);
+        if (operand < 0 || operand >= parsed) return 0;
+    }
+    current = (uint32_t)owner->state.integers[field];
+    if (operation == '+') updated = walk_signed_value(current + (uint32_t)operand);
+    else if (operation == '-') updated = walk_signed_value(current - (uint32_t)operand);
+    else if (operation == '*') updated = walk_signed_value(current * (uint32_t)operand);
+    else if (operation == '/') {
+        int64_t numerator = limit < 0 ? operand : owner->state.integers[field];
+        int64_t denominator = limit < 0 ? owner->state.integers[field] : operand;
+
+        if (denominator == 0) return 0;
+        updated = walk_signed_value((uint32_t)(numerator / denominator));
+    } else updated = operand;
+    if (limit > 0 && updated > limit) updated = limit;
+    owner->state.integers[field] = updated;
+    if (field == 38) owner->work_814 |= UINT32_C(1);
+    if (owner->work_4148 == 0 &&
+        cg_world_protocol_kg(owner->state.integers[42], packet, sizeof(packet), &length)) {
+        cg_login_network_emit(network, slot, packet, length);
+    }
+    cg_character_pool_recalculate_login(connection->character_pool, owner->number,
+                                        actions->selection->calculation);
+    cg_login_network_send_job(network, slot, connection->session.serial, actions->state->skills->jobs);
+    cg_login_network_send_status_mask(network, slot, -1, actions->state->status);
+    cg_login_network_send_detail_mask(network, slot, -1);
+    if (owner->work_82c != 0) {
+        cg_login_network_send_party_roster(network, connection->character_pool, owner->number);
+    }
+    if (cg_world_protocol_album(connection->album_value, owner->state.integers + 211,
+                                packet, sizeof(packet), &length)) {
+        cg_login_network_emit(network, slot, packet, length);
+    }
+    broadcast_entry_object(network, owner);
+    return 1;
+}
+
+static int npc_event_set_item(cg_login_network *network, int slot, const char *text)
+{
+    const char *const *fields = npc_event_item_fields;
+    cg_login_connection *connection = network->connections + slot;
+    cg_character_runtime *owner = item_target_character(network, slot);
+    const cg_login_inventory_action_context *actions = network->inventory_actions;
+    const cg_character_item_factory *factory;
+    cg_character_inventory_entry *entry;
+    size_t name_length = strcspn(text, ",=+-*/");
+    size_t field;
+    char operation;
+    char *end;
+    long long parsed;
+    int32_t limit = -1;
+    int32_t operand;
+    int32_t updated;
+    uint32_t current;
+    int physical = 8;
+
+    if (owner == NULL || actions == NULL || actions->selection == NULL ||
+        actions->selection->calculation == NULL || actions->state == NULL ||
+        actions->state->status == NULL || actions->state->inventory == NULL || name_length == 0) return 0;
+    entry = cg_character_pool_inventory_item(connection->character_pool, owner->number, 0, physical);
+    if (entry == NULL) {
+        const cg_character_item_effects_context *effects = actions->state->inventory->effects;
+        const char *message = cg_localized_message_get(effects == NULL ? NULL : effects->messages, 568);
+        char packet[1024];
+        size_t length;
+
+        if (owner->work_4148 == 0 && cg_world_protocol_zd(message, packet, sizeof(packet), &length)) {
+            cg_login_network_emit(network, slot, packet, length);
+        }
+        return 0;
+    }
+    for (field = 0; field < 76; ++field) {
+        if (strlen(fields[field]) == name_length && memcmp(text, fields[field], name_length) == 0) break;
+    }
+    if (field == 76) return 0;
+    text += name_length;
+    if (*text == ',') {
+        ++text;
+        parsed = strtoll(text, &end, 10);
+        if (end == text || parsed < INT32_MIN || parsed > INT32_MAX) return 0;
+        limit = (int32_t)parsed;
+        text = end;
+    }
+    operation = *text++;
+    if (operation != '=' && operation != '+' && operation != '-' && operation != '*' && operation != '/') return 0;
+    if (*text == '=') ++text;
+    else if (operation != '=') return 0;
+    parsed = strtoll(text, &end, 10);
+    if (end == text || *end != '\0' || parsed < INT32_MIN || parsed > INT32_MAX) return 0;
+    operand = (int32_t)parsed;
+    if (limit == 0) {
+        factory = actions->selection->item_factory;
+        if (operand < 1 || factory == NULL || factory->random == NULL) return 0;
+        operand = factory->random(factory->random_context, 0, operand - 1);
+        if (operand < 0 || operand >= parsed) return 0;
+    }
+    current = (uint32_t)entry->item.fields[field];
+    if (operation == '+') updated = walk_signed_value(current + (uint32_t)operand);
+    else if (operation == '-') updated = walk_signed_value(current - (uint32_t)operand);
+    else if (operation == '*') updated = walk_signed_value(current * (uint32_t)operand);
+    else if (operation == '/') {
+        int64_t numerator = limit < 0 ? operand : entry->item.fields[field];
+        int64_t denominator = limit < 0 ? entry->item.fields[field] : operand;
+
+        if (denominator == 0) return 0;
+        updated = walk_signed_value((uint32_t)(numerator / denominator));
+    } else updated = operand;
+    if (limit > 0 && updated > limit) updated = limit;
+    entry->item.fields[field] = updated;
+    npc_send_physical_inventory(network, slot, connection->session.serial,
+                                 &physical, 1, actions->state->inventory);
+    cg_character_pool_recalculate_login(connection->character_pool, owner->number,
+                                        actions->selection->calculation);
+    cg_login_network_send_status_mask(network, slot, -1, actions->state->status);
+    cg_login_network_send_detail_mask(network, slot, -1);
+    broadcast_entry_object(network, owner);
+    return 1;
+}
+
+static int npc_event_set_pet(cg_login_network *network, int slot, const char *text)
+{
+    const char *const *fields = npc_event_pet_fields;
+    cg_login_connection *connection = network->connections + slot;
+    cg_character_runtime *owner = item_target_character(network, slot);
+    const cg_login_inventory_action_context *actions = network->inventory_actions;
+    const cg_character_login_calculation_context *calculation;
+    const cg_character_item_factory *factory;
+    cg_character_pet_slot *pet;
+    size_t name_length = strcspn(text, ",=+-*/");
+    size_t field;
+    char operation;
+    char *end;
+    long long parsed;
+    int32_t limit = -1;
+    int32_t operand;
+    int32_t updated;
+    uint32_t current;
+
+    if (owner == NULL || actions == NULL || actions->selection == NULL ||
+        actions->selection->calculation == NULL || actions->state == NULL ||
+        actions->state->status == NULL || name_length == 0) return 0;
+    pet = cg_character_pool_pet(connection->character_pool, owner->number, 0, 0);
+    if (pet == NULL) {
+        const cg_localized_messages *messages = network->pet_actions == NULL ? NULL : network->pet_actions->messages;
+        const char *message = cg_localized_message_get(messages, 565);
+        char packet[1024];
+        size_t length;
+
+        if (owner->work_4148 == 0 && cg_world_protocol_zd(message, packet, sizeof(packet), &length)) {
+            cg_login_network_emit(network, slot, packet, length);
+        }
+        return 0;
+    }
+    for (field = 0; field < 48; ++field) {
+        if (strlen(fields[field]) == name_length && memcmp(text, fields[field], name_length) == 0) break;
+    }
+    if (field == 48) return 0;
+    text += name_length;
+    if (*text == ',') {
+        ++text;
+        parsed = strtoll(text, &end, 10);
+        if (end == text || parsed < INT32_MIN || parsed > INT32_MAX) return 0;
+        limit = (int32_t)parsed;
+        text = end;
+    }
+    operation = *text++;
+    if (operation != '=' && operation != '+' && operation != '-' && operation != '*' && operation != '/') return 0;
+    if (*text == '=') ++text;
+    else if (operation != '=') return 0;
+    parsed = strtoll(text, &end, 10);
+    if (end == text || *end != '\0' || parsed < INT32_MIN || parsed > INT32_MAX) return 0;
+    operand = (int32_t)parsed;
+    if (limit == 0) {
+        factory = actions->selection->item_factory;
+        if (operand < 1 || factory == NULL || factory->random == NULL) return 0;
+        operand = factory->random(factory->random_context, 0, operand - 1);
+        if (operand < 0 || operand >= parsed) return 0;
+    }
+    current = (uint32_t)pet->pet.fields[field];
+    if (operation == '+') updated = walk_signed_value(current + (uint32_t)operand);
+    else if (operation == '-') updated = walk_signed_value(current - (uint32_t)operand);
+    else if (operation == '*') updated = walk_signed_value(current * (uint32_t)operand);
+    else if (operation == '/') {
+        int64_t numerator = limit < 0 ? operand : pet->pet.fields[field];
+        int64_t denominator = limit < 0 ? pet->pet.fields[field] : operand;
+
+        if (denominator == 0) return 0;
+        updated = walk_signed_value((uint32_t)(numerator / denominator));
+    } else updated = operand;
+    if (limit > 0 && updated > limit) updated = limit;
+    pet->pet.fields[field] = updated;
+    if (field == 38) pet->work_814 |= UINT32_C(1);
+    calculation = actions->selection->calculation;
+    cg_login_network_send_pet_points(network, slot, connection->session.serial, 0, 1);
+    cg_character_pool_recalculate_pet(connection->character_pool, owner->number, 0,
+        calculation->stats, calculation->suits, calculation->limits,
+        actions->selection->loyalty, calculation->riding_options);
+    broadcast_entry_object(network, owner);
+    cg_login_network_send_pet_status(network, slot, connection->session.serial, 0, -1,
+        actions->state->status->experience, actions->state->status->use_custom_experience,
+        actions->state->status->maximum_level);
+    cg_login_network_send_pet_details(network, slot, connection->session.serial, 0, -1);
+    cg_login_network_send_pet_skills(network, slot, connection->session.serial, 0, actions->state->pet_skills);
+    return 1;
+}
+
+static int npc_event_set_level(cg_login_network *network, int slot, const char *text)
+{
+    cg_character_runtime *owner = item_target_character(network, slot);
+    const cg_login_inventory_action_context *actions = network->inventory_actions;
+    cg_character_pool *pool = network->connections[slot].character_pool;
+    char operation = *text;
+    int32_t amount;
+    int32_t level;
+
+    if (owner == NULL || actions == NULL || actions->selection == NULL ||
+        actions->selection->calculation == NULL || actions->state == NULL ||
+        actions->state->status == NULL || !npc_event_read_integer(&text, &amount) || *text != '\0') return 0;
+    level = amount;
+    if (operation == '+' || operation == '-') {
+        uint32_t current = (uint32_t)owner->state.integers[8];
+
+        level = walk_signed_value(current + (uint32_t)amount);
+        if (level < 1) level = 1;
+    }
+    owner->state.integers[8] = level;
+    return cg_character_pool_recalculate_login(pool, owner->number, actions->selection->calculation) &&
+           cg_login_network_send_status_mask(network, slot, INT32_C(0x8000), actions->state->status);
+}
+
+static int npc_event_set_charm(cg_login_network *network, int slot, const char *text)
+{
+    cg_login_connection *connection = network->connections + slot;
+    cg_character_runtime *owner = item_target_character(network, slot);
+    const cg_login_inventory_action_context *actions = network->inventory_actions;
+    char operation = *text;
+    int32_t amount;
+    int32_t charm;
+
+    if (owner == NULL || actions == NULL || actions->selection == NULL ||
+        actions->selection->calculation == NULL || actions->state == NULL ||
+        actions->state->status == NULL || !npc_event_read_integer(&text, &amount) || *text != '\0') return 0;
+    charm = amount;
+    if (operation == '+' || operation == '-') {
+        charm = walk_signed_value((uint32_t)owner->state.integers[60] + (uint32_t)amount);
+    }
+    if (charm < 0) charm = 0;
+    if (charm > 100) charm = 100;
+    owner->state.integers[60] = (int32_t)charm;
+    return cg_character_pool_recalculate_login(connection->character_pool, owner->number,
+                                               actions->selection->calculation) &&
+           cg_login_network_send_status_mask(network, slot, INT32_C(0x00200000), actions->state->status);
+}
+
+static int npc_event_add_luck(cg_login_network *network, int slot, const char *text)
+{
+    cg_login_connection *connection = network->connections + slot;
+    cg_character_runtime *owner = item_target_character(network, slot);
+    const cg_login_inventory_action_context *actions = network->inventory_actions;
+    int32_t delta;
+    int32_t luck;
+
+    if (owner == NULL || actions == NULL || actions->selection == NULL ||
+        actions->selection->calculation == NULL || !npc_event_read_integer(&text, &delta)) return 0;
+    if (*text == ',') {
+        const cg_character_item_factory *factory = actions->selection->item_factory;
+        int32_t other;
+        int minimum;
+        int maximum;
+
+        ++text;
+        if (factory == NULL || factory->random == NULL || !npc_event_read_integer(&text, &other) ||
+            *text != '\0') return 0;
+        minimum = delta < other ? delta : other;
+        maximum = delta > other ? delta : other;
+        delta = factory->random(factory->random_context, minimum, maximum);
+        if (delta < minimum || delta > maximum) return 0;
+    }
+    if (*text != '\0') return 0;
+    luck = walk_signed_value((uint32_t)owner->state.integers[16] + (uint32_t)delta);
+    if (luck < 1) luck = 1;
+    if (luck > 5) luck = 5;
+    owner->state.integers[16] = (int32_t)luck;
+    return cg_character_pool_recalculate_login(connection->character_pool, owner->number,
+                                               actions->selection->calculation);
+}
+
+static int32_t npc_event_fever_hours(const cg_login_network *network)
+{
+    if (network->item_activation != NULL) return network->item_activation->maximum_fever_hours;
+    if (network->riding != NULL) return network->riding->maximum_fever_hours;
+    return -1;
+}
+
+static int npc_event_set_fever_flag(cg_login_network *network, int slot, const char *text)
+{
+    cg_character_runtime *owner = item_target_character(network, slot);
+    item_activation_notifications notifications = {.network = network, .slot = slot, .success = 1};
+    uint32_t now = (uint32_t)network->current_time;
+    int32_t hours = npc_event_fever_hours(network);
+    int32_t previous;
+    int32_t value;
+    int active = 0;
+    int changed;
+
+    if (owner == NULL || hours < 0 || hours > INT32_MAX / 3600 ||
+        !npc_event_read_integer(&text, &value) || *text != '\0') return 0;
+    previous = owner->fever_deadline;
+    if (value == 0) {
+        if (!cg_character_login_stop_fever(&owner->state, now, hours, &owner->fever_deadline, &changed)) return 0;
+    } else {
+        if (!cg_character_login_fever(&owner->state, now, hours, 1, &owner->fever_deadline, &active)) return 0;
+        changed = previous != owner->fever_deadline;
+    }
+    if (changed) item_activation_fever(&notifications, owner, active);
+    return notifications.success;
+}
+
+static int npc_event_add_fever_seconds(cg_login_network *network, int slot, const char *text)
+{
+    cg_character_runtime *owner = item_target_character(network, slot);
+    const cg_login_inventory_action_context *actions = network->inventory_actions;
+    item_activation_notifications notifications = {.network = network, .slot = slot, .success = 1};
+    uint32_t now = (uint32_t)network->current_time;
+    char operation = *text;
+    int32_t amount;
+    int active;
+    int32_t hours = npc_event_fever_hours(network);
+    int32_t seconds;
+    int32_t maximum;
+
+    if (owner == NULL || !owner->status_valid || actions == NULL || actions->state == NULL ||
+        actions->state->status == NULL || !npc_event_read_integer(&text, &amount) || *text != '\0') return 0;
+    if (hours < 0 || hours > INT32_MAX / 3600) return 0;
+    if (!cg_character_login_fever(&owner->state, now, hours, 0, &owner->fever_deadline, &active)) return 0;
+
+    maximum = hours * 3600;
+    seconds = amount;
+    if (operation == '+' || operation == '-') {
+        seconds = walk_signed_value((uint32_t)owner->state.integers[257] + (uint32_t)amount);
+    }
+    if (seconds < 0) seconds = 0;
+    if (seconds > maximum) seconds = maximum;
+    owner->state.integers[257] = (int32_t)seconds;
+    if (active) {
+        owner->fever_deadline = walk_signed_value(now + (uint32_t)seconds);
+        if (!cg_character_login_fever(&owner->state, now, hours, 0, &owner->fever_deadline, &active)) return 0;
+    }
+    if (owner->state.integers[9] > owner->status.values[0]) owner->state.integers[9] = owner->status.values[0];
+    else if (owner->state.integers[9] < 1) owner->state.integers[9] = 1;
+    if (!cg_login_network_send_status_mask(network, slot, 2, actions->state->status)) notifications.success = 0;
+    item_activation_fever(&notifications, owner, active);
+    return notifications.success;
+}
+
+static int npc_event_adjust_points(cg_login_network *network, int slot, const char *text, int force)
+{
+    cg_character_runtime *owner = item_target_character(network, slot);
+    const cg_login_inventory_action_context *actions = network->inventory_actions;
+    char operation = *text;
+    int32_t amount;
+    int32_t points;
+    int result;
+
+    if (owner == NULL || !owner->status_valid ||
+        actions == NULL || actions->state == NULL || actions->state->status == NULL ||
+        !npc_event_read_integer(&text, &amount) || *text != '\0') return 0;
+    points = amount;
+    if (operation == '+' || operation == '-') {
+        points = walk_signed_value((uint32_t)owner->state.integers[9 + force] + (uint32_t)amount);
+    }
+    if (points > owner->status.values[force]) points = owner->status.values[force];
+    else if (points < 1) points = 1;
+    owner->state.integers[9 + force] = points;
+    result = cg_login_network_send_status_mask(network, slot, force ? 8 : 2, actions->state->status);
+    cg_login_network_character_party(network, owner);
+    return result;
+}
+
+static int npc_event_set_local_count(const cg_login_network *network, const cg_character_runtime *owner,
+                                     cg_login_connection *connection, const char *text,
+                                     const cg_character_runtime *npc, int item_slot)
+{
+    uint8_t *counts = connection->event_local_counts;
+    int id;
+    int32_t value;
+    char operation;
+
+    if (!itemshop2_read_number(&text, &id) || id > 32) return 0;
+    operation = *text;
+    if (operation == '+' || operation == '-') ++text;
+    if (*text++ != '=') return 0;
+    if (strncmp(text, "houselimit", 10) == 0 || strncmp(text, "visitor", 7) == 0 ||
+        strncmp(text, "globaltimer", 11) == 0 || strncmp(text, "sex", 3) == 0 ||
+        strncmp(text, "albumitemflg", 12) == 0 || strncmp(text, "getalbumflgtotal", 16) == 0) {
+        int32_t runtime_value;
+
+        if (npc_event_runtime_value(owner, npc, item_slot, (uint32_t)network->current_time,
+                                    &text, &runtime_value) != 1 || *text != '\0') return 0;
+        value = runtime_value;
+    } else if (strncmp(text, "random", 6) == 0) {
+        if (!npc_event_random_value(network, &text, &value) || *text != '\0') return 0;
+    } else if (strncmp(text, "localcount", 10) == 0) {
+        int source;
+
+        text += 10;
+        if (!itemshop2_read_number(&text, &source) || source > 32 || *text != '\0') return 0;
+        if (source == 32) value = connection->event_local_count32;
+        else value = counts[source] < 128 ? counts[source] : (int)counts[source] - 256;
+    } else if (strncmp(text, "endevent", 8) == 0 || strncmp(text, "nowevent", 8) == 0) {
+        int current = text[0] == 'n';
+        int event;
+        uint32_t word;
+
+        text += 8;
+        if (*text == '_') ++text;
+        if (owner == NULL || !itemshop2_read_number(&text, &event) || event >= 1024 || *text != '\0') return 0;
+        word = (uint32_t)owner->state.integers[(current ? 115 : 83) + event / 32];
+        value = (int)((word >> (event % 32)) & 1u);
+    } else if (strncmp(text, "globalflag", 10) == 0 || strncmp(text, "tglobalflag", 11) == 0) {
+        const uint32_t *flags;
+        int temporary = text[0] == 't';
+        int flag;
+
+        text += temporary ? 11 : 10;
+        if (owner == NULL || !itemshop2_read_number(&text, &flag) ||
+            flag >= (temporary ? 256 : 513) || *text != '\0') return 0;
+        flags = temporary ? owner->state.temporary_global_flags : owner->state.global_flags;
+        value = !temporary && flag == 512 ? 0 : (int)((flags[flag / 32] >> (flag % 32)) & 1u);
+    } else if (strncmp(text, "localflag", 9) == 0) {
+        int flag;
+
+        text += 9;
+        if (!itemshop2_read_number(&text, &flag) || flag > 256 || *text != '\0') return 0;
+        value = (int)((connection->event_local_flags[flag / 32] >> (flag % 32)) & 1u);
+    } else if (strcmp(text, "feverflg") == 0 || strcmp(text, "feversec") == 0) {
+        if (owner == NULL) return 0;
+        value = npc_event_fever_value(owner, (uint32_t)network->current_time, text[5] == 'f');
+    } else if (strncmp(text, "recipeflg", 9) == 0) {
+        int32_t recipe;
+
+        text += 9;
+        if (*text == '_') ++text;
+        if (owner == NULL || !npc_event_read_integer(&text, &recipe) || *text != '\0') return 0;
+        value = cg_character_login_has_recipe(&owner->state, recipe);
+    } else if (strncmp(text, "skilllevel", 10) == 0) {
+        int32_t level;
+
+        text += 10;
+        if (!npc_event_skill_level(owner, &text, &level) || *text != '\0') return 0;
+        value = level;
+    } else if (strncmp(text, "skill", 5) == 0) {
+        int32_t count;
+
+        text += 5;
+        if (!npc_event_skill_count(owner, &text, &count) || *text != '\0') return 0;
+        value = count;
+    } else if (strncmp(text, "checkitemcategory", 17) == 0) {
+        int32_t category;
+
+        text += 17;
+        if (owner == NULL || !npc_event_read_integer(&text, &category) || *text != '\0') return 0;
+        value = npc_event_has_item_category(network, connection->character_pool, owner->number, category);
+        if (value < 0) return 0;
+    } else if (strcmp(text, "checkskillslot") == 0) {
+        if (owner == NULL) return 0;
+        value = owner->state.integers[33];
+    } else if (strcmp(text, "group") == 0) {
+        int members[5];
+
+        if (owner == NULL) return 0;
+        value = cg_character_pool_party_members(connection->character_pool, owner->number, members);
+        if (value < 0) return 0;
+    } else if (strcmp(text, "guildmember") == 0) {
+        if (owner == NULL) return 0;
+        value = npc_event_guild_member(network, owner);
+    } else if (strcmp(text, "rank") == 0) {
+        if (owner == NULL) return 0;
+        value = npc_event_rank(network, owner->state.integers[50]);
+    } else if (strncmp(text, "stackitemspace", 14) == 0) {
+        int32_t item;
+        int32_t available;
+
+        text += 14;
+        if (owner == NULL || !npc_event_read_integer(&text, &item) || *text != '\0' ||
+            !npc_event_stack_space(network, connection->character_pool, owner->number, item, &available)) return 0;
+        value = available;
+    } else if (strncmp(text, "itemcreatetime", 14) == 0 || strncmp(text, "itemdur", 7) == 0) {
+        int32_t item_value;
+
+        if (owner == NULL || npc_event_item_value(network, connection->character_pool, owner->number,
+            (uint32_t)network->current_time, &text, &item_value) != 1 || *text != '\0') return 0;
+        value = item_value;
+    } else if (strncmp(text, "item", 4) == 0 || strncmp(text, "bankitem", 8) == 0 ||
+               strncmp(text, "hitem", 5) == 0 || strncmp(text, "leak0item", 9) == 0 ||
+               strncmp(text, "leak1item", 9) == 0) {
+        int32_t actual;
+
+        if (owner == NULL || npc_event_inventory_value(network, &text, connection->character_pool,
+            owner->number, &actual) != 1 || *text != '\0') return 0;
+        value = actual;
+    } else if (strncmp(text, "stampcount", 10) == 0) {
+        int32_t count;
+
+        text += 10;
+        if (owner == NULL || !npc_event_stamp_value(network, connection->character_pool,
+            owner->number, &text, &count) || *text != '\0') return 0;
+        value = count;
+    } else if (strncmp(text, "gaglobalflag", 12) == 0 || strncmp(text, "pgflag", 6) == 0 ||
+               strncmp(text, "pallgflag", 9) == 0) {
+        int32_t actual;
+
+        if (owner == NULL || npc_event_party_flag_value(network, connection->character_pool,
+            owner->number, &text, &actual) != 1 || *text != '\0') return 0;
+        value = actual;
+    } else if (strncmp(text, "shipchardown", 12) == 0 || strncmp(text, "shipchartake", 12) == 0 ||
+               strncmp(text, "shipgetstoptime", 15) == 0) {
+        int32_t actual;
+
+        if (npc_event_ship_value(network, &text, &actual) != 1 || *text != '\0') return 0;
+        value = actual;
+    } else if (strncmp(text, "pequipitem", 10) == 0 || strncmp(text, "phitem", 6) == 0 ||
+               strncmp(text, "pitem", 5) == 0) {
+        int32_t actual;
+
+        if (owner == NULL || !npc_event_party_item_value(network, connection->character_pool,
+            owner->number, &text, &actual) || *text != '\0') return 0;
+        value = actual;
+    } else if (strncmp(text, "pallitem", 8) == 0) {
+        int32_t actual;
+
+        text += 8;
+        if (owner == NULL || !npc_event_party_all_item(network, connection->character_pool,
+            owner->number, &text, &actual) || *text != '\0') return 0;
+        value = actual;
+    } else if (strncmp(text, "checkrealtime", 13) == 0) {
+        int32_t actual;
+
+        text += 13;
+        if (!npc_event_check_real_time(&text, (uint32_t)network->current_time, &actual) ||
+            *text != '\0') return 0;
+        value = actual;
+    } else if (strcmp(text, "havetitle") == 0) {
+        int32_t values[48];
+        size_t count;
+
+        if (owner == NULL) return 0;
+        count = npc_event_title_values(owner, values);
+        value = count == 0 ? 0 : values[0];
+    } else if (strncmp(text, "petlevel", 8) == 0) {
+        int32_t levels[5];
+        size_t count;
+
+        text += 8;
+        if (owner == NULL || !npc_event_pet_levels(connection->character_pool, owner->number,
+            &text, levels, &count) || *text != '\0') return 0;
+        value = count == 0 ? 0 : levels[0];
+    } else if (strcmp(text, "petspace") == 0) {
+        if (owner == NULL) return 0;
+        value = npc_event_pet_space(connection->character_pool, owner->number);
+        if (value < 0) return 0;
+    } else if (strcmp(text, "drugdish") == 0) {
+        int32_t quantity;
+
+        if (owner == NULL || !npc_event_drug_dish_count(network, connection->character_pool,
+                                                       owner->number, &quantity)) return 0;
+        value = quantity;
+    } else if (strcmp(text, "weapon") == 0) {
+        if (owner == NULL) return 0;
+        value = npc_event_weapon(connection->character_pool, owner->number);
+    } else if (strcmp(text, "nowtime") == 0) {
+        value = npc_event_now_time((uint32_t)network->current_time);
+    } else if (*text >= 'a' && *text <= 'z') {
+        size_t field;
+
+        if (owner == NULL) return 0;
+        for (field = 0; field < sizeof(character_conditions) / sizeof(character_conditions[0]); ++field) {
+            if (strcmp(text, character_conditions[field].name) == 0) break;
+        }
+        if (field == sizeof(character_conditions) / sizeof(character_conditions[0])) return 0;
+        value = npc_event_character_value(owner, character_conditions[field].field);
+    } else {
+        if (!npc_event_read_integer(&text, &value) || *text != '\0') return 0;
+    }
+    if (id == 32) {
+        uint32_t updated = (uint32_t)value;
+
+        if (operation == '+') updated = (uint32_t)connection->event_local_count32 + updated;
+        else if (operation == '-') updated = (uint32_t)connection->event_local_count32 - updated;
+        connection->event_local_count32 = walk_signed_value(updated);
+        return 1;
+    }
+    if (operation == '+') counts[id] += (uint8_t)value;
+    else if (operation == '-') counts[id] -= (uint8_t)value;
+    else counts[id] = (uint8_t)value;
+    return 1;
+}
+
+static int npc_event_set_house(cg_login_network *network, cg_character_pool *pool,
+                               cg_character_runtime *owner, const char *text)
+{
+    const cg_house_room *room;
+    house_content_migration migration = {0};
+    int id;
+    int days;
+    int index;
+    int previous;
+    int64_t floor;
+    int64_t expires;
+
+    if (owner == NULL || network->world == NULL || !itemshop2_read_number(&text, &id) ||
+        *text++ != ',' || !itemshop2_read_number(&text, &days) || *text != '\0') return 0;
+    index = cg_house_rooms_find_index(network->house_rooms, id);
+    if (index < 0) return 0;
+    room = network->house_rooms->entries + index;
+    floor = (int64_t)room->fields[15] + owner->number + 1;
+    expires = (int64_t)network->current_time + (int64_t)days * 86400;
+    if (room->fields[1] != 0 || floor <= 0 || floor > room->fields[16] ||
+        house_floor_saving(network, (int)floor) ||
+        expires > INT32_MAX || !cg_map_registry_contains(network->world->maps, 3, (int)floor,
+                                                         room->fields[7], room->fields[8])) return 0;
+
+    previous = owner->state.integers[258];
+    if (previous != 0 && previous != id) {
+        int source = cg_house_rooms_find_index(network->house_rooms, previous);
+
+        if (source < 0 || network->house_rooms->entries[source].fields[1] != 0 ||
+            !house_master_migrate_contents(network, pool, owner, previous, id, &migration)) return 0;
+    }
+    owner->state.integers[258] = id;
+    owner->state.integers[259] = (int32_t)expires;
+    if (migration.target_floor > 0) house_master_commit_contents(network, pool, owner, &migration);
+    return 1;
+}
+
+static int npc_event_set_house_limit(cg_login_network *network, cg_character_runtime *owner,
+                                     const char *text)
+{
+    cg_character_pool *pool = network->house_master_pool;
+    int relative = *text == '+' || *text == '-';
+    int subtract = *text == '-';
+    int days;
+    int64_t expires;
+
+    if (relative) ++text;
+    if (owner == NULL || !itemshop2_read_number(&text, &days) || *text != '\0') return 0;
+    expires = relative ? owner->state.integers[259] : (int64_t)network->current_time;
+    expires += (int64_t)days * (subtract ? -86400 : 86400);
+    if (expires < 0 || expires > INT32_MAX) return 0;
+
+    if (pool != NULL && network->house_contract_directory != NULL) {
+        for (size_t i = 0; i < cg_character_pool_capacity(pool) && i <= INT_MAX; ++i) {
+            cg_character_runtime *npc = cg_character_pool_get(pool, (int)i);
+            cg_house_master_config house;
+            cg_house_contract contract;
+            const int32_t *active;
+
+            if (npc == NULL || npc->state.integers[0] != 45 || npc->npc_definition == NULL ||
+                !cg_house_master_parse((const char *)npc->npc_definition->argument, &house) ||
+                house.room_id != owner->state.integers[258] ||
+                npc->house_contract.identifier[0] == '\0' ||
+                npc->house_contract.registration != owner->state.integers[49] ||
+                strcmp(npc->house_contract.cdkey, owner->state.cdkey) != 0) continue;
+
+            active = house.location[1];
+            contract = npc->house_contract;
+            contract.expires = (int32_t)expires;
+            if (cg_house_contract_store(network->house_contract_directory, active[1],
+                                        active[2], active[3], &contract) != CG_MAP_OK) return 0;
+            npc->house_contract = contract;
+            break;
+        }
+    }
+    owner->state.integers[259] = (int32_t)expires;
+    return 1;
+}
+
+static int npc_event_warp(cg_login_network *network, int slot, const char *text)
+{
+    cg_login_connection *connection = network->connections + slot;
+    cg_character_runtime *owner = item_target_character(network, slot);
+    const cg_login_inventory_action_context *actions = network->inventory_actions;
+    cg_character_pool *pool = connection->character_pool;
+    int32_t destinations[16][4];
+    const int32_t *destination;
+    int members[5];
+    int count = 0;
+    int selected = 0;
+    int party_count;
+    item_activation_notifications binding = {network, owner, network->item_activation, slot,
+                                                connection->session.serial, network->current_time, 1};
+
+    if (owner == NULL || network->world == NULL || actions == NULL || actions->state == NULL) return 0;
+    for (;;) {
+        if (count == (int)(sizeof(destinations) / sizeof(destinations[0]))) return 0;
+        for (int field = 0; field < 4; ++field) {
+            int value;
+
+            if (!itemshop2_read_number(&text, &value) || (field < 3 && *text++ != ',')) return 0;
+            destinations[count][field] = value;
+        }
+        ++count;
+        if (*text == '\0') break;
+        if (*text++ != ',') return 0;
+    }
+    if (count > 1) {
+        const cg_character_item_factory *factory = actions->selection == NULL ? NULL : actions->selection->item_factory;
+
+        if (factory == NULL || factory->random == NULL) return 0;
+        selected = factory->random(factory->random_context, 0, count - 1);
+        if (selected < 0 || selected >= count) return 0;
+    }
+    destination = destinations[selected];
+    if (!cg_map_registry_contains(network->world->maps, (unsigned)destination[0], destination[1],
+                                  destination[2], destination[3])) return 0;
+    party_count = cg_character_pool_party_members(pool, owner->number, members);
+    if (party_count < 1) return 0;
+    item_activation_warp_chain(&binding, owner, destination, NULL, party_count == 1);
+    for (int i = 0; i < party_count; ++i) {
+        cg_character_runtime *member = cg_character_pool_get(pool, members[i]);
+
+        if (member != NULL && member != owner && member->state.integers[0] == 1) {
+            item_activation_warp_chain(&binding, member, destination, NULL, 0);
+        }
+    }
+    return binding.success ? 1 : -1;
+}
+
+static int npc_event_ship_warp(cg_login_network *network, int slot, const char *text)
+{
+    const cg_world_map_service *world = network->world;
+    const cg_ship_runtime *runtime;
+    const char *argument = text;
+    const int *fields;
+    int32_t allowed;
+    int32_t id;
+    int32_t destination[4];
+    int members[5];
+    int count;
+    cg_login_connection *connection = network->connections + slot;
+    cg_character_pool *pool = connection->character_pool;
+    cg_character_runtime *owner = item_target_character(network, slot);
+    const cg_login_inventory_action_context *actions = network->inventory_actions;
+    item_activation_notifications binding = {network, owner, network->item_activation, slot,
+                                                connection->session.serial, network->current_time, 1};
+
+    if (owner == NULL || actions == NULL || actions->state == NULL) return 0;
+    if (npc_event_ship_value(network, &argument, &allowed) != 1 || *argument != '\0' || !allowed ||
+        world == NULL || world->ship_runtime == NULL) return 0;
+    argument = text + 12;
+    if (!npc_event_read_integer(&argument, &id)) return 0;
+    runtime = world->ship_runtime(world->ship_context, id);
+    if (runtime == NULL || runtime->state != 1) return 0;
+    if (text[8] == 't') {
+        const cg_ship *ship = cg_ship_find(network->npc_ships, id);
+
+        if (ship == NULL) return 0;
+        fields = ship->fields;
+    } else {
+        const cg_harbor *harbor = cg_harbor_find(network->npc_harbors, runtime->current_harbor);
+
+        if (harbor == NULL) return 0;
+        fields = harbor->fields;
+    }
+    memcpy(destination, fields + 1, sizeof(destination));
+    if (!cg_map_registry_contains(world->maps, (unsigned)destination[0], destination[1],
+                                  destination[2], destination[3])) return 0;
+    count = cg_character_pool_party_members(pool, owner->number, members);
+    if (count < 1) return 0;
+    for (int i = 0; i < count; ++i) {
+        cg_character_runtime *member = cg_character_pool_get(pool, members[i]);
+
+        if (member == NULL) continue;
+        item_activation_warp_chain(&binding, member, destination, NULL, count == 1);
+        if (!binding.success) {
+            int32_t current[4];
+
+            memcpy(current, member->state.integers + 3, sizeof(current));
+            binding.success = 1;
+            item_activation_warp_chain(&binding, member, current, NULL, 0);
+            return -1;
+        }
+        if (i == 0) memcpy(destination, member->state.integers + 3, sizeof(destination));
+    }
+    return 1;
+}
+
+static void npc_event_mine_finished(cg_login_network *network, cg_character_pool *pool,
+                                     const cg_battle_runtime *battle)
+{
+    const cg_login_inventory_action_context *actions = network->inventory_actions;
+    const cg_character_item_factory *factory = actions == NULL || actions->selection == NULL ?
+                                                NULL : actions->selection->item_factory;
+    cg_character_item_ground_context ground = {0};
+    cg_item_pool *items = cg_character_pool_items(pool);
+    cg_character_inventory_entry *item;
+    int number;
+    int object;
+
+    for (size_t i = 0; i < network->npc_dungeon_count; ++i) {
+        cg_dungeon_runtime_entry *entry = network->npc_dungeons + i;
+
+        if (!entry->active || entry->second != battle->event_dungeon_sequence) continue;
+        if ((entry->fields[6] & 2) != 0) return;
+        entry->fields[6] |= 2;
+        break;
+    }
+    for (size_t i = 0; i < cg_character_pool_capacity(pool); ++i) {
+        cg_character_runtime *npc = cg_character_pool_get(pool, (int)i);
+
+        if (npc == NULL || npc->state.integers[0] != 7 ||
+            npc->state.integers[4] != battle->event_win_destination[1] ||
+            npc->state.integers[5] != battle->event_win_destination[2] ||
+            npc->state.integers[6] != battle->event_win_destination[3]) continue;
+        broadcast_remove_object(network, npc);
+        cg_character_pool_release(pool, npc->number);
+        break;
+    }
+    if (items == NULL || factory == NULL) return;
+    number = cg_item_pool_generate(items, factory, 19111, (uint32_t)network->current_time);
+    item = cg_item_pool_get(items, number);
+    if (item == NULL) return;
+    memcpy(item->item.strings[2], battle->event_owner_name, sizeof(item->item.strings[2]));
+    object = cg_character_pool_place_item(pool, number, 1, battle->event_mine_mark_floor, 1, 1,
+                                          (uint32_t)network->current_time, &ground);
+    if (object < 0) {
+        cg_item_pool_release(items, number);
+        return;
+    }
+    for (size_t slot = 0; slot < network->count; ++slot) {
+        const cg_character_runtime *viewer = item_target_character(network, (int)slot);
+
+        if (network->connections[slot].character_pool != pool || viewer == NULL) continue;
+        broadcast_map_object(network, &viewer->state, cg_map_objects_get(network->world->objects, object));
+        break;
+    }
+}
+
+static void npc_event_encounter_won(int number, void *context)
+{
+    cg_login_network *network = context;
+    const cg_battle_encounter_create_context *creation = network->battle_encounter;
+    const cg_battle_runtime *battle;
+
+    if (creation == NULL || creation->start == NULL || creation->battles == NULL ||
+        number < 0 || (size_t)number >= creation->count || network->world == NULL ||
+        network->inventory_actions == NULL || network->inventory_actions->state == NULL) return;
+    battle = &creation->battles[number];
+    if (battle->event_respawn_minutes > 0) {
+        cg_character_runtime *npc = cg_character_pool_get(creation->start->characters, battle->event_npc_number);
+
+        if (npc != NULL && npc->map_object == battle->event_npc_object && npc->npc_definition != NULL) {
+            npc->npc_battle_respawning = 1;
+            npc->npc_battle_respawn_time = walk_signed_value((uint32_t)network->current_time +
+                                                             (uint32_t)battle->event_respawn_minutes * 60u);
+            npc->npc_battle_respawn_image = battle->event_npc_image;
+            npc->state.integers[1] = 0;
+            npc->state.integers[2] = 0;
+            if (battle->event_encounter_mode == 3) npc->work_830 = 5;
+            broadcast_remove_object(network, npc);
+        }
+    }
+    if (battle->event_win_destination[1] > 0) {
+        for (int i = 0; i < 5; ++i) {
+            int character = battle->roster.entries[0][i].character;
+            cg_character_runtime *owner = cg_character_pool_get(creation->start->characters, character);
+
+            if (owner != NULL && owner->state.integers[0] == 1 && owner->work_69c == number) {
+                if (battle->event_mine) {
+                    owner->state.integers[251] = owner->state.integers[250];
+                    owner->state.integers[250] = owner->state.integers[249];
+                    owner->state.integers[249] = battle->event_dungeon_sequence;
+                }
+                if (battle->event_win_notification > 0) {
+                    char packet[128];
+                    size_t length;
+
+                    if (cg_world_protocol_wib(battle->event_win_notification, packet, sizeof(packet), &length)) {
+                        for (size_t slot = 0; slot < network->count; ++slot) {
+                            if (network->connections[slot].character_pool != creation->start->characters ||
+                                item_target_character(network, (int)slot) != owner) continue;
+                            cg_login_network_emit(network, (int)slot, packet, length);
+                            break;
+                        }
+                    }
+                }
+                network_warp_character(network, owner, battle->event_win_destination, 0);
+            }
+        }
+    }
+    if (battle->event_mine && battle->event_mine_mark_floor > 0 &&
+        (network->npc_dungeon_count == 0 || network->npc_dungeons != NULL)) {
+        npc_event_mine_finished(network, creation->start->characters, battle);
+    }
+}
+
+static void npc_event_encounter_message(cg_login_network *network, cg_character_pool *pool,
+                                         int number, const cg_character_runtime *npc,
+                                         int32_t message, int32_t color, int32_t mode)
+{
+    int members[5];
+    int count = cg_character_pool_party_members(pool, number, members);
+    const char *text = cg_message_file_get(network->npc_messages, message);
+    char packet[4144];
+    size_t length;
+
+    if (text == NULL || count < 1 ||
+        !cg_world_protocol_chat_message(npc->map_object, npc->state.name, text, NULL, color, mode,
+                                        packet, sizeof(packet), &length)) return;
+    for (size_t slot = 0; slot < network->count; ++slot) {
+        const cg_login_connection *connection = network->connections + slot;
+        const cg_character_runtime *member = item_target_character(network, (int)slot);
+
+        if (connection->character_pool != pool || member == NULL) continue;
+        for (int i = 0; i < count; ++i) {
+            if (member->number != members[i]) continue;
+            cg_login_network_emit(network, (int)slot, packet, length);
+            break;
+        }
+    }
+}
+
+static int npc_event_encounter(cg_login_network *network, cg_character_pool *pool,
+                               int number, const cg_character_runtime *npc, char *text)
+{
+    cg_battle_encounter_create_context creation;
+    cg_battle_list_encounter list = {0};
+    cg_battle_encounter_request request = {0};
+    const cg_character_runtime *owner;
+    int32_t destination[4] = {0};
+    int ids[16];
+    int battle;
+    int mode;
+    int required_item = 0;
+    int consume_item = 0;
+    int32_t respawn_minutes = 0;
+    int32_t messages[7] = {-1, -1, -1, -1, -1, -1, -1};
+    int32_t failure_message = 0;
+    int32_t repeat_message = 0;
+    int mine = 0;
+    int32_t mine_mark_floor = 0;
+    int32_t win_notification = 0;
+    int32_t dungeon_sequence = -1;
+    int32_t colors[4] = {0};
+    int32_t modes[4] = {0};
+    int members[5];
+    int item_slots[5];
+    int member_count = 0;
+    char *field = text;
+
+    if (network->battle_encounter == NULL || network->battle_encounter->start == NULL ||
+        network->battle_encounter->start->characters != pool || network->world == NULL) return 0;
+    for (int i = 0; field != NULL; ++i) {
+        char *next = strchr(field, '|');
+        const char *value = field;
+
+        if (next != NULL) *next++ = '\0';
+        if (i == 0) {
+            if (!itemshop2_read_number(&value, &mode) || *value != '\0' ||
+                (mode != 2 && mode != 3)) return 0;
+        } else if ((i == 1 || i == 18) && *value != '\0') {
+            for (int j = 0; j < 4; ++j) {
+                int coordinate;
+
+                if (!itemshop2_read_number(&value, &coordinate) || (j < 3 && *value++ != ',')) return 0;
+                destination[j] = coordinate;
+            }
+            if (*value != '\0') return 0;
+        } else if (i == 2 && *value != '\0') {
+            if (!itemshop2_read_number(&value, &required_item) || *value != '\0') return 0;
+        } else if (i == 3 && *value != '\0') {
+            if (strcmp(value, "-1") == 0) consume_item = 1;
+            else if (strcmp(value, "0") != 0) return 0;
+        } else if (i == 4 && *value != '\0') {
+            for (int j = 0; ; ++j) {
+                if (j == 7 || !npc_event_read_integer(&value, &messages[j])) return 0;
+                if (*value == '\0') break;
+                if (*value++ != ',') return 0;
+            }
+        } else if ((i == 5 || i == 6 || i == 7) && *value != '\0') {
+            int32_t message;
+
+            if (!npc_event_read_integer(&value, &message) || *value != '\0') return 0;
+            if (i == 5) repeat_message = message;
+            if (i == 7) failure_message = message;
+        } else if (i >= 10 && i < 18 && *value != '\0') {
+            int32_t setting;
+
+            if (!npc_event_read_integer(&value, &setting) || *value != '\0') return 0;
+            if (setting < 0) setting = 0;
+            if ((i & 1) == 0) colors[(i - 10) / 2] = setting;
+            else modes[(i - 11) / 2] = setting;
+        } else if ((i == 19 || i == 20) && *value != '\0') {
+            int32_t setting;
+
+            if (!npc_event_read_integer(&value, &setting) || *value != '\0') return 0;
+            if (i == 19) {
+                mine = 1;
+                consume_item = 1;
+            } else mine_mark_floor = setting;
+        } else if (i == 21 && *value != '\0') {
+            int32_t setting;
+
+            if (!npc_event_read_integer(&value, &setting)) return 0;
+            if (*value == ',') {
+                ++value;
+                if (!npc_event_read_integer(&value, &setting)) return 0;
+            }
+            if (*value != '\0') return 0;
+        } else if (i == 22 && *value != '\0') {
+            if (!npc_event_read_integer(&value, &win_notification) || *value != '\0') return 0;
+        } else if (i == 8 && *value != '\0') {
+            if (!npc_event_read_integer(&value, &respawn_minutes) || *value != '\0') return 0;
+        } else if (i == 9) {
+            for (;;) {
+                if (list.count == sizeof(ids) / sizeof(*ids) ||
+                    !itemshop2_read_number(&value, &ids[list.count])) return 0;
+                ++list.count;
+                if (*value == '\0') break;
+                if (*value++ != ',') return 0;
+            }
+        } else if (*value != '\0' && !((i == 3 || i == 8) && strcmp(value, "0") == 0)) return 0;
+        field = next;
+    }
+    if (list.count == 0 || (destination[1] > 0 &&
+        !cg_map_registry_contains(network->world->maps, (unsigned)destination[0],
+                                  destination[1], destination[2], destination[3]))) return 0;
+    owner = cg_character_pool_get(pool, number);
+    if (owner == NULL || owner->state.integers[0] != 1 || owner->work_698 != 0 ||
+        npc->state.integers[1] == 0) return 0;
+    {
+        const cg_map_file *map = cg_map_registry_find(network->world->maps,
+            (unsigned)npc->state.integers[3], npc->state.integers[4]);
+
+        if (map != NULL && map->sequence > 0) dungeon_sequence = map->sequence;
+    }
+    if (mine && network->npc_mine_repeat_limit == 1 &&
+        (owner->state.integers[249] == dungeon_sequence || owner->state.integers[250] == dungeon_sequence ||
+         owner->state.integers[251] == dungeon_sequence)) {
+        if (repeat_message > 0) {
+            npc_event_encounter_message(network, pool, number, npc, repeat_message, colors[1], modes[1]);
+        }
+        return 0;
+    }
+    if (mine && network->npc_dungeon_count != 0 && network->npc_dungeons == NULL) return 0;
+    if (required_item > 0) {
+        member_count = cg_character_pool_party_members(pool, number, members);
+        if (member_count < 1) return 0;
+        if (consume_item && (network->inventory_actions == NULL || network->inventory_actions->state == NULL ||
+            network->inventory_actions->state->inventory == NULL || cg_character_pool_items(pool) == NULL)) return 0;
+        if (network->inventory_actions == NULL || network->inventory_actions->selection == NULL) return 0;
+        for (int i = 0; i < member_count; ++i) {
+            item_slots[i] = -1;
+            for (int physical = 0; physical < network->inventory_actions->selection->maximum_items; ++physical) {
+                const cg_character_inventory_entry *item = cg_character_pool_inventory_item(pool, members[i], 0, physical);
+
+                if (item == NULL || item->item.fields[0] != required_item) continue;
+                item_slots[i] = physical;
+                break;
+            }
+            if (item_slots[i] < 0) {
+                if (failure_message != 0) {
+                    npc_event_encounter_message(network, pool, number, npc, failure_message, colors[3], modes[3]);
+                }
+                return 0;
+            }
+        }
+    }
+    {
+        const cg_login_inventory_action_context *actions = network->inventory_actions;
+        const cg_character_item_factory *factory = actions == NULL || actions->selection == NULL ?
+                                                    NULL : actions->selection->item_factory;
+        int count = 0;
+        int choice;
+
+        if (factory == NULL || factory->random == NULL) return 0;
+        choice = factory->random(factory->random_context, 0, 6);
+        if (choice < 0 || choice > 6) return 0;
+        for (int i = 0; i < 7; ++i) {
+            if (messages[i] != -1) ++count;
+        }
+        if (count > 0) {
+            choice %= count;
+            for (int i = 0; i < 7; ++i) {
+                if (messages[i] == -1) continue;
+                if (choice-- != 0) continue;
+                if (messages[i] > 0) {
+                    npc_event_encounter_message(network, pool, number, npc, messages[i], colors[0], modes[0]);
+                }
+                break;
+            }
+        }
+    }
+    if (owner->work_82c == 2) {
+        owner = cg_character_pool_get(pool, owner->party_members[0]);
+        if (owner == NULL) return 0;
+    }
+    list.encounter_ids = ids;
+    list.map_group = (unsigned)npc->state.integers[3];
+    list.floor = npc->state.integers[4];
+    list.scale_to_map = mine;
+    list.side_marker = dungeon_sequence;
+    request.kind = 1;
+    request.list = &list;
+    if (destination[1] > 0 || respawn_minutes > 0 || mine) {
+        if (network->inventory_actions == NULL || network->inventory_actions->state == NULL) return 0;
+        request.completion = npc_event_encounter_won;
+        request.completion_context = network;
+        request.event_win_destination = destination;
+    }
+    creation = *network->battle_encounter;
+    creation.current_time = (int32_t)network->current_time;
+    creation.current_microseconds = network->current_microseconds;
+    if (cg_battle_encounter_create(owner->number, &request, &creation, &battle) != 0 || battle < 0) return 0;
+    creation.battles[battle].event_npc_number = npc->number;
+    creation.battles[battle].event_npc_object = npc->map_object;
+    creation.battles[battle].event_npc_image = npc->state.integers[1];
+    creation.battles[battle].event_respawn_minutes = respawn_minutes;
+    creation.battles[battle].event_encounter_mode = mode;
+    creation.battles[battle].event_mine = mine;
+    creation.battles[battle].event_dungeon_sequence = dungeon_sequence;
+    creation.battles[battle].event_mine_mark_floor = mine_mark_floor;
+    creation.battles[battle].event_win_notification = win_notification;
+    {
+        const cg_character_runtime *initiator = cg_character_pool_get(pool, number);
+
+        if (initiator != NULL) memcpy(creation.battles[battle].event_owner_name, initiator->state.name,
+                                      sizeof(creation.battles[battle].event_owner_name));
+    }
+    if (consume_item && required_item > 0) {
+        for (int i = 0; i < member_count; ++i) {
+            const cg_character_inventory_entry *item = cg_character_pool_inventory_item(pool, members[i], 0, item_slots[i]);
+            cg_character_inventory_entry detached;
+            int item_number;
+
+            if (item == NULL || item->item.fields[0] != required_item) return 0;
+            item_number = cg_character_pool_inventory_number(pool, members[i], 0, item_slots[i]);
+            if (cg_character_pool_detach_inventory(pool, members[i], item_slots[i], &detached) != 1 ||
+                !cg_character_pool_release_item(pool, item_number)) return 0;
+            for (size_t slot = 0; slot < network->count; ++slot) {
+                const cg_character_runtime *member = item_target_character(network, (int)slot);
+
+                if (member == NULL || member->number != members[i] ||
+                    network->connections[slot].character_pool != pool) continue;
+                npc_send_physical_inventory(network, (int)slot, network->connections[slot].session.serial,
+                                                &item_slots[i], 1, network->inventory_actions->state->inventory);
+                break;
+            }
+        }
+    }
+    return 1;
+}
+
+static int npc_event_give_pet(cg_login_network *network, int slot, int id)
+{
+    const cg_login_inventory_action_context *actions = network->inventory_actions;
+    const cg_character_pet_source_context *generation = network->npc_pet_generation;
+    const cg_character_pet_creation_context *creation = network->npc_pet_creation;
+    cg_character_login_state state;
+    cg_character_pet_source source;
+    int index;
+    int pet_slot;
+
+    if (generation == NULL || creation == NULL || actions == NULL ||
+        actions->selection == NULL || actions->selection->calculation == NULL) return 0;
+    index = cg_enemy_find_index((void *)generation->enemies, id);
+    if (!cg_character_pet_generate_source(index, 0, 0, generation, &state, &source)) return 0;
+    return cg_login_network_create_pet(network, slot, network->connections[slot].session.serial,
+                                       &source, creation, generation->stats,
+                                       actions->selection->calculation->suits,
+                                       actions->selection->calculation->limits, &pet_slot) != 0;
+}
+
+static int npc_event_weighted_pet(cg_login_network *network, int slot, const char *options)
+{
+    const cg_character_pet_source_context *generation = network->npc_pet_generation;
+    const char *cursor = options;
+    int total = 0;
+    int id;
+    int weight;
+    int roll;
+
+    if (generation == NULL || generation->random == NULL) return 0;
+    for (;;) {
+        if (!npc_event_reward_option(&cursor, &id, &weight, NULL) || weight > INT_MAX - total ||
+            cg_enemy_find_index((void *)generation->enemies, id) < 0) return 0;
+        total += weight;
+        if (*cursor == ')') {
+            if (cursor[1] != '\0') return 0;
+            break;
+        }
+        if (*cursor++ != ',') return 0;
+    }
+    roll = generation->random(generation->random_context, 1, total);
+    if (roll < 1 || roll > total) return 0;
+    cursor = options;
+    for (;;) {
+        if (!npc_event_reward_option(&cursor, &id, &weight, NULL)) return 0;
+        if (roll <= weight) return npc_event_give_pet(network, slot, id);
+        roll -= weight;
+        if (*cursor++ != ',') return 0;
+    }
+}
+
+static int npc_event_set_durability(cg_login_network *network, int slot, const char *text)
+{
+    cg_login_connection *connection = network->connections + slot;
+    cg_character_pool *pool = connection->character_pool;
+    cg_character_runtime *owner = item_target_character(network, slot);
+    const cg_login_inventory_action_context *actions = network->inventory_actions;
+    cg_character_inventory_entry *entry;
+    const cg_login_inventory_context *inventory;
+    char operation;
+    char message[256];
+    char packet[600];
+    size_t length = 0;
+    int id;
+    int amount;
+    int item_slot;
+    int32_t durability;
+    int broken;
+    int notice = 0;
+    int sent = 1;
+
+    if (owner == NULL || actions == NULL || actions->state == NULL || actions->state->inventory == NULL ||
+        !itemshop2_read_number(&text, &id) || *text++ != ',') return 0;
+    operation = *text;
+    if (operation == '-') ++text;
+    if (!itemshop2_read_number(&text, &amount) || *text != '\0') return 0;
+    item_slot = npc_event_find_inventory_slot(pool, owner->number, id, 0);
+    if (item_slot < 0) return 0;
+    entry = cg_character_pool_inventory_item(pool, owner->number, 0, item_slot);
+    if (entry == NULL) return 0;
+    inventory = actions->state->inventory;
+    durability = amount;
+    if (operation == '+') durability = walk_signed_value((uint32_t)entry->item.fields[65] + (uint32_t)amount);
+    else if (operation == '-') durability = walk_signed_value((uint32_t)entry->item.fields[65] - (uint32_t)amount);
+    broken = durability < 1;
+    if (broken) {
+        if (cg_character_pool_items(pool) == NULL || actions->selection == NULL ||
+            actions->selection->calculation == NULL || actions->state->status == NULL) return 0;
+        notice = 1217;
+    } else {
+        if (durability > entry->item.fields[13]) durability = entry->item.fields[13];
+        if (operation == '-' && amount > 0 && durability <= amount) notice = 1216;
+    }
+    if (notice != 0) {
+        const char *name = cg_character_item_display_name(&entry->item);
+        const cg_localized_messages *messages = inventory->effects == NULL ? NULL : inventory->effects->messages;
+        int written;
+
+        if (name == NULL) return 0;
+        written = snprintf(message, sizeof(message), cg_localized_message_get(messages, notice), name);
+        if (written < 0 || (size_t)written >= sizeof(message) ||
+            !cg_world_protocol_zd(message, packet, sizeof(packet), &length)) return 0;
+    }
+    if (broken) {
+        cg_character_inventory_entry detached;
+        int number = cg_character_pool_inventory_number(pool, owner->number, 0, item_slot);
+
+        if (cg_character_pool_detach_inventory(pool, owner->number, item_slot, &detached) != 1 ||
+            !cg_character_pool_release_item(pool, number)) return 0;
+    } else entry->item.fields[65] = durability;
+    if (notice != 0 && owner->work_4148 == 0 &&
+        !cg_login_network_emit(network, slot, packet, length)) sent = 0;
+    if (!npc_send_physical_inventory(network, slot, connection->session.serial,
+                                      &item_slot, 1, inventory)) sent = 0;
+    if (broken) {
+        if (!item_titles_updated(network, owner, slot, inventory, 1)) sent = 0;
+        if (item_slot < 8) {
+            if (!cg_character_pool_recalculate_login(pool, owner->number, actions->selection->calculation)) return 0;
+            if (!cg_login_network_send_status_mask(network, slot, -1, actions->state->status)) sent = 0;
+            if (!cg_login_network_send_detail_mask(network, slot, -1)) sent = 0;
+        }
+    }
+    return sent;
+}
+
+static int npc_event_kill_item(cg_login_network *network, int slot, int id, int quantity,
+                               int identified, int item_slot, int item_number)
+{
+    cg_login_connection *connection = network->connections + slot;
+    cg_character_pool *pool = connection->character_pool;
+    cg_character_runtime *owner = item_target_character(network, slot);
+    const cg_login_inventory_action_context *actions = network->inventory_actions;
+    int64_t available = 0;
+    int remove_all = quantity == 0;
+    int limit;
+    int sent = 1;
+
+    if (owner == NULL || quantity < 0 || cg_character_pool_items(pool) == NULL ||
+        actions == NULL || actions->state == NULL || actions->state->inventory == NULL) return 0;
+    limit = owner->state.integers[32];
+    if (limit < 8 || (size_t)limit > owner->inventory_count) return 0;
+    if (!remove_all) {
+        for (int i = 8; i < limit; ++i) {
+            const cg_character_inventory_entry *entry = cg_character_pool_inventory_item(pool, owner->number, 0, i);
+
+            if (entry != NULL && entry->item.fields[0] == id &&
+                (identified < 0 || (entry->item.fields[63] != 0) == identified)) {
+                available += entry->item.fields[10] > 1 ? entry->item.fields[9] : 1;
+            }
+        }
+        if (available < quantity) return 0;
+    }
+    if (remove_all || item_slot < 8 || item_slot >= limit || item_number < 0 ||
+        cg_character_pool_inventory_number(pool, owner->number, 0, item_slot) != item_number) item_slot = -1;
+    for (int cursor = item_slot < 0 ? 8 : 7; cursor < limit && (remove_all || quantity > 0); ++cursor) {
+        int i = cursor == 7 ? item_slot : cursor;
+        cg_character_inventory_entry *entry;
+        int stack;
+
+        if (cursor == item_slot) continue;
+        entry = cg_character_pool_inventory_item(pool, owner->number, 0, i);
+
+        if (entry == NULL || entry->item.fields[0] != id ||
+            (identified >= 0 && (entry->item.fields[63] != 0) != identified)) continue;
+        stack = entry->item.fields[10] > 1 ? entry->item.fields[9] : 1;
+        if (!remove_all && stack <= 0) continue;
+        if (!remove_all && stack > quantity) {
+            entry->item.fields[9] -= quantity;
+            quantity = 0;
+        } else {
+            cg_character_inventory_entry detached;
+            int number = cg_character_pool_inventory_number(pool, owner->number, 0, i);
+
+            if (cg_character_pool_detach_inventory(pool, owner->number, i, &detached) != 1 ||
+                !cg_character_pool_release_item(pool, number)) return 0;
+            if (!remove_all) quantity -= stack;
+        }
+        if (!npc_send_physical_inventory(network, slot, connection->session.serial,
+                                             &i, 1, actions->state->inventory)) sent = 0;
+    }
+    return sent;
+}
+
+static int npc_event_kill_drug_dish(cg_login_network *network, int slot, const char *text)
+{
+    cg_login_connection *connection = network->connections + slot;
+    cg_character_pool *pool = connection->character_pool;
+    cg_character_runtime *owner = item_target_character(network, slot);
+    const cg_login_inventory_action_context *actions = network->inventory_actions;
+    const cg_login_inventory_context *inventory;
+    const char *message;
+    const char *placeholder;
+    int limit;
+    int sent = 1;
+
+    if (owner == NULL || actions == NULL || actions->selection == NULL ||
+        actions->selection->calculation == NULL || actions->state == NULL ||
+        actions->state->inventory == NULL || actions->state->status == NULL) return 0;
+    inventory = actions->state->inventory;
+    if (*text == '(') {
+        int id;
+
+        ++text;
+        if (!itemshop2_read_number(&text, &id) || strcmp(text, ")") != 0) return 0;
+        message = cg_message_file_get(network->npc_messages, id);
+        if (message == NULL) return 0;
+    } else {
+        if (*text != '\0') return 0;
+        message = cg_localized_message_get(inventory->effects == NULL ? NULL : inventory->effects->messages, 1213);
+    }
+    placeholder = strstr(message, "%s");
+    limit = owner->state.integers[32];
+    if (limit < 0 || (size_t)limit > owner->inventory_count) return 0;
+    for (int i = 8; i < limit; ++i) {
+        const cg_character_inventory_entry *entry = cg_character_pool_inventory_item(pool, owner->number, 0, i);
+        cg_character_inventory_entry detached;
+        const char *name;
+        const char *notice = message;
+        char rendered[1024];
+        char packet[4144];
+        size_t length;
+        int item_number;
+
+        if (!npc_event_is_drug_dish(entry)) continue;
+        name = cg_character_item_display_name(&entry->item);
+        if (name == NULL) return 0;
+        if (placeholder != NULL) {
+            int written = snprintf(rendered, sizeof(rendered), "%.*s%.32s%s",
+                                   (int)(placeholder - message), message, name, placeholder + 2);
+
+            if (written < 0 || (size_t)written >= sizeof(rendered)) return 0;
+            notice = rendered;
+        }
+        if (!cg_world_protocol_zd(notice, packet, sizeof(packet), &length)) return 0;
+        item_number = cg_character_pool_inventory_number(pool, owner->number, 0, i);
+        if (cg_character_pool_detach_inventory(pool, owner->number, i, &detached) != 1 ||
+            !cg_character_pool_release_item(pool, item_number)) return 0;
+        if (owner->work_4148 == 0 && !cg_login_network_emit(network, slot, packet, length)) sent = 0;
+        if (!npc_send_physical_inventory(network, slot, connection->session.serial, &i, 1, inventory)) sent = 0;
+    }
+    if (!item_titles_updated(network, owner, slot, inventory, 1)) sent = 0;
+    if (!cg_character_pool_recalculate_login(pool, owner->number, actions->selection->calculation)) return 0;
+    if (!cg_login_network_send_status_mask(network, slot, -1, actions->state->status)) sent = 0;
+    if (!cg_login_network_send_detail_mask(network, slot, -1)) sent = 0;
+    return sent;
+}
+
+static int npc_event_set_object(cg_login_network *network, const char *text)
+{
+    int32_t fields[5];
+    int sent = 1;
+
+    if (network->world == NULL || network->house_sign_maps == NULL ||
+        network->world->maps != network->house_sign_maps) return 0;
+    for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); ++i) {
+        char *end;
+        long long value = strtoll(text, &end, 10);
+
+        if (end == text || value < INT32_MIN || value > INT32_MAX) return 0;
+        fields[i] = (int32_t)value;
+        if (i + 1 == sizeof(fields) / sizeof(fields[0])) {
+            if (*end != '\0') return 0;
+        } else {
+            if (*end != ',') return 0;
+            text = end + 1;
+        }
+    }
+    if (fields[0] < 0 || fields[4] < -1 || fields[4] > UINT16_MAX ||
+        cg_map_registry_set_cell(network->house_sign_maps, (unsigned)fields[0],
+                                 fields[1], fields[2], fields[3], -1, fields[4]) != CG_MAP_OK) return 0;
+    for (size_t i = 0; i < network->count; ++i) {
+        const cg_character_runtime *viewer = item_target_character(network, (int)i);
+        int64_t dx;
+        int64_t dy;
+
+        if (viewer == NULL || viewer->state.integers[3] != fields[0] ||
+            viewer->state.integers[4] != fields[1]) continue;
+        dx = (int64_t)fields[2] - viewer->state.integers[5];
+        dy = (int64_t)fields[3] - viewer->state.integers[6];
+        if (dx >= -13 && dx <= 13 && dy >= -13 && dy <= 13 &&
+            !cg_world_map_service_send_cell_at(network->world, fields, (int)i,
+                                              cg_login_network_emit, network)) sent = 0;
+    }
+    return sent;
+}
+
+static int npc_event_play_sound(cg_login_network *network, int slot, const char *text)
+{
+    int32_t fields[3];
+    char packet[64];
+    size_t length;
+
+    for (size_t i = 0; i < 3; ++i) {
+        if (!npc_event_read_integer(&text, &fields[i])) return 0;
+        if (i < 2 && *text++ != ',') return 0;
+    }
+    return *text == '\0' && cg_world_protocol_script_sound(fields, packet, sizeof(packet), &length) &&
+            cg_login_network_emit(network, slot, packet, length);
+}
+
+static int npc_event_parse_notice(const cg_message_file *messages, char *text, char **notice)
+{
+    const char *end = text;
+    int id;
+    const char *source;
+
+    if (!itemshop2_read_number(&end, &id) || *end != ')' || end[1] != '\0') return 0;
+    source = cg_message_file_get(messages, id);
+    if (source == NULL || *source == '\0') return 0;
+    text[end - text] = '\0';
+    *notice = text;
+    return 1;
+}
+
+static int npc_event_give_stamp_item(cg_login_network *network, int slot, const char *text)
+{
+    cg_login_connection *connection = network->connections + slot;
+    cg_character_pool *pool = connection->character_pool;
+    cg_character_runtime *owner = item_target_character(network, slot);
+    const cg_login_inventory_action_context *actions = network->inventory_actions;
+    cg_item_pool *items = cg_character_pool_items(pool);
+    const cg_character_item_factory *factory;
+    const cg_item_template *definition;
+    const char *stamp;
+    int id;
+    int quantity = 1;
+    int maximum;
+    int sent = 1;
+
+    if (owner == NULL || items == NULL || actions == NULL || actions->selection == NULL ||
+        actions->selection->calculation == NULL || actions->state == NULL ||
+        actions->state->inventory == NULL || actions->state->status == NULL) return 0;
+    factory = actions->selection->item_factory;
+    if (factory == NULL || !itemshop2_read_number(&text, &id) ||
+        memchr(owner->state.name, '\0', sizeof(owner->state.name)) == NULL ||
+        memchr(owner->state.cdkey, '\0', sizeof(owner->state.cdkey)) == NULL) return 0;
+    stamp = owner->state.name;
+    if (*text == ',') {
+        ++text;
+        if (!itemshop2_read_number(&text, &quantity)) return 0;
+        if (*text == ',') {
+            stamp = ++text;
+            if ((*stamp >= '0' && *stamp <= '9') || *stamp == '\0') return 0;
+            text += strlen(text);
+        }
+    }
+    if (*text != '\0' || quantity <= 0 || *stamp == '\0') return 0;
+    definition = cg_item_template_find(factory->templates, id);
+    if (definition == NULL || definition->fields[10] > 1) return 1;
+    maximum = actions->selection->maximum_items;
+    for (int i = 0; i < quantity; ++i) {
+        int number = cg_item_pool_generate(items, factory, id, (uint32_t)network->current_time);
+        cg_character_inventory_entry *entry = cg_item_pool_get(items, number);
+        cg_character_inventory_entry detached;
+        int destination;
+
+        if (entry == NULL) return sent;
+        if (entry->item.fields[10] > 1 ||
+            (((uint32_t)entry->item.fields[4] & 1u) != 0 && entry->item.strings[2][0] != '\0') ||
+            !cg_character_item_mark(&entry->item, stamp, owner->state.cdkey)) {
+            cg_character_pool_release_item(pool, number);
+            return sent;
+        }
+        entry->item.fields[63] = 1;
+        detached = *entry;
+        destination = cg_character_pool_add_inventory(pool, owner->number, maximum, &detached);
+        if (destination < 0 || destination >= maximum) {
+            cg_character_pool_release_item(pool, number);
+            return sent;
+        }
+        if (!npc_send_physical_inventory(network, slot, connection->session.serial,
+                                             &destination, 1, actions->state->inventory)) sent = 0;
+    }
+    if (!cg_character_pool_recalculate_login(pool, owner->number, actions->selection->calculation) ||
+        !cg_login_network_send_status_mask(network, slot, -1, actions->state->status)) sent = 0;
+    return sent;
+}
+
+static int npc_event_give_stack_item(cg_login_network *network, int slot, const char *text)
+{
+    const cg_login_inventory_action_context *actions = network->inventory_actions;
+    cg_login_connection *connection = network->connections + slot;
+    cg_character_pool *pool = connection->character_pool;
+    cg_character_runtime *owner = item_target_character(network, slot);
+    cg_item_pool *items = cg_character_pool_items(pool);
+    const cg_character_item_factory *factory;
+    const cg_item_template *definition;
+    const cg_character_item *last = NULL;
+    const char *message = NULL;
+    const char *placeholder;
+    const char *name;
+    char rendered[1024];
+    char packet[4144];
+    size_t length;
+    int quantity = 1;
+    int id;
+    int limit;
+    int maximum;
+    int stack;
+    int sent = 1;
+    int free_slots = 0;
+
+    if (owner == NULL || items == NULL || actions == NULL || actions->selection == NULL ||
+        actions->selection->calculation == NULL || actions->state == NULL ||
+        actions->state->inventory == NULL || actions->state->status == NULL) return 0;
+    factory = actions->selection->item_factory;
+    if (factory == NULL) return 0;
+    if (*text == '(') {
+        ++text;
+        if (!npc_event_weighted_reward_choice(network, &text, &id, &quantity, 1)) return 0;
+    } else {
+        if (!itemshop2_read_number(&text, &id)) return 0;
+        if (*text == ',') {
+            ++text;
+            if (!itemshop2_read_number(&text, &quantity)) return 0;
+        }
+    }
+    if (*text != '\0') {
+        int notice;
+
+        if (*text++ != ',' || *text++ != '(' || !itemshop2_read_number(&text, &notice) ||
+            strcmp(text, ")") != 0) return 0;
+        message = cg_message_file_get(network->npc_messages, notice);
+        if (message == NULL) return 0;
+    }
+    definition = cg_item_template_find(factory->templates, id);
+    if (definition == NULL || definition->fields[10] < 2 || quantity <= 0) return 0;
+    stack = definition->fields[10];
+    maximum = actions->selection->maximum_items;
+    limit = owner->state.integers[32] < maximum ? owner->state.integers[32] : maximum;
+    if (limit <= 8 || (size_t)limit > owner->inventory_count) return 0;
+    for (int i = 8; i < limit && quantity > 0; ++i) {
+        cg_character_inventory_entry *entry = cg_character_pool_inventory_item(pool, owner->number, 0, i);
+        int room;
+
+        if (entry == NULL) {
+            if (cg_character_pool_inventory_number(pool, owner->number, 0, i) < 0) ++free_slots;
+            continue;
+        }
+        if (entry->item.fields[0] != id || entry->item.fields[63] == 0 ||
+            entry->item.fields[9] < 0 || entry->item.fields[9] >= stack) continue;
+        room = stack - entry->item.fields[9];
+        if (room > quantity) room = quantity;
+        entry->item.fields[9] += room;
+        quantity -= room;
+        last = &entry->item;
+        if (!npc_send_physical_inventory(network, slot, connection->session.serial,
+                                             &i, 1, actions->state->inventory)) sent = 0;
+    }
+    while (quantity > 0 && free_slots > 0) {
+        int number = cg_item_pool_generate(items, factory, id, (uint32_t)network->current_time);
+        cg_character_inventory_entry *entry = cg_item_pool_get(items, number);
+        cg_character_inventory_entry detached;
+        int destination;
+        int count;
+
+        if (entry == NULL) return 0;
+        count = entry->item.fields[10] > 1 ? entry->item.fields[10] : 1;
+        if (count > quantity) count = quantity;
+        entry->item.fields[9] = count;
+        entry->item.fields[63] = 1;
+        detached = *entry;
+        destination = cg_character_pool_add_inventory(pool, owner->number, maximum, &detached);
+        if (destination < 0 || destination >= limit) {
+            cg_character_pool_release_item(pool, number);
+            return 0;
+        }
+        --free_slots;
+        quantity -= count;
+        last = &entry->item;
+        if (!npc_send_physical_inventory(network, slot, connection->session.serial,
+                                             &destination, 1, actions->state->inventory)) sent = 0;
+    }
+    if (quantity > 0) return 0;
+    name = cg_character_item_display_name(last);
+    if (name == NULL) return 0;
+    if (message == NULL) {
+        const cg_character_item_effects_context *effects = actions->state->inventory->effects;
+
+        message = cg_localized_message_get(effects == NULL ? NULL : effects->messages, 1212);
+    }
+    placeholder = strstr(message, "%s");
+    if (placeholder != NULL) {
+        int written = snprintf(rendered, sizeof(rendered), "%.*s%.32s%s",
+                               (int)(placeholder - message), message, name, placeholder + 2);
+
+        if (written < 0 || (size_t)written >= sizeof(rendered)) return 0;
+        message = rendered;
+    }
+    if (!cg_world_protocol_zd(message, packet, sizeof(packet), &length) ||
+        !cg_login_network_emit(network, slot, packet, length)) sent = 0;
+    if (!cg_character_pool_recalculate_login(pool, owner->number, actions->selection->calculation) ||
+        !cg_login_network_send_status_mask(network, slot, -1, actions->state->status)) sent = 0;
+    return sent;
+}
+
+static int npc_event_selection_label(const char **text, int *option, int *id)
+{
+    const char *cursor = *text;
+
+    if (strncmp(cursor, "select[", 7) != 0) return 0;
+    cursor += 7;
+    if (!itemshop2_read_number(&cursor, option) || *option < 1 || *option > 8 ||
+        *cursor++ != ']' || *cursor++ != '_' || !itemshop2_read_number(&cursor, id)) return 0;
+    *text = cursor;
+    return 1;
+}
+
+static int npc_event_kill_pet(cg_login_network *network, int slot, char *text, int minimum)
+{
+    cg_login_connection *connection = network->connections + slot;
+    cg_character_pool *pool = connection->character_pool;
+    cg_character_runtime *owner = item_target_character(network, slot);
+    const char *argument = text;
+    char *notice = NULL;
+    const char *message = cg_localized_message_get(NULL, 1213);
+    int level = minimum ? 1 : 9999;
+    int id;
+
+    if (owner == NULL || !itemshop2_read_number(&argument, &id)) return 0;
+    if (argument[0] == ',' && argument[1] != '(') {
+        ++argument;
+        if (!itemshop2_read_number(&argument, &level)) return 0;
+    }
+    if (argument[0] == ',' && argument[1] == '(') {
+        if (!npc_event_parse_notice(network->npc_messages, text + (argument - text) + 2, &notice)) return 0;
+    } else if (*argument != '\0') return 0;
+    if (notice != NULL) {
+        const char *cursor = notice;
+        int message_id;
+
+        if (!itemshop2_read_number(&cursor, &message_id)) return 0;
+        message = cg_message_file_get(network->npc_messages, message_id);
+    }
+    if (message == NULL) return 0;
+
+    for (int i = 0; i < 5; ++i) {
+        const cg_character_pet_slot *pet = cg_character_pool_pet(pool, owner->number, 0, i);
+        cg_character_pet_slot removed;
+        char expanded[1024];
+        char rendered[1024];
+        char packet[4144];
+        size_t length;
+        const char *name;
+        const char *placeholder;
+        int written;
+        int success;
+
+        if (pet == NULL || pet->pet.fields[69] != id ||
+            (minimum ? pet->pet.fields[8] < level : pet->pet.fields[8] > level)) continue;
+        name = pet->pet.strings[1][0] != 0 ? pet->pet.strings[1] : pet->pet.strings[0];
+        if (!npc_event_expand_message(network, slot, message, expanded, sizeof(expanded), NULL)) return 0;
+        placeholder = strstr(expanded, "%s");
+        if (placeholder != NULL) {
+            written = snprintf(rendered, sizeof(rendered), "%.*s%.32s%s",
+                               (int)(placeholder - expanded), expanded, name, placeholder + 2);
+            if (written < 0 || (size_t)written >= sizeof(rendered)) return 0;
+        }
+        if (!cg_world_protocol_zd(placeholder == NULL ? expanded : rendered,
+                                  packet, sizeof(packet), &length)) return 0;
+        if (owner->work_7d8 == i) {
+            cg_login_network_character_dismount(network, owner);
+            if (owner->work_7d8 == i) return 0;
+        }
+        if (pet->map_object >= 0 && !cg_character_pool_recall_pet(pool, owner->number, i,
+                                                        cg_login_network_pet_mail_removed, NULL, network)) return 0;
+        if (cg_character_pool_detach_pet(pool, owner->number, i, &removed) != 1 ||
+            !cg_character_pool_free_detached_pet(pool, &removed)) return 0;
+        if (owner->state.integers[64] == i) owner->state.integers[64] = -1;
+        if (owner->display_pet == i) {
+            owner->display_pet = -1;
+            broadcast_entry_object(network, owner);
+        }
+        success = cg_login_network_send_pet_status(network, slot, connection->session.serial,
+                                                   i, -1, NULL, 0, 0);
+        if (!cg_login_network_send_pet_details(network, slot, connection->session.serial, i, -1)) success = 0;
+        if (!cg_login_network_emit(network, slot, packet, length)) success = 0;
+        return success;
+    }
+    return 0;
+}
+
+static int npc_event_window_buttons(const char *text, int *previous_label, int *next_label, int selections[8])
+{
+    static const struct {
+        const char *name;
+        int bit;
+    } buttons[] = {{"ok", 1}, {"cancel", 2}, {"yes", 4}, {"no", 8}, {"prev", 16}, {"next", 32}};
+    int mask = 0;
+    int selection = 0;
+
+    for (;;) {
+        const char *end = strchr(text, ',');
+        size_t length = end == NULL ? strlen(text) : (size_t)(end - text);
+        int bit = 0;
+
+        for (size_t i = 0; i < sizeof(buttons) / sizeof(buttons[0]); ++i) {
+            if (strlen(buttons[i].name) == length && strncmp(text, buttons[i].name, length) == 0) {
+                bit = buttons[i].bit;
+                break;
+            }
+        }
+        if (bit == 0 && strncmp(text, "select[", 7) == 0) {
+            const char *label = text;
+            int option;
+            int id;
+
+            if (!npc_event_selection_label(&label, &option, &id) ||
+                label != text + length || selections[option - 1] >= 0) return 0;
+            selections[option - 1] = id;
+            selection = 64;
+            if (end == NULL) return mask | selection;
+            text = end + 1;
+            continue;
+        }
+        if (bit == 0 && length > 5 &&
+            (strncmp(text, "prev_", 5) == 0 || strncmp(text, "next_", 5) == 0)) {
+            const char *label = text + 5;
+            int id;
+
+            if (!itemshop2_read_number(&label, &id) || label != text + length) return 0;
+            if (text[0] == 'p') {
+                *previous_label = id;
+                bit = 16;
+            } else {
+                *next_label = id;
+                bit = 32;
+            }
+        }
+        if (bit == 0) return 0;
+        mask |= bit;
+        if (end == NULL) return mask | selection;
+        text = end + 1;
+    }
+}
+
+static int npc_event_shape(cg_login_network *network, int slot, const cg_character_runtime *npc,
+                              const char *text, int command)
+{
+    cg_login_connection *connection = network->connections + slot;
+    cg_character_pool *pool = connection->character_pool;
+    const cg_map_object *object;
+    char record[128];
+    const char *records[1] = {record};
+    char packet[512];
+    size_t length;
+    int32_t value = command == 0 ? npc->state.integers[1] : 0;
+    int32_t x;
+    int32_t y;
+    int members[5];
+    int count;
+
+    if (network->world == NULL || network->world->objects == NULL) return 0;
+    object = cg_map_objects_get(network->world->objects, npc->map_object);
+    if (object == NULL || object->fields[0] != 1 || object->fields[1] != npc->number) return 0;
+    x = object->fields[3];
+    y = object->fields[4];
+    if (command >= 2) {
+        char *end;
+        long long parsed = strtoll(text, &end, 10);
+
+        if (end == text || parsed < INT32_MIN || parsed > INT32_MAX) return 0;
+        text = end;
+        if (command == 4) {
+            x = walk_signed_value((uint32_t)x + (uint32_t)parsed);
+            if (*text++ != ',') return 0;
+            parsed = strtoll(text, &end, 10);
+            if (end == text || parsed < INT32_MIN || parsed > INT32_MAX) return 0;
+            y = walk_signed_value((uint32_t)y + (uint32_t)parsed);
+            text = end;
+        } else {
+            value = (int32_t)parsed;
+        }
+    }
+    if (*text != '\0' || !cg_world_protocol_parameter_record(object->number, x, y,
+        command == 4 ? 0x33 : 0x3c, npc->state.integers[7], value,
+        record, sizeof(record), &length) ||
+        !cg_world_protocol_motions(records, 1, packet, sizeof(packet), &length)) return 0;
+    if (command == 3) {
+        cg_login_network_emit(network, slot, packet, length);
+        return 1;
+    }
+    count = cg_character_pool_party_members(pool, connection->character_number, members);
+    if (count < 0) return 0;
+    for (size_t i = 0; i < network->count; ++i) {
+        const cg_login_connection *peer = network->connections + i;
+        const cg_character_runtime *recipient;
+        int member = 0;
+
+        if (peer->character_pool != pool) continue;
+        for (int j = 0; j < count; ++j) {
+            if (peer->character_number == members[j]) member = 1;
+        }
+        if (!member) continue;
+        recipient = item_target_character(network, (int)i);
+        if (recipient == NULL || (command != 4 && recipient->work_4148 != 0)) continue;
+        cg_login_network_emit(network, (int)i, packet, length);
+    }
+    return 1;
+}
+
+static int npc_event_give_item_ex(cg_login_network *network, int slot,
+                                  const cg_character_runtime *npc, char *text)
+{
+    const cg_login_inventory_action_context *actions = network->inventory_actions;
+    cg_login_connection *connection = network->connections + slot;
+    const cg_character_runtime *owner = item_target_character(network, slot);
+    const char *argument = text;
+    const char *message;
+    const char *tail;
+    int32_t id;
+    int32_t quantity;
+    int free_slots = 0;
+    int center;
+    char expanded[1024];
+    char packet[2304];
+    size_t length;
+
+    if (owner == NULL || actions == NULL || actions->selection == NULL ||
+        !npc_event_read_integer(&argument, &id) || *argument++ != ',' ||
+        !npc_event_read_integer(&argument, &quantity) || *argument++ != ',') return 0;
+    for (int physical = 8; physical < actions->selection->maximum_items; ++physical) {
+        if (cg_character_pool_inventory_item(connection->character_pool, owner->number, 0, physical) == NULL) {
+            ++free_slots;
+        }
+    }
+    if (free_slots >= quantity) {
+        npc_event_reward(network, slot, id, quantity, -1);
+        return 1;
+    }
+    message = npc_event_message_source(network->npc_messages, text + (argument - text), &tail);
+    if (message == NULL) return 1;
+    if (*tail != '\0') {
+        int previous = -1;
+        int next = -1;
+        int selections[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
+
+        if (*tail != ',' || npc_event_window_buttons(tail + 1, &previous, &next, selections) == 0) return 1;
+    }
+    if (!npc_event_expand_message(network, slot, message, expanded, sizeof(expanded), &center) ||
+        (center && !npc_event_center_message(expanded, sizeof(expanded))) ||
+        !cg_world_protocol_window(0, 1, 326, npc->map_object, expanded, packet, sizeof(packet), &length)) return 1;
+    clear_npc_windows(connection);
+    cg_login_network_emit(network, slot, packet, length);
+    return 1;
+}
+
+static int npc_event_run(cg_login_network *network, int slot, cg_character_runtime *npc,
+                            const char *filename, int item_slot, int item_number, int resume, const char *chat)
+{
+    cg_login_connection *connection = network->connections + slot;
+    cg_character_pool *pool = connection->character_pool;
+    int number = connection->character_number;
+    char path[1024];
+    char line[1024];
+    char original[1024];
+    char jump_label[sizeof(line)] = {0};
+    size_t jump_label_length = 0;
+    unsigned rewinds_left = 64;
+    FILE *file;
+    int32_t item_id = -1;
+    int32_t item_created = 0;
+    char item_filename[32] = {0};
+    int navigation_label = resume == 16 ? connection->event_previous_label :
+                           resume == 32 ? connection->event_next_label : -1;
+    int selection_label = resume < 0 ? connection->event_selection_labels[-resume - 1] : -1;
+    int replay_previous = resume == 16 && navigation_label < 0;
+    int selected = resume > 0 && navigation_label < 0;
+    int branch_started = selected;
+    int saw_block = 0;
+    int response_matches = 1;
+    uint32_t if_false = resume ? connection->event_if_false : 0;
+    uint32_t if_else = resume ? connection->event_if_else : 0;
+    unsigned if_depth = resume ? connection->event_if_depth : 0;
+    static const struct {
+        const char *name;
+        size_t length;
+        int button;
+    } responses[] = {
+        {"window_yes", 10, 4}, {"window_no", 9, 8}, {"window_ok", 9, 1},
+        {"windowyes", 9, 4}, {"windowno", 8, 8}, {"windowok", 8, 1}
+    };
+    int result = 1;
+    int written;
+
+    connection->event_button = 0;
+    if (network->npc_messages == NULL || network->npc_event_directory == NULL || *filename == '\0' ||
+        strstr(filename, "..") != NULL || strpbrk(filename, "/\\:|") != NULL) return 1;
+    written = snprintf(path, sizeof(path), "%s/%s", network->npc_event_directory, filename);
+    if (written < 0 || (size_t)written >= sizeof(path)) return 1;
+    if (item_slot >= 8) {
+        const cg_character_inventory_entry *item = cg_character_pool_inventory_item(pool, number, 0, item_slot);
+
+        if (item == NULL || strlen(filename) >= sizeof(item_filename)) return 1;
+        item_id = item->item.fields[0];
+        item_created = item->item.fields[67];
+        memcpy(item_filename, filename, strlen(filename) + 1);
+    }
+    file = fopen(path, "rb");
+    if (file == NULL) return 1;
+    if (item_slot < 0 && !npc->npc_timers_initialized) {
+        npc->npc_timer_origin[0] = (uint32_t)network->current_time;
+        npc->npc_timer_origin[1] = (uint32_t)network->current_time;
+        npc->npc_timers_initialized = 1;
+    }
+    if (resume == 0) {
+        connection->event_window_count = 0;
+        connection->event_subroutine_count = 0;
+    }
+    if (replay_previous) {
+        size_t index;
+
+        if (connection->event_window_count < 2) goto done;
+        index = connection->event_window_count - 2;
+        if (fseek(file, connection->event_window_history[index].offset, SEEK_SET) != 0) goto done;
+        --connection->event_window_count;
+        if_false = connection->event_window_history[index].if_false;
+        if_else = connection->event_window_history[index].if_else;
+        if_depth = connection->event_window_history[index].if_depth;
+        memcpy(connection->event_subroutines, connection->event_window_history[index].subroutines,
+               sizeof(connection->event_subroutines));
+        connection->event_subroutine_count = connection->event_window_history[index].subroutine_count;
+    } else if (resume > 0 && navigation_label < 0 &&
+               fseek(file, connection->event_offset, SEEK_SET) != 0) goto done;
+    while (fgets(line, sizeof(line), file) != NULL) {
+        size_t raw_length = strlen(line);
+        char *read = line;
+        char *write = line;
+        const char *argument;
+        int terminal;
+        int id;
+        size_t response;
+        int quoted = 0;
+
+        if (strchr(line, '\n') == NULL && !feof(file)) goto done;
+        while (*read != '\0' && (*read != '#' || quoted)) {
+            unsigned char c = (unsigned char)*read++;
+
+            if (c == '\r' || c == '\n') break;
+            if (!quoted && (c == ' ' || c == '\t')) continue;
+            if (c == '"') quoted = !quoted;
+            if ((c >= 0x80 && *read != '\0') ||
+                (quoted && c == '\\' && (*read == '"' || *read == '\\'))) {
+                original[write - line] = (char)c;
+                *write++ = (char)c;
+                original[write - line] = *read;
+                *write++ = *read++;
+                continue;
+            }
+            original[write - line] = (char)c;
+            *write++ = !quoted && c >= 'A' && c <= 'Z' ? (char)(c + 'a' - 'A') : (char)c;
+        }
+        if (quoted) goto done;
+        original[write - line] = '\0';
+        *write = '\0';
+        if (replay_previous && strncmp(line, "window", 6) != 0 && strncmp(line, "gawindow", 8) != 0) goto done;
+        if (*line == '\0') continue;
+        if (jump_label_length != 0) {
+            if (strncmp(line, jump_label, jump_label_length) == 0) jump_label_length = 0;
+            continue;
+        }
+        if ((line[0] == '*' || line[0] == '$') && write - line > 2 && write[-1] == line[0]) continue;
+        if (strncmp(line, "prev_", 5) == 0 || strncmp(line, "next_", 5) == 0) {
+            const char *label = line + 5;
+
+            if (!itemshop2_read_number(&label, &id) || strcmp(label, ":") != 0) goto done;
+            if (branch_started) break;
+            if (resume == 0 && !saw_block) selected = 1;
+            if (navigation_label >= 0 && id == navigation_label &&
+                (line[0] == 'p' ? resume == 16 : resume == 32)) {
+                navigation_label = -1;
+                selected = 1;
+                if_false = if_else = 0;
+                if_depth = 0;
+            }
+            continue;
+        }
+        if (strncmp(line, "select[", 7) == 0) {
+            const char *label = line;
+            int option;
+
+            if (!npc_event_selection_label(&label, &option, &id) || strcmp(label, ":") != 0) goto done;
+            if (branch_started) break;
+            if (selection_label >= 0 && option == -resume && id == selection_label) {
+                selection_label = -1;
+                selected = 1;
+                if_false = if_else = 0;
+                if_depth = 0;
+            }
+            continue;
+        }
+        if (navigation_label >= 0 || selection_label >= 0) continue;
+        if (strncmp(line, "block", 5) == 0) {
+            if (selected) break;
+            saw_block = 1;
+            selected = npc_event_condition(line + 5, original + 5, chat, network->npc_messages,
+                                               pool, number, network->current_time, connection, item_slot,
+                                               npc, 0, network);
+            if (selected < 0) goto done;
+            continue;
+        }
+        if (!selected) continue;
+        branch_started = 1;
+        if (strncmp(line, "if", 2) == 0) {
+            int condition = 0;
+
+            if (if_depth >= 32 || line[2] == '\0') goto done;
+            if (if_false == 0 && response_matches) {
+                condition = npc_event_condition(line + 2, original + 2, chat, network->npc_messages,
+                                               pool, number, network->current_time, connection, item_slot,
+                                               npc, 1, network);
+                if (condition < 0) goto done;
+            }
+            if (!condition) if_false |= UINT32_C(1) << if_depth;
+            ++if_depth;
+            continue;
+        }
+        if (strcmp(line, "else") == 0 || strcmp(line, "endif") == 0) {
+            uint32_t bit;
+
+            if (if_depth == 0) goto done;
+            bit = UINT32_C(1) << (if_depth - 1);
+            if (line[1] == 'l') {
+                if ((if_else & bit) != 0) goto done;
+                if_else |= bit;
+                if_false ^= bit;
+            } else {
+                if_false &= ~bit;
+                if_else &= ~bit;
+                --if_depth;
+            }
+            continue;
+        }
+        if (if_false != 0) continue;
+        for (response = 0; response < sizeof(responses) / sizeof(responses[0]); ++response) {
+            size_t prefix = responses[response].length;
+
+            if (strncmp(line, responses[response].name, prefix) != 0) continue;
+            response_matches = resume == responses[response].button ?
+                npc_event_condition(line + prefix, original + prefix, chat, network->npc_messages,
+                                               pool, number, network->current_time, connection, item_slot,
+                                               npc, 0, network) : 0;
+            if (response_matches < 0) goto done;
+            break;
+        }
+        if (response < sizeof(responses) / sizeof(responses[0]) || !response_matches) continue;
+        if (strcmp(line, "endblock") == 0) break;
+        if (strncmp(line, "gosub", 5) == 0) {
+            size_t label_length = strlen(line + 5);
+            size_t depth = connection->event_subroutine_count;
+            long offset = ftell(file);
+
+            if (depth >= sizeof(connection->event_subroutines) / sizeof(connection->event_subroutines[0]) ||
+                offset < 0 || label_length == 0 || strchr(line + 5, '$') != NULL) goto done;
+            connection->event_subroutines[depth].offset = offset;
+            connection->event_subroutines[depth].if_false = if_false;
+            connection->event_subroutines[depth].if_else = if_else;
+            connection->event_subroutines[depth].if_depth = if_depth;
+            connection->event_subroutines[depth].response_matches = response_matches;
+            connection->event_subroutine_count = depth + 1;
+            jump_label[0] = '$';
+            memcpy(jump_label + 1, line + 5, label_length);
+            jump_label[label_length + 1] = '$';
+            jump_label_length = label_length + 2;
+            response_matches = 1;
+            if_false = if_else = 0;
+            if_depth = 0;
+            continue;
+        }
+        if (strcmp(line, "return") == 0) {
+            const cg_login_event_subroutine *frame;
+
+            if (connection->event_subroutine_count == 0 || rewinds_left == 0) goto done;
+            frame = connection->event_subroutines + connection->event_subroutine_count - 1;
+            if (fseek(file, frame->offset, SEEK_SET) != 0) goto done;
+            --connection->event_subroutine_count;
+            --rewinds_left;
+            if_false = frame->if_false;
+            if_else = frame->if_else;
+            if_depth = frame->if_depth;
+            response_matches = frame->response_matches;
+            continue;
+        }
+        if (strncmp(line, "gotof", 5) == 0 || strncmp(line, "gotob", 5) == 0) {
+            size_t label_length = strlen(line + 5);
+
+            if (label_length == 0 || strchr(line + 5, '*') != NULL) goto done;
+            if (line[4] == 'b') {
+                if (rewinds_left == 0 || fseek(file, 0, SEEK_SET) != 0) goto done;
+                --rewinds_left;
+            }
+            jump_label[0] = '*';
+            memcpy(jump_label + 1, line + 5, label_length);
+            jump_label[label_length + 1] = '*';
+            jump_label_length = label_length + 2;
+            response_matches = 1;
+            if_false = 0;
+            if_else = 0;
+            if_depth = 0;
+            continue;
+        }
+        terminal = strncmp(line, "endwindow", 9) == 0 || strncmp(line, "gaendwindow", 11) == 0;
+        if (terminal || strncmp(line, "window", 6) == 0 || strncmp(line, "gawindow", 8) == 0) {
+            const char *message_source;
+            char message[1024];
+            char packet[2304];
+            size_t length;
+            int button;
+            int previous = -1;
+            int next = -1;
+            int selections[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
+            int group_window = line[0] == 'g';
+            int center;
+
+            message_source = npc_event_message_source(network->npc_messages,
+                                                      line + (terminal ? 9 : 6) + (group_window ? 2 : 0), &argument);
+            if (message_source == NULL) goto done;
+            if (*argument == '\0') button = terminal ? 1 : 0;
+            else if (*argument != ',' || (button = npc_event_window_buttons(argument + 1, &previous, &next, selections)) == 0) goto done;
+            if (group_window && (previous >= 0 || next >= 0 || (button & 64) != 0)) goto done;
+            if (terminal) button = 1;
+            if (previous < 0 && connection->event_window_count <= (size_t)replay_previous) button &= ~16;
+            if (!npc_event_expand_message(network, slot, message_source, message, sizeof(message), &center) ||
+                (center && !npc_event_center_message(message, sizeof(message)))) goto done;
+            result = cg_world_protocol_window((button & 64) != 0 ? 2 : 0, button & 63, 326, npc->map_object, message,
+                                                packet, sizeof(packet), &length) &&
+                     cg_login_network_emit(network, slot, packet, length);
+            if (result && group_window) {
+                int members[5];
+                int count = cg_character_pool_party_members(pool, number, members);
+
+                if (count < 1 || !cg_world_protocol_window(0, 0, 326, npc->map_object, message,
+                                                            packet, sizeof(packet), &length)) {
+                    result = 0;
+                    goto done;
+                }
+                for (size_t i = 0; i < network->count; ++i) {
+                    cg_login_connection *peer = network->connections + i;
+                    const cg_character_runtime *recipient;
+                    int member = 0;
+
+                    if ((int)i == slot || peer->character_pool != pool) continue;
+                    for (int j = 0; j < count; ++j) {
+                        if (peer->character_number == members[j]) member = 1;
+                    }
+                    if (!member) continue;
+                    recipient = item_target_character(network, (int)i);
+                    if (recipient == NULL || recipient->work_4148 != 0) continue;
+                    if (cg_login_network_emit(network, (int)i, packet, length)) clear_npc_windows(peer);
+                }
+            }
+            if (result) clear_npc_windows(connection);
+            if (result && !terminal && button != 0) {
+                long offset = ftell(file);
+
+                if (offset >= 0) {
+                    if (!replay_previous && offset >= (long)raw_length) {
+                        size_t capacity = sizeof(connection->event_window_history) / sizeof(connection->event_window_history[0]);
+                        size_t index;
+
+                        if (connection->event_window_count == capacity) {
+                            memmove(connection->event_window_history, connection->event_window_history + 1,
+                                    (capacity - 1) * sizeof(connection->event_window_history[0]));
+                            --connection->event_window_count;
+                        }
+                        index = connection->event_window_count++;
+                        connection->event_window_history[index].offset = offset - (long)raw_length;
+                        connection->event_window_history[index].if_false = if_false;
+                        connection->event_window_history[index].if_else = if_else;
+                        connection->event_window_history[index].if_depth = if_depth;
+                        memcpy(connection->event_window_history[index].subroutines, connection->event_subroutines,
+                               sizeof(connection->event_subroutines));
+                        connection->event_window_history[index].subroutine_count = connection->event_subroutine_count;
+                    }
+                    connection->event_definition = npc->npc_definition;
+                    connection->event_offset = offset;
+                    connection->event_item_slot = item_slot;
+                    connection->event_item_number = item_number;
+                    connection->event_item_id = item_id;
+                    connection->event_item_created = item_created;
+                    memcpy(connection->event_item_filename, item_filename, sizeof(item_filename));
+                    connection->event_previous_label = previous;
+                    connection->event_next_label = next;
+                    memcpy(connection->event_selection_labels, selections, sizeof(selections));
+                    connection->event_if_false = if_false;
+                    connection->event_if_else = if_else;
+                    connection->event_if_depth = if_depth;
+                    connection->event_object = npc->map_object;
+                    connection->event_button = button;
+                }
+            }
+            goto done;
+        }
+        if (strncmp(line, "warp", 4) == 0) {
+            int warped = npc_event_warp(network, slot, line + 4);
+
+            if (warped < 0) result = 0;
+            if (warped <= 0) goto done;
+            continue;
+        }
+        if (strncmp(line, "shipchartake", 12) == 0 || strncmp(line, "shipchardown", 12) == 0) {
+            int warped = npc_event_ship_warp(network, slot, line);
+
+            if (warped < 0) result = 0;
+            if (warped <= 0) goto done;
+            continue;
+        }
+        if (strcmp(line, "leavegroup") == 0) {
+            const cg_character_runtime *owner = cg_character_pool_get(pool, number);
+
+            if (owner == NULL) goto done;
+            if (owner->work_82c != 0 &&
+                cg_login_network_leave_party(network, slot, connection->session.serial, 1) != 1) {
+                result = 0;
+                goto done;
+            }
+            continue;
+        }
+        if (strncmp(line, "endevent", 8) == 0 || strncmp(line, "nowevent", 8) == 0) {
+            int value;
+
+            argument = line + 8;
+            if (!itemshop2_read_number(&argument, &id) || *argument++ != '=' ||
+                !itemshop2_read_number(&argument, &value) || *argument != '\0' ||
+                !cg_character_pool_set_event(pool, number, line[0] == 'n', id, value)) goto done;
+        } else if (strncmp(line, "gaglobalflag", 12) == 0) {
+            int members[5];
+            int count;
+            int value;
+            uint32_t mask;
+
+            argument = line + 12;
+            if (!itemshop2_read_number(&argument, &id) || id >= 512 || *argument++ != '=' ||
+                !itemshop2_read_number(&argument, &value) || *argument != '\0' || value > 1) goto done;
+            count = cg_character_pool_party_members(pool, number, members);
+            if (count < 1) goto done;
+            mask = UINT32_C(1) << (id % 32);
+            for (int i = 0; i < count; ++i) {
+                cg_character_runtime *member = cg_character_pool_get(pool, members[i]);
+
+                if (member == NULL) goto done;
+                if (value == 0) member->state.global_flags[id / 32] &= ~mask;
+                else member->state.global_flags[id / 32] |= mask;
+            }
+        } else if (strncmp(line, "globalflag", 10) == 0 || strncmp(line, "tglobalflag", 11) == 0) {
+            cg_character_runtime *owner = item_target_character(network, slot);
+            uint32_t *flags;
+            uint32_t mask;
+            int temporary = line[0] == 't';
+            int value;
+
+            argument = line + (temporary ? 11 : 10);
+            if (owner == NULL || !itemshop2_read_number(&argument, &id) || id >= (temporary ? 256 : 512) ||
+                *argument++ != '=' || !itemshop2_read_number(&argument, &value) ||
+                *argument != '\0' || value > 1) goto done;
+            flags = temporary ? owner->state.temporary_global_flags : owner->state.global_flags;
+            mask = UINT32_C(1) << (id % 32);
+            if (value == 0) flags[id / 32] &= ~mask;
+            else flags[id / 32] |= mask;
+        } else if (strncmp(line, "systemmessage", 13) == 0) {
+            if (!npc_event_send_system_message(network, slot, line + 13, NPC_EVENT_MESSAGE_PLAYER)) goto done;
+        } else if (strncmp(line, "sendmsgtoall", 12) == 0 || strncmp(line, "sendmsgtomap", 12) == 0) {
+            npc_event_message_scope scope = line[9] == 'a' ? NPC_EVENT_MESSAGE_ALL : NPC_EVENT_MESSAGE_MAP;
+
+            if (!npc_event_send_system_message(network, slot, line + 12, scope)) goto done;
+        } else if (strncmp(line, "message", 7) == 0) {
+            if (!npc_event_send_message(network, slot, npc, line + 7)) goto done;
+        } else if (strncmp(line, "set_thankflower", 10) == 0) {
+            cg_character_runtime *owner = item_target_character(network, slot);
+            const cg_login_inventory_action_context *actions = network->inventory_actions;
+            const cg_localized_messages *messages = NULL;
+            char packet[1024];
+            size_t length;
+
+            if (owner == NULL || owner->state.integers[0] != 1) goto done;
+            owner->state.integers[47] = walk_signed_value((uint32_t)owner->state.integers[47] + 1u);
+            if (actions != NULL && actions->state != NULL && actions->state->inventory != NULL &&
+                actions->state->inventory->effects != NULL) messages = actions->state->inventory->effects->messages;
+            if (owner->work_4148 == 0 && cg_world_protocol_zd(cg_localized_message_get(messages, 576),
+                                                           packet, sizeof(packet), &length)) {
+                cg_login_network_emit(network, slot, packet, length);
+            }
+            if (line[10] != '\0') goto done;
+        } else if (strcmp(line, "portalbank") == 0) {
+            const cg_character_runtime *owner = item_target_character(network, slot);
+            const cg_login_bank_window_binding *bank = network->bank_windows;
+
+            if (owner == NULL || bank == NULL || bank->window == NULL ||
+                cg_login_network_open_bank(network, slot, owner, bank->window) != 1) goto done;
+        } else if (strncmp(line, "setloginpoint", 13) == 0) {
+            if (!npc_event_set_login_point(network, slot, line + 13)) goto done;
+        } else if (strncmp(line, "globaltimer", 11) == 0) {
+            int timer = line[11] - 'a';
+            int32_t seconds = 0;
+
+            if (item_slot >= 0 || timer < 0 || timer > 1) goto done;
+            argument = line + 12;
+            if (*argument == '=') ++argument;
+            if (!npc_event_read_integer(&argument, &seconds) && (*argument == '+' || *argument == '-')) ++argument;
+            npc->npc_timer_origin[timer] = (uint32_t)network->current_time - (uint32_t)seconds;
+            if (*argument != '\0') goto done;
+        } else if (strncmp(line, "setvisitor", 10) == 0) {
+            int32_t amount;
+            int32_t visitors;
+
+            argument = line + 10;
+            if (item_slot >= 0) goto done;
+            if (!npc_event_read_integer(&argument, &amount) || *argument != '\0') goto done;
+            visitors = amount;
+            if (line[10] == '+' || line[10] == '-') {
+                visitors = walk_signed_value((uint32_t)npc->state.integers[10] + (uint32_t)amount);
+            }
+            npc->state.integers[10] = visitors < 0 ? 0 : visitors;
+            if (visitors < 0) goto done;
+        } else if (strncmp(line, "setdur", 6) == 0) {
+            if (!npc_event_set_durability(network, slot, line + 6)) goto done;
+        } else if (strncmp(line, "setitem", 7) == 0) {
+            if (!npc_event_set_item(network, slot, line + 7)) goto done;
+            if (item_slot == 8 && cg_character_pool_inventory_number(pool, number, 0, 8) == item_number) {
+                const cg_character_inventory_entry *entry = cg_character_pool_inventory_item(pool, number, 0, 8);
+
+                if (entry != NULL) {
+                    item_id = entry->item.fields[0];
+                    item_created = entry->item.fields[67];
+                }
+            }
+        } else if (strncmp(line, "setpet", 6) == 0) {
+            if (!npc_event_set_pet(network, slot, line + 6)) goto done;
+        } else if (strncmp(line, "setplayer", 9) == 0) {
+            if (!npc_event_set_player(network, slot, line + 9)) goto done;
+        } else if (strncmp(line, "setlevel", 8) == 0) {
+            if (!npc_event_set_level(network, slot, line + 8)) goto done;
+        } else if (strncmp(line, "setcharm", 8) == 0) {
+            if (!npc_event_set_charm(network, slot, line + 8)) goto done;
+        } else if (strncmp(line, "setfeverflg", 11) == 0) {
+            if (!npc_event_set_fever_flag(network, slot, line + 11)) goto done;
+        } else if (strncmp(line, "addfeversec", 11) == 0) {
+            if (!npc_event_add_fever_seconds(network, slot, line + 11)) goto done;
+        } else if (strncmp(line, "addluck", 7) == 0) {
+            if (!npc_event_add_luck(network, slot, line + 7)) goto done;
+        } else if (strncmp(line, "addgoldlevel", 12) == 0) {
+            if (!npc_event_add_gold(network, slot, line + 12, 1)) goto done;
+        } else if (strncmp(line, "addgold", 7) == 0) {
+            if (!npc_event_add_gold(network, slot, line + 7, 0)) goto done;
+        } else if (strncmp(line, "addstampcount", 13) == 0) {
+            int32_t now = walk_signed_value((uint32_t)network->current_time);
+            int changed_slot = npc_event_add_stamp_count(network, pool, number, line + 13, now);
+
+            if (changed_slot < 0) goto done;
+            if (changed_slot == item_slot &&
+                cg_character_pool_inventory_number(pool, number, 0, item_slot) == item_number) item_created = now;
+        } else if (strncmp(line, "localflag", 9) == 0) {
+            uint32_t mask;
+            int value;
+
+            argument = line + 9;
+            if (!itemshop2_read_number(&argument, &id) || id > 256 || *argument++ != '=' ||
+                !itemshop2_read_number(&argument, &value) || *argument != '\0' || value > 1) goto done;
+            mask = UINT32_C(1) << (id % 32);
+            if (value == 0) connection->event_local_flags[id / 32] &= ~mask;
+            else connection->event_local_flags[id / 32] |= mask;
+        } else if (strncmp(line, "localcount", 10) == 0) {
+            if (!npc_event_set_local_count(network, item_target_character(network, slot),
+                                            connection, line + 10, npc, item_slot)) goto done;
+        } else if (strncmp(line, "sethouselimit", 13) == 0) {
+            if (!npc_event_set_house_limit(network, item_target_character(network, slot),
+                                           line + 13)) goto done;
+        } else if (strncmp(line, "sethouse", 8) == 0) {
+            if (!npc_event_set_house(network, pool, item_target_character(network, slot),
+                                     line + 8)) goto done;
+        } else if (strcmp(line, "addskillslot") == 0) {
+            cg_character_runtime *owner = item_target_character(network, slot);
+
+            if (owner == NULL || owner->skill_count > INT32_MAX) goto done;
+            if (owner->state.integers[33] < (int32_t)owner->skill_count) ++owner->state.integers[33];
+            if (!cg_login_network_send_detail_mask(network, slot, INT32_C(0x20000))) goto done;
+        } else if (strcmp(line, "checktitle") == 0) {
+            cg_character_runtime *owner = item_target_character(network, slot);
+            const cg_login_inventory_action_context *actions = network->inventory_actions;
+
+            if (owner == NULL || actions == NULL || actions->state == NULL || actions->state->inventory == NULL ||
+                !item_titles_updated(network, owner, slot, actions->state->inventory, 0)) goto done;
+        } else if (strncmp(line, "giverecipe", 10) == 0) {
+            if (!npc_event_give_recipe(network, slot, line + 10)) goto done;
+        } else if (strncmp(line, "setlp", 5) == 0 || strncmp(line, "setfp", 5) == 0) {
+            if (!npc_event_adjust_points(network, slot, line + 5, line[3] == 'f')) goto done;
+        } else if (strncmp(line, "setobject", 9) == 0) {
+            if (!npc_event_set_object(network, line + 9)) goto done;
+        } else if (strncmp(line, "metamo", 6) == 0) {
+            const cg_character_runtime *owner = item_target_character(network, slot);
+            const cg_map_object *object;
+            int32_t image;
+
+            argument = line + 6;
+            if (item_slot >= 0 || owner == NULL || !npc_event_read_integer(&argument, &image) || *argument != '\0' ||
+                network->world == NULL || network->world->objects == NULL) goto done;
+            object = cg_map_objects_get(network->world->objects, npc->map_object);
+            if (object == NULL || object->fields[0] != 1 || object->fields[1] != npc->number) goto done;
+            npc->state.integers[1] = (int32_t)image;
+            npc->state.integers[2] = (int32_t)image;
+            if (image == 0) cg_login_network_pet_mail_removed(network, object);
+            else if (!broadcast_map_object(network, &owner->state, object)) goto done;
+        } else if (strncmp(line, "shapeon", 7) == 0 || strncmp(line, "shapeoff", 8) == 0 ||
+                   strncmp(line, "shapenext", 9) == 0 || strncmp(line, "cshapenext", 10) == 0 ||
+                   strncmp(line, "moveto", 6) == 0) {
+            int command = line[0] == 'm' ? 4 : line[0] == 'c' ? 3 :
+                          line[5] == 'n' ? 2 : line[6] == 'n' ? 0 : 1;
+            int prefix = command == 4 ? 6 : command == 3 ? 10 : command == 2 ? 9 : command == 0 ? 7 : 8;
+
+            if (item_slot >= 0 || !npc_event_shape(network, slot, npc, line + prefix, command)) goto done;
+        } else if (strncmp(line, "setaction", 9) == 0) {
+            const cg_map_object *object;
+            char record[128];
+            size_t length;
+
+            argument = line + 9;
+            if (!npc_event_read_integer(&argument, &id) || *argument != '\0' || (uint32_t)id >= 20u ||
+                network->world == NULL || network->world->objects == NULL) goto done;
+            object = cg_map_objects_get(network->world->objects, npc->map_object);
+            if (object == NULL || object->fields[0] != 1 || object->fields[1] != npc->number ||
+                !cg_world_protocol_action_record(object->number, object->fields[3], object->fields[4],
+                    id, npc->state.integers[7], record, sizeof(record), &length) ||
+                !dispatch_character_event(network, pool, npc, object, id, 1, record, length)) goto done;
+        } else if (strncmp(line, "encount", 7) == 0) {
+            if (!npc_event_encounter(network, pool, number, npc, line + 7)) goto done;
+        } else if (strncmp(line, "changepal", 9) == 0) {
+            int32_t fields[2] = {0, 1};
+            char packet[64];
+            size_t length;
+
+            argument = line + 9;
+            if (!npc_event_read_integer(&argument, &fields[0])) goto done;
+            if (*argument == ',') {
+                ++argument;
+                if (!npc_event_read_integer(&argument, &fields[1])) goto done;
+            }
+            if (*argument != '\0' || !cg_world_protocol_change_palette(fields, packet, sizeof(packet), &length) ||
+                !cg_login_network_emit(network, slot, packet, length)) goto done;
+        } else if (strncmp(line, "playse", 6) == 0 || strncmp(line, "play_se", 7) == 0) {
+            if (!npc_event_play_sound(network, slot, line + (line[4] == '_' ? 7 : 6))) goto done;
+        } else if (strncmp(line, "givestampitem", 13) == 0) {
+            if (!npc_event_give_stamp_item(network, slot, original + 13)) goto done;
+        } else if (strncmp(line, "givestackitem", 13) == 0) {
+            if (!npc_event_give_stack_item(network, slot, line + 13)) goto done;
+        } else if (strncmp(line, "givetimeitem", 12) == 0) {
+            if (!npc_event_give_item(network, slot, line + 12, 1, 1)) goto done;
+        } else if (strncmp(line, "giveitemex", 10) == 0) {
+            if (!npc_event_give_item_ex(network, slot, npc, original + 10)) goto done;
+        } else if (strncmp(line, "givepet", 7) == 0) {
+            char *notice = NULL;
+
+            argument = line + 7;
+            if (*argument == '(') {
+                if (!npc_event_weighted_pet(network, slot, argument + 1)) goto done;
+                continue;
+            }
+            if (!itemshop2_read_number(&argument, &id)) goto done;
+            if (argument[0] == ',' && argument[1] == '(') {
+                if (!npc_event_parse_notice(network->npc_messages, line + (argument - line) + 2,
+                                            &notice)) goto done;
+            } else if (*argument != '\0') goto done;
+            if (!npc_event_give_pet(network, slot, id) ||
+                (notice != NULL && !npc_event_send_message(network, slot, npc, notice))) goto done;
+        } else if (strncmp(line, "killpeth", 8) == 0 || strncmp(line, "killpetl", 8) == 0) {
+            if (!npc_event_kill_pet(network, slot, line + 8, line[7] == 'h')) goto done;
+        } else if (strncmp(line, "killdrugdish", 12) == 0) {
+            if (!npc_event_kill_drug_dish(network, slot, line + 12)) goto done;
+        } else if (strncmp(line, "killitemall", 11) == 0) {
+            argument = line + 11;
+            if (!itemshop2_read_number(&argument, &id) || *argument != '\0' ||
+                !npc_event_kill_item(network, slot, id, 0, -1, -1, -1)) goto done;
+        } else if (strncmp(line, "giveitem", 8) == 0 || strncmp(line, "giveleak0item", 13) == 0 ||
+                   strncmp(line, "giveleak1item", 13) == 0) {
+            int identified = line[4] == 'l' ? line[8] - '0' : -1;
+
+            if (!npc_event_give_item(network, slot, line + (identified >= 0 ? 13 : 8), identified, 0)) goto done;
+        } else if (strncmp(line, "killitem", 8) == 0 || strncmp(line, "killleak0item", 13) == 0 ||
+                   strncmp(line, "killleak1item", 13) == 0) {
+            char *notice = NULL;
+            int quantity = 1;
+            int identified = line[4] == 'l' ? line[8] - '0' : -1;
+
+            argument = line + (identified >= 0 ? 13 : 8);
+            if (!itemshop2_read_number(&argument, &id)) goto done;
+            if (*argument == ',' && argument[1] != '(') {
+                ++argument;
+                if (!itemshop2_read_number(&argument, &quantity)) goto done;
+            }
+            if (argument[0] == ',' && argument[1] == '(') {
+                if (!npc_event_parse_notice(network->npc_messages, line + (argument - line) + 2,
+                                            &notice)) goto done;
+            } else if (*argument != '\0') goto done;
+            if (quantity <= 0) goto done;
+            if (!npc_event_kill_item(network, slot, id, quantity, identified, item_slot, item_number) ||
+                (notice != NULL && !npc_event_send_message(network, slot, npc, notice))) goto done;
+        } else goto done;
+    }
+done:
+    fclose(file);
+    return result;
+}
+
+static int receive_npc_window(cg_login_network *network, int slot, const char *packet,
+                                const int32_t current_time[2])
+{
+    cg_login_connection *connection = network->connections + slot;
+    cg_character_runtime *owner;
+    cg_character_runtime *npc;
+    const cg_map_object *object;
+    char *parts[8];
+    char *copy;
+    size_t length;
+    size_t count;
+    int32_t sequence;
+    int32_t object_number;
+    const char *event_filename = NULL;
+    int item_event = 0;
+    int result = -1;
+
+    if (network->npc_messages == NULL || network->world == NULL ||
+        network->world->objects == NULL || strncmp(packet, "xD", 2) != 0 ||
+        (packet[2] != ' ' && packet[2] != '\x17')) return -1;
+    length = strlen(packet) + 1;
+    copy = malloc(length);
+    if (copy == NULL) return 0;
+    memcpy(copy, packet, length);
+    if (!cg_protocol_fields_split(copy, parts, sizeof(parts) / sizeof(parts[0]), &count) || count < 6) goto done;
+    sequence = cg_protocol_integer_decode(parts[3]);
+    if (sequence != 0 && sequence != 326 && sequence != 333 && sequence != 334 && sequence != 335) goto done;
+    object_number = cg_protocol_integer_decode(parts[4]);
+    object = cg_map_objects_get(network->world->objects, object_number);
+    if (object == NULL || object->fields[0] != 1) goto done;
+    npc = cg_character_pool_get(connection->character_pool, object->fields[1]);
+    if (npc == NULL || npc->map_object != object_number) goto done;
+    item_event = sequence == 326 && npc == item_target_character(network, slot);
+    if (!item_event && (npc->npc_definition == NULL ||
+        npc->state.integers[0] != (sequence == 0 ? 45 : sequence == 326 ? 29 : 25))) goto done;
+    result = 1;
+    owner = item_target_character(network, slot);
+    if (owner == NULL || owner->work_698 != 0 || (owner->other_flags & 0x40u) != 0) goto done;
+    if (!party_verify_position(network, slot, owner, cg_protocol_integer_decode(parts[1]),
+                                cg_protocol_integer_decode(parts[2]), current_time)) {
+        result = 0;
+        goto done;
+    }
+    if (sequence == 0) {
+        if (connection->house_offer_definition == npc->npc_definition &&
+            connection->house_offer_object == object_number) {
+            connection->house_offer_definition = NULL;
+            if (bank_window_distance(owner, npc) <= 1 && cg_protocol_integer_decode(parts[5]) == 4) {
+                result = house_master_sign(network, slot, npc, owner);
+            }
+        }
+        goto done;
+    }
+    if ((npc->state.integers[0] == 25 && npc->state.integers[1] == 0) ||
+        (npc->state.integers[0] == 29 && npc->state.integers[9] == 0) ||
+        bank_window_distance(owner, npc) > 2) goto done;
+    if (sequence == 326) {
+        if (connection->event_button == 0 || connection->event_object != object_number ||
+            connection->event_definition != npc->npc_definition) goto done;
+        if (item_event) {
+            int physical = connection->event_item_slot;
+            cg_character_pool *pool = connection->character_pool;
+            const cg_character_inventory_entry *item;
+
+            if (connection->event_definition != NULL || physical < 8 ||
+                physical >= owner->state.integers[32] || connection->event_item_number < 0 ||
+                cg_character_pool_inventory_number(pool, owner->number, 0, physical) !=
+                    connection->event_item_number) {
+                connection->event_button = 0;
+                goto done;
+            }
+            item = cg_character_pool_inventory_item(pool, owner->number, 0, physical);
+            event_filename = npc_event_item_filename(item);
+            if (event_filename == NULL || item->item.fields[0] != connection->event_item_id ||
+                item->item.fields[67] != connection->event_item_created ||
+                strcmp(event_filename, connection->event_item_filename) != 0) {
+                connection->event_button = 0;
+                goto done;
+            }
+        } else event_filename = (const char *)npc->npc_definition->argument;
+        {
+            int buttons = connection->event_button;
+            int button = cg_protocol_integer_decode(parts[5]);
+
+            connection->event_button = 0;
+            if (button == 0 && (buttons & 64) != 0 && count == 7 &&
+                cg_protocol_string_decode(parts[6], parts[6], strlen(parts[6]) + 1)) {
+                const char *reply = parts[6];
+                int option;
+
+                if (itemshop2_read_number(&reply, &option) && *reply == '\0' &&
+                    option >= 1 && option <= 8 && connection->event_selection_labels[option - 1] >= 0) {
+                    result = npc_event_run(network, slot, npc, event_filename,
+                                           connection->event_item_slot, connection->event_item_number, -option, NULL);
+                }
+            } else if ((button == 1 || button == 4 || button == 8 || button == 16 || button == 32) &&
+                       (buttons & button) != 0) {
+                result = npc_event_run(network, slot, npc, event_filename,
+                                           connection->event_item_slot, connection->event_item_number, button, NULL);
+            }
+        }
+        goto done;
+    }
+    if (connection->shop_quote_definition != npc->npc_definition ||
+        connection->shop_quote_object != object_number ||
+        connection->shop_window_sequence != sequence) goto done;
+    connection->shop_quote_definition = NULL;
+    if (sequence != 333 && cg_protocol_integer_decode(parts[5]) == 2) {
+        result = itemshop2_send_menu(network, slot, npc, 3);
+    } else if (sequence == 333 && cg_protocol_integer_decode(parts[5]) == 0 && count == 7) {
+        if (!cg_protocol_string_decode(parts[6], parts[6], strlen(parts[6]) + 1)) result = 0;
+        else if (parts[6][0] == '1') result = itemshop2_buy_list(network, slot, npc, owner);
+        else if (parts[6][0] == '2') result = itemshop2_sell_list(network, slot, npc, owner);
+    } else if (sequence != 333 && cg_protocol_integer_decode(parts[5]) == 0 && count == 7) {
+        if (!cg_protocol_string_decode(parts[6], parts[6], strlen(parts[6]) + 1)) result = 0;
+        else {
+            if (!itemshop2_send_menu(network, slot, npc, 8)) result = 0;
+            else if (sequence == 335) result = itemshop2_buy(network, slot, npc, owner, parts[6]);
+            else result = itemshop2_sell(network, slot, npc, owner, parts[6]);
+        }
+    }
+done:
+    free(copy);
+    return result;
+}
 
 static int chat_has_handler(void *context, const cg_character_runtime *recipient)
 {
     chat_notifications *binding = context;
 
     if (recipient->state.integers[0] == 1) return 1;
+    if (recipient->npc_definition != NULL) {
+        return recipient->state.integers[0] == 25 || recipient->state.integers[0] == 29 ||
+               recipient->state.integers[0] == 45;
+    }
     return binding->base != NULL && binding->base->has_handler != NULL &&
             binding->base->has_handler(binding->base->context, recipient);
 }
@@ -17684,6 +24374,22 @@ static void chat_deliver(void *context, cg_character_runtime *recipient,
     size_t length;
     size_t slot;
 
+    if (recipient->npc_definition != NULL && recipient->state.integers[0] == 45) {
+        if (npc_dialogue_reachable(recipient, sender) &&
+            !house_master_send_status(binding->network, binding->sender_slot, recipient, sender)) binding->success = 0;
+        return;
+    }
+    if (recipient->npc_definition != NULL && recipient->state.integers[0] == 29) {
+        if (npc_dialogue_reachable(recipient, sender) &&
+            !npc_event_run(binding->network, binding->sender_slot, recipient,
+                           (const char *)recipient->npc_definition->argument, -1, -1, 0, request->text)) binding->success = 0;
+        return;
+    }
+    if (recipient->npc_definition != NULL && recipient->state.integers[0] == 25) {
+        if (binding->network->npc_messages != NULL && npc_dialogue_reachable(recipient, sender) &&
+            !itemshop2_send_menu(binding->network, binding->sender_slot, recipient, 3)) binding->success = 0;
+        return;
+    }
     if (recipient->state.integers[0] != 1) {
         if (binding->base != NULL && binding->base->deliver != NULL) {
             binding->base->deliver(binding->base->context, recipient, sender, request);
@@ -18003,6 +24709,7 @@ static int receive_chat(cg_login_network *network, int slot, char *packet, const
     binding.random = configuration == NULL ? NULL : configuration->random;
     binding.random_context = configuration == NULL ? NULL : configuration->random_context;
     binding.messages = configuration == NULL ? NULL : configuration->messages;
+    binding.sender_slot = slot;
     binding.success = 1;
     if (binding.base != NULL && binding.base->has_handler != NULL && binding.base->deliver == NULL) goto done;
     if (binding.random == NULL && network->item_activation != NULL) {

@@ -123,6 +123,14 @@ int cg_world_protocol_trade_targets(const char *const *names, size_t count,
                                     char *output, size_t capacity, size_t *length);
 int cg_world_protocol_trade_status(int32_t status, char *output, size_t capacity, size_t *length);
 int cg_world_protocol_trade_gold(int32_t gold, char *output, size_t capacity, size_t *length);
+int cg_world_protocol_map_event_reply(int32_t sequence, int success,
+                                        char *output, size_t capacity, size_t *length);
+int cg_world_protocol_shop_buy_record_optional(const char *name, const int32_t *image, const int32_t *price,
+                                        const char *description, int allowed, int32_t stack,
+                                        char *output, size_t capacity, size_t *length);
+int cg_world_protocol_shop_buy_record(const char *name, int32_t image, int32_t price,
+                                        const char *description, int allowed, int32_t stack,
+                                        char *output, size_t capacity, size_t *length);
 int cg_world_protocol_trade_items(const char *payload, char *output, size_t capacity, size_t *length);
 int cg_world_protocol_trade_pet(int32_t index, const char *payload, int skills,
                                 char *output, size_t capacity, size_t *length);
@@ -180,6 +188,14 @@ typedef struct {
     int32_t description_kind;
 } cg_world_bank_item;
 
+int cg_world_protocol_shop_sell_record_optional_price(int32_t slot, const cg_world_bank_item *item,
+                                        const int32_t *price, const char *description,
+                                        int32_t available, int32_t unit,
+                                        char *output, size_t capacity, size_t *length);
+int cg_world_protocol_shop_sell_record(int32_t slot, const cg_world_bank_item *item,
+                                        int32_t price, const char *description,
+                                        int32_t available, int32_t unit,
+                                        char *output, size_t capacity, size_t *length);
 int cg_world_protocol_bank_item_record(int32_t slot, const cg_world_bank_item *item,
                                         char *output, size_t capacity, size_t *length);
 int cg_world_protocol_bank_items(int32_t object, const char *const *records, size_t count,
@@ -267,9 +283,14 @@ int cg_world_protocol_oahi(int32_t first, int32_t second, char *output,
                             size_t capacity, size_t *length);
 int cg_world_protocol_entry_flags(int32_t flags, char *output,
                                     size_t capacity, size_t *length);
+int cg_world_protocol_wib(int32_t value, char *output, size_t capacity, size_t *length);
 int cg_world_protocol_ov(int32_t value, char *output, size_t capacity, size_t *length);
 int cg_world_protocol_kg(int32_t points, char *output, size_t capacity, size_t *length);
+int cg_world_protocol_album(int32_t value, const int32_t album[30],
+                            char *output, size_t capacity, size_t *length);
 int cg_world_protocol_sound(int32_t sound, char *output, size_t capacity, size_t *length);
+int cg_world_protocol_script_sound(const int32_t fields[3], char *output, size_t capacity, size_t *length);
+int cg_world_protocol_change_palette(const int32_t fields[2], char *output, size_t capacity, size_t *length);
 int cg_world_protocol_position(int32_t x, int32_t y, int32_t direction,
                                 char *output, size_t capacity, size_t *length);
 int cg_world_protocol_map_object_effect(int32_t value, int32_t group, int32_t floor,

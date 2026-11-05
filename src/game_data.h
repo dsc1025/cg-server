@@ -69,6 +69,7 @@ typedef struct {
     cg_item_catalog_paths items;
     cg_enemy_catalog_paths enemies;
     cg_map_data_paths maps;
+    const char *npc_event_directory;
 } cg_game_data_paths;
 
 typedef struct {
@@ -136,6 +137,7 @@ typedef struct {
     cg_item_limit_table *item_limits;
     size_t house_capacity;
     size_t house_count;
+    char *npc_event_directory;
 } cg_game_data;
 
 cg_map_result cg_game_data_load(const cg_game_data_paths *paths,

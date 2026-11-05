@@ -92,6 +92,17 @@ typedef struct {
     int32_t work_1e70;
     void (*completion)(int battle, void *context);
     void *completion_context;
+    int32_t event_win_destination[4];
+    int event_npc_number;
+    int event_npc_object;
+    int32_t event_npc_image;
+    int32_t event_respawn_minutes;
+    int event_encounter_mode;
+    int event_mine;
+    int32_t event_dungeon_sequence;
+    int32_t event_mine_mark_floor;
+    int32_t event_win_notification;
+    char event_owner_name[32];
     int observed_battle;
     cg_battle_output *action_death_talk;
     int settlement_prepared;

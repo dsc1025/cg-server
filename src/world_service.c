@@ -138,22 +138,25 @@ int cg_world_map_service_send_entry_region(const cg_world_map_service *service,
     return send_region(service, slot, fields, emit, context);
 }
 
+int cg_world_map_service_send_cell_at(const cg_world_map_service *service, const int32_t location[4],
+                                        int slot, cg_login_emit emit, void *context)
+{
+    int32_t fields[6];
+
+    if (service == NULL || service->maps == NULL || location == NULL || emit == NULL || slot < 0 ||
+        location[2] == INT32_MAX || location[3] == INT32_MAX) return 0;
+    memcpy(fields, location, 4 * sizeof(*fields));
+    fields[4] = fields[2] + 1;
+    fields[5] = fields[3] + 1;
+    return send_region(service, slot, fields, emit, context);
+}
+
 int cg_world_map_service_send_cell(const cg_world_map_service *service,
                                     const cg_character_login_state *character,
                                     int slot, cg_login_emit emit, void *context)
 {
-    int32_t fields[6];
-
-    if (service == NULL || service->maps == NULL || character == NULL || emit == NULL || slot < 0 ||
-        character->integers[0] != 1 || character->integers[5] == INT32_MAX ||
-        character->integers[6] == INT32_MAX) return 0;
-    fields[0] = character->integers[3];
-    fields[1] = character->integers[4];
-    fields[2] = character->integers[5];
-    fields[3] = character->integers[6];
-    fields[4] = fields[2] + 1;
-    fields[5] = fields[3] + 1;
-    return send_region(service, slot, fields, emit, context);
+    if (character == NULL || character->integers[0] != 1) return 0;
+    return cg_world_map_service_send_cell_at(service, character->integers + 3, slot, emit, context);
 }
 
 static int checksum_cell_event(const cg_world_map_service *service, unsigned group, int floor, int x, int y)

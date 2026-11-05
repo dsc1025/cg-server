@@ -218,6 +218,9 @@ int cg_character_pets_detach(cg_character_pet_slot pets[5], int slot, cg_charact
 int cg_character_pet_write(const cg_character_pet *pet, const char *cdkey, int registration,
                             cg_character_snapshot **out);
 int cg_character_pets_load(const cg_character_rows *rows, cg_character_pet_slot out[5]);
+int cg_character_house_pets_load(const cg_character_rows *rows, cg_character_pet_slot out[5]);
+int cg_character_house_pets_write(const cg_character_pet_slot pets[5], const cg_character_rows *retained,
+                                   const char *cdkey, int registration, cg_character_rows **out);
 int cg_character_bank_pets_load(const cg_character_rows *rows, size_t count, cg_character_pet_slot **out);
 int cg_character_bank_pets_write(const cg_character_pet_slot *pets, size_t count,
                                 const cg_character_rows *retained, const char *cdkey,
@@ -226,6 +229,9 @@ int cg_character_bank_pet_view(const cg_character_pet_slot *pet, const cg_tech_t
 int cg_character_trade_pet_view(const cg_character_pet_slot *pet, cg_world_trade_pet *out);
 int cg_character_bank_batch_pet_view(const cg_character_pet_slot *pet, const cg_tech_table *techs,
                                     cg_world_bank_batch_pet *out);
+int cg_character_house_pet_equipment_write(const cg_character_pet_slot pets[5], const cg_character_rows *retained,
+                                            const char *cdkey, int registration, cg_character_rows **out);
+int cg_character_house_pets_load_equipment(const cg_character_rows *rows, cg_character_pet_slot pets[5]);
 int cg_character_pets_load_equipment(const cg_character_rows *rows, cg_character_pet_slot pets[5]);
 int cg_character_bank_pets_load_equipment(const cg_character_rows *rows, cg_character_pet_slot *pets, size_t count);
 int cg_character_pet_prepare_weight(cg_character_pet_slot *pet);

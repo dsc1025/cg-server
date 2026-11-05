@@ -1,9 +1,161 @@
+#define _POSIX_C_SOURCE 200809L
+
 #include "house_data.h"
 
+#include <errno.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+
+int cg_house_master_parse(const char *argument, cg_house_master_config *out)
+{
+    cg_house_master_config pending;
+    int32_t *fields[] = {
+        &pending.marker[0], &pending.location[0][0], &pending.location[0][1],
+        &pending.location[0][2], &pending.location[0][3], &pending.marker[1],
+        &pending.location[1][0], &pending.location[1][1], &pending.location[1][2],
+        &pending.location[1][3], &pending.room_id, &pending.deed_id
+    };
+    const char separators[] = "|,,,||,,,|||";
+
+    if (argument == NULL || out == NULL) return 0;
+    for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); ++i) {
+        char *end;
+        long value;
+
+        if (*argument < '0' || *argument > '9') return 0;
+        errno = 0;
+        value = strtol(argument, &end, 10);
+        if (errno != 0 || value < 0 || value > INT32_MAX) return 0;
+        *fields[i] = (int32_t)value;
+        if (i + 1 == sizeof(fields) / sizeof(fields[0]) && *end == '\0') {
+            argument = end;
+            break;
+        }
+        if (*end != separators[i]) return 0;
+        argument = end + 1;
+    }
+    if (*argument != '\0') return 0;
+    *out = pending;
+    return 1;
+}
+
+static int contract_path(char *path, size_t capacity, const char *directory,
+                            int floor, int x, int y)
+{
+    int length;
+
+    if (directory == NULL || *directory == '\0' || floor < 0 || x < 0 || y < 0) return 0;
+    length = snprintf(path, capacity, "%s/%d_%d_%d", directory, floor, x, y);
+    return length >= 0 && (size_t)length < capacity;
+}
+
+cg_map_result cg_house_contract_remove(const char *directory, int floor, int x, int y)
+{
+    char path[1024];
+
+    if (!contract_path(path, sizeof(path), directory, floor, x, y)) return CG_MAP_INVALID_ARGUMENT;
+    if (unlink(path) != 0 && errno != ENOENT) return CG_MAP_IO_ERROR;
+    return CG_MAP_OK;
+}
+
+static int contract_line(FILE *file, char *out, size_t capacity)
+{
+    size_t used = 0;
+    int byte;
+
+    while ((byte = fgetc(file)) != EOF && byte != '\n') {
+        if (byte == '\r') {
+            byte = fgetc(file);
+            if (byte != '\n') return 0;
+            break;
+        }
+        if (byte == '\0' || used + 1 >= capacity) return 0;
+        out[used++] = (char)byte;
+    }
+    out[used] = '\0';
+    return !ferror(file) && used != 0;
+}
+
+static int contract_integer(FILE *file, int32_t *out)
+{
+    char line[32];
+    char *end;
+    long value;
+
+    if (!contract_line(file, line, sizeof(line))) return 0;
+    errno = 0;
+    value = strtol(line, &end, 10);
+    if (errno != 0 || end == line || *end != '\0' || value < 0 || value > INT32_MAX) return 0;
+    *out = (int32_t)value;
+    return 1;
+}
+
+cg_map_result cg_house_contract_load(const char *directory, int floor, int x, int y,
+                                        cg_house_contract *out)
+{
+    cg_house_contract pending = {0};
+    char path[1024];
+    FILE *file;
+    int valid;
+    int failed;
+
+    if (out == NULL || !contract_path(path, sizeof(path), directory, floor, x, y)) return CG_MAP_INVALID_ARGUMENT;
+    file = fopen(path, "rb");
+    if (file == NULL) return errno == ENOENT ? CG_MAP_NOT_FOUND : CG_MAP_IO_ERROR;
+    valid = contract_line(file, pending.cdkey, sizeof(pending.cdkey)) &&
+            contract_integer(file, &pending.registration) &&
+            contract_line(file, pending.character_name, sizeof(pending.character_name)) &&
+            contract_integer(file, &pending.expires) &&
+            contract_line(file, pending.identifier, sizeof(pending.identifier)) &&
+            fgetc(file) == EOF;
+    failed = ferror(file);
+    if (fclose(file) != 0 || failed) return CG_MAP_IO_ERROR;
+    if (!valid) return CG_MAP_INVALID_FORMAT;
+    *out = pending;
+    return CG_MAP_OK;
+}
+
+static int contract_text_valid(const char *text, size_t capacity)
+{
+    return *text != '\0' && memchr(text, '\0', capacity) != NULL && strpbrk(text, "\r\n") == NULL;
+}
+
+cg_map_result cg_house_contract_store(const char *directory, int floor, int x, int y,
+                                        const cg_house_contract *contract)
+{
+    char path[1024];
+    char temporary[sizeof(path) + 16];
+    int descriptor;
+    FILE *file;
+    int failed;
+
+    if (contract == NULL || !contract_path(path, sizeof(path), directory, floor, x, y) ||
+        contract->registration < 0 || contract->expires < 0 ||
+        !contract_text_valid(contract->cdkey, sizeof(contract->cdkey)) ||
+        !contract_text_valid(contract->character_name, sizeof(contract->character_name)) ||
+        !contract_text_valid(contract->identifier, sizeof(contract->identifier))) return CG_MAP_INVALID_ARGUMENT;
+    snprintf(temporary, sizeof(temporary), "%s.XXXXXX", path);
+    descriptor = mkstemp(temporary);
+    if (descriptor < 0) return CG_MAP_IO_ERROR;
+    file = fdopen(descriptor, "wb");
+    if (file == NULL) {
+        close(descriptor);
+        unlink(temporary);
+        return CG_MAP_IO_ERROR;
+    }
+    failed = fprintf(file, "%s\n%d\n%s\n%d\n%s\n", contract->cdkey, (int)contract->registration,
+                        contract->character_name, (int)contract->expires, contract->identifier) < 0 ||
+             fflush(file) != 0 || fsync(descriptor) != 0;
+    if (fclose(file) != 0) failed = 1;
+    if (failed || rename(temporary, path) != 0) {
+        unlink(temporary);
+        return CG_MAP_IO_ERROR;
+    }
+    return CG_MAP_OK;
+}
 
 static int field_value(const char *text, int delimited)
 {

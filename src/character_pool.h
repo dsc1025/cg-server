@@ -15,6 +15,7 @@
 #include "character_growth.h"
 #include "map_objects.h"
 #include "house_data.h"
+#include "npc_data.h"
 #include "ride_pet.h"
 #include "rebirth_data.h"
 #include "tech_area.h"
@@ -32,6 +33,16 @@ typedef struct {
     int active;
     int number;
     int map_object;
+    const cg_npc_record *npc_definition;
+    uint32_t npc_timer_origin[2];
+    int npc_timers_initialized;
+    int npc_battle_respawning;
+    int32_t npc_battle_respawn_time;
+    int32_t npc_battle_respawn_image;
+    int *shop_stock;
+    int shop_stock_count;
+    uint64_t shop_stock_revision;
+    cg_house_contract house_contract;
     cg_character_login_state state;
     cg_character_status_values status;
     cg_character_detail_values details;
@@ -59,6 +70,7 @@ typedef struct {
     cg_character_pet_slot pets[5];
     int pets_loaded;
     cg_character_pet_slot *bank_pets;
+    cg_character_pet_slot *house_pets;
     size_t bank_pet_count;
     int trial;
     int display_pet;
@@ -1243,6 +1255,9 @@ typedef struct {
     const cg_character_login_position_context *position;
     uint32_t retry_window;
     int32_t fever_hours;
+    int house_item_floor;
+    cg_map_object *house_saved_objects;
+    size_t *house_saved_count;
 } cg_character_logout_context;
 
 typedef struct {
@@ -1267,6 +1282,8 @@ typedef struct {
     void *context;
 } cg_character_world_display;
 
+int cg_character_npc_object_record(const cg_character_runtime *npc, const cg_map_object *object,
+                                   char *output, size_t capacity);
 int cg_character_pool_object_display(void *context, const cg_character_login_state *viewer,
                                     const cg_map_object *object, char *output, size_t capacity);
 
@@ -1287,6 +1304,10 @@ typedef struct {
     const cg_character_suit_limits *limits;
 } cg_character_ground_pet_restore_context;
 
+int cg_character_pool_load_house_pets(cg_character_pool *pool, int number);
+int cg_character_pool_restore_house_pets(cg_character_pool *pool, int number, int floor, uint32_t now,
+                                    const cg_character_ground_pet_restore_context *context,
+                                    void (*restored)(void *, const cg_map_object *), void *notification_context);
 int cg_character_pool_restore_ground_pet(cg_character_pool *pool, const cg_character_pet_ground_record *record,
                                             const cg_character_ground_pet_restore_context *context);
 int cg_character_pool_ground_pet_record(cg_character_pool *pool, int pet_number,
@@ -1300,6 +1321,7 @@ int cg_character_pool_export_ground_pets(cg_character_pool *pool, int guild,
                                             void *context);
 
 size_t cg_character_pool_capacity(const cg_character_pool *pool);
+int cg_character_pool_uses_objects(const cg_character_pool *pool, const cg_map_objects *objects);
 size_t cg_character_pool_pet_capacity(const cg_character_pool *pool);
 int cg_character_pool_pet_number(void *context, const cg_character_runtime *owner, int slot);
 /* Releases detached data and its managed number; carried pets must be detached first. */
@@ -1363,6 +1385,9 @@ void cg_character_pool_free(cg_character_pool *pool);
 int cg_character_pool_get_event(cg_character_pool *pool, int number, int current, int event);
 int cg_character_pool_set_event(cg_character_pool *pool, int number, int current, int event, int value);
 int cg_character_pool_acquire(cg_character_pool *pool, const cg_character_bundle *bundle);
+/* The NPC table must outlive the spawned entity. */
+int cg_character_pool_spawn_npc(cg_character_pool *pool, const cg_npc_record *definition);
+int cg_character_pool_npc_event(void *context, int number, int *kind, int *event);
 int cg_character_pool_release(cg_character_pool *pool, int number);
 cg_character_runtime *cg_character_pool_get(cg_character_pool *pool, int number);
 int cg_character_pool_carried_item_referenced(cg_character_pool *pool, int number, int maximum_items);
@@ -1574,6 +1599,8 @@ int cg_character_pool_load_inventory(cg_character_pool *pool, int number, int ma
 int cg_character_pool_initialize_inventory(cg_character_pool *pool, int number, int bank,
                                             const cg_character_item_factory *factory);
 int cg_character_pool_load_storage2_inventory(cg_character_pool *pool, int number);
+int cg_character_pool_restore_house_items(cg_character_pool *pool, int number, int floor,
+                                          uint32_t now, const cg_character_item_ground_context *ground);
 cg_character_inventory_entry *cg_character_pool_storage2_item(cg_character_pool *pool, int number, int slot);
 int cg_character_pool_load_bank_inventory(cg_character_pool *pool, int number, int maximum_items);
 int cg_character_pool_load_bank_pets(cg_character_pool *pool, int number, int maximum_pets);
@@ -2010,6 +2037,11 @@ int cg_character_pool_consume_recipe(cg_character_pool *pool, int number, const 
                                     const int materials[], const int slots[], size_t count,
                                     const cg_character_recipe_consumption_context *context);
 int cg_character_pool_release_item(cg_character_pool *pool, int item_number);
+int cg_character_pool_move_house_object(cg_character_pool *pool, int object_number, int floor, int x, int y);
+const cg_character_pet_slot *cg_character_pool_house_pet_for_save(const cg_character_pool *pool,
+                                      const cg_map_object *object, const char *cdkey);
+int cg_character_pool_release_saved_house_object(cg_character_pool *pool, const cg_map_object *saved,
+                                                  const char *cdkey);
 int cg_character_pool_detach_inventory(cg_character_pool *pool, int number, int slot,
                                         cg_character_inventory_entry *out);
 int cg_character_pool_expire_inventory(cg_character_pool *pool, int number, int maximum_items,
@@ -2122,6 +2154,8 @@ int cg_character_runtime_logout_write(const cg_character_runtime *character,
                                         uint32_t current_time, cg_character_bundle **out);
 int cg_character_pool_write(cg_character_pool *pool, int number, uint32_t current_time,
                             cg_character_bundle **out);
+int cg_character_pool_checkpoint_write(cg_character_pool *pool, int number, int house_item_floor,
+                                        uint32_t current_time, cg_character_bundle **out);
 int cg_character_pool_logout_write(cg_character_pool *pool, int number,
                                     const cg_character_logout_context *context,
                                     uint32_t current_time, cg_character_bundle **out);

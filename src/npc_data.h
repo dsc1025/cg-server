@@ -18,6 +18,7 @@ typedef struct {
 } cg_npc_table;
 
 const char *cg_npc_type_name(int type);
+int cg_npc_fixed_runtime_kind(const cg_npc_record *definition);
 cg_map_result cg_npc_load(const char *path, const char *stored_path, size_t reserve_count,
                             cg_encounter_dungeon_lookup lookup, void *context,
                             cg_npc_table **out);

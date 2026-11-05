@@ -82,6 +82,11 @@ int cg_world_protocol_entry_flags(int32_t flags, char *output,
     return encode_integers("SkBD", &flags, 1, output, capacity, length);
 }
 
+int cg_world_protocol_wib(int32_t value, char *output, size_t capacity, size_t *length)
+{
+    return encode_integers("wiB", &value, 1, output, capacity, length);
+}
+
 int cg_world_protocol_ov(int32_t value, char *output, size_t capacity, size_t *length)
 {
     return encode_integers("Ov", &value, 1, output, capacity, length);
@@ -101,6 +106,16 @@ int cg_world_protocol_kg(int32_t points, char *output, size_t capacity, size_t *
 int cg_world_protocol_sound(int32_t sound, char *output, size_t capacity, size_t *length)
 {
     return encode_integers("TFCu", &sound, 1, output, capacity, length);
+}
+
+int cg_world_protocol_script_sound(const int32_t fields[3], char *output, size_t capacity, size_t *length)
+{
+    return encode_integers("murD", fields, 3, output, capacity, length);
+}
+
+int cg_world_protocol_change_palette(const int32_t fields[2], char *output, size_t capacity, size_t *length)
+{
+    return encode_integers("bJg", fields, 2, output, capacity, length);
 }
 
 int cg_world_protocol_position(int32_t x, int32_t y, int32_t direction,
@@ -159,6 +174,31 @@ int cg_world_protocol_map_effect(int32_t mask, int32_t enabled, char *output,
     packet[used + 1] = '\0';
     memcpy(output, packet, used + 2);
     *length = used + 1;
+    return 1;
+}
+
+int cg_world_protocol_album(int32_t value, const int32_t album[30],
+                            char *output, size_t capacity, size_t *length)
+{
+    char text[361];
+    char encoded[722];
+    char number[8];
+    char packet[768];
+    size_t used = 0;
+    int written;
+
+    if (album == NULL || output == NULL || length == NULL ||
+        !cg_protocol_integer_encode(value, number, sizeof(number))) return 0;
+    for (size_t i = 0; i < 30; ++i) {
+        written = snprintf(text + used, sizeof(text) - used, "%d|", album[i]);
+        if (written < 0 || (size_t)written >= sizeof(text) - used) return 0;
+        used += (size_t)written;
+    }
+    if (!cg_protocol_string_encode(text, encoded, sizeof(encoded))) return 0;
+    written = snprintf(packet, sizeof(packet), "Ilz %s %s \n", number, encoded);
+    if (written < 0 || (size_t)written >= sizeof(packet) || (size_t)written >= capacity) return 0;
+    memcpy(output, packet, (size_t)written + 1);
+    *length = (size_t)written;
     return 1;
 }
 
@@ -1319,6 +1359,85 @@ static int prepare_inventory_text(const char *text, char *output, size_t capacit
     }
     output[used] = '\0';
     return 1;
+}
+
+int cg_world_protocol_map_event_reply(int32_t sequence, int success,
+                                        char *output, size_t capacity, size_t *length)
+{
+    int32_t fields[2] = {sequence, success != 0};
+
+    return encode_integers("EZ", fields, 2, output, capacity, length);
+}
+
+int cg_world_protocol_shop_buy_record_optional(const char *name, const int32_t *image, const int32_t *price,
+                                        const char *description, int allowed, int32_t stack,
+                                        char *output, size_t capacity, size_t *length)
+{
+    char item_name[64];
+    char effects[1024];
+    char picture[16] = "";
+    char cost[16] = "";
+    int written;
+
+    if (output == NULL || length == NULL ||
+        !prepare_inventory_text(name, item_name, sizeof(item_name)) ||
+        !prepare_inventory_text(description, effects, sizeof(effects))) return 0;
+    if (image != NULL) snprintf(picture, sizeof(picture), "%d", (int)*image);
+    if (price != NULL) snprintf(cost, sizeof(cost), "%d", (int)*price);
+    written = snprintf(output, capacity, "%s|%s|%s|%s|%d|%d|",
+                        item_name, picture, cost, effects, allowed != 0, (int)stack);
+    if (written < 0 || (size_t)written >= capacity) return 0;
+    *length = (size_t)written;
+    return 1;
+}
+
+int cg_world_protocol_shop_buy_record(const char *name, int32_t image, int32_t price,
+                                        const char *description, int allowed, int32_t stack,
+                                        char *output, size_t capacity, size_t *length)
+{
+    return cg_world_protocol_shop_buy_record_optional(name, &image, &price, description, allowed,
+                                                        stack, output, capacity, length);
+}
+
+int cg_world_protocol_shop_sell_record_optional_price(int32_t slot, const cg_world_bank_item *item,
+                                        const int32_t *price, const char *description,
+                                        int32_t available, int32_t unit,
+                                        char *output, size_t capacity, size_t *length)
+{
+    char name[64];
+    char label[64];
+    char effects[1024];
+    char cost[16] = "";
+    char image[16] = "";
+    int written;
+
+    if (item == NULL || output == NULL || length == NULL ||
+        !prepare_inventory_text(item->name, name, sizeof(name)) ||
+        !prepare_inventory_text(item->description, label, sizeof(label)) ||
+        !prepare_inventory_text(description, effects, sizeof(effects))) return 0;
+    if (price != NULL) snprintf(cost, sizeof(cost), "%d", (int)*price);
+    if (item->image != -1) snprintf(image, sizeof(image), "%d", (int)item->image);
+    written = snprintf(output, capacity, "%s|%d|%s|%s|%d|%d|%s|%s|%d|%d|",
+                        name, (int)item->quantity,
+                        image, cost, (int)slot, (int)item->flags,
+                        label, effects, (int)available, (int)unit);
+    if (written < 0 || (size_t)written >= capacity) return 0;
+    *length = (size_t)written;
+    return 1;
+}
+
+int cg_world_protocol_shop_sell_record(int32_t slot, const cg_world_bank_item *item,
+                                        int32_t price, const char *description,
+                                        int32_t available, int32_t unit,
+                                        char *output, size_t capacity, size_t *length)
+{
+    cg_world_bank_item view;
+
+    if (item == NULL) return 0;
+    view = *item;
+    if (view.quantity <= 0) view.quantity = 1;
+    return cg_world_protocol_shop_sell_record_optional_price(slot, &view, &price, description,
+                                                              available, unit, output, capacity, length);
 }
 
 int cg_world_protocol_trade_status(int32_t status, char *output, size_t capacity, size_t *length)

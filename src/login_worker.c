@@ -1,6 +1,7 @@
 #include "login_worker.h"
 #include "guild_sqlite.h"
 
+#include <sqlite3.h>
 #include <string.h>
 #include <limits.h>
 #include <stdio.h>
@@ -36,14 +37,60 @@ static void select_character(cg_login_worker *worker, cg_account_store *store, c
         memcpy(job->message, "locked", 7);
         return;
     }
+    job->lock_time = (int32_t)current;
     if (!cg_character_sqlite_user_flags(worker->database, job->cdkey, &job->trial, &down) ||
         !cg_character_bundle_load(worker->database, job->cdkey,
                                     job->selection.registration, &job->bundle)) {
-        cg_character_sqlite_unlock(worker->database, job->cdkey);
+        job->selection_unlock_pending = !cg_character_sqlite_unlock_selection(worker->database,
+            job->cdkey, worker->server_name, job->selection.registration, job->lock_time);
         memcpy(job->message, "load failed", 12);
         return;
     }
     job->result = 1;
+}
+
+static int save_and_unlock(cg_login_worker *worker, cg_login_job *job)
+{
+    sqlite3 *database = worker->database;
+    int unlocked;
+
+    if (sqlite3_exec(database, "SAVEPOINT cg_logout", NULL, NULL, NULL) != SQLITE_OK) {
+        memcpy(job->message, "Cannot save", 12);
+        return 0;
+    }
+    unlocked = cg_character_sqlite_unlock_owned(database, job->cdkey, worker->server_name,
+                                                 job->selection.registration, job->lock_time);
+    if (unlocked <= 0) {
+        memcpy(job->message, "Cannot unlock", 14);
+    } else if (!cg_character_bundle_replace(database, job->cdkey, job->selection.registration, job->bundle)) {
+        memcpy(job->message, "Cannot save", 12);
+    } else if (sqlite3_exec(database, "RELEASE cg_logout", NULL, NULL, NULL) == SQLITE_OK) {
+        return 1;
+    } else {
+        memcpy(job->message, "Cannot save", 12);
+    }
+    if (sqlite3_exec(database, "ROLLBACK TO cg_logout", NULL, NULL, NULL) == SQLITE_OK) {
+        sqlite3_exec(database, "RELEASE cg_logout", NULL, NULL, NULL);
+    }
+    return unlocked < 0 ? -1 : 0;
+}
+
+static int save_checkpoint(cg_login_worker *worker, const cg_login_job *job)
+{
+    sqlite3 *database = worker->database;
+
+    int owned;
+
+    if (sqlite3_exec(database, "SAVEPOINT cg_checkpoint", NULL, NULL, NULL) != SQLITE_OK) return 0;
+    owned = cg_character_sqlite_owns_lock(database, job->cdkey, worker->server_name,
+                                        job->selection.registration, job->lock_time);
+    if (owned == 1 &&
+        cg_character_bundle_replace(database, job->cdkey, job->selection.registration, job->bundle) &&
+        sqlite3_exec(database, "RELEASE cg_checkpoint", NULL, NULL, NULL) == SQLITE_OK) return 1;
+    if (sqlite3_exec(database, "ROLLBACK TO cg_checkpoint", NULL, NULL, NULL) == SQLITE_OK) {
+        sqlite3_exec(database, "RELEASE cg_checkpoint", NULL, NULL, NULL);
+    }
+    return owned == 0 ? -1 : 0;
 }
 
 int cg_login_worker_step(cg_login_worker *worker, cg_login_queue *queue)
@@ -83,12 +130,15 @@ int cg_login_worker_step(cg_login_worker *worker, cg_login_queue *queue)
         }
     } else if (job.kind == CG_LOGIN_JOB_SELECT) {
         select_character(worker, &store, &job);
+    } else if (job.kind == CG_LOGIN_JOB_UNLOCK_SELECTION) {
+        job.result = cg_character_sqlite_unlock_selection(worker->database, job.cdkey,
+                        worker->server_name, job.selection.registration, job.lock_time);
     } else if (job.kind == CG_LOGIN_JOB_UNLOCK) {
         job.result = cg_character_sqlite_unlock(worker->database, job.cdkey);
-    } else if (job.kind == CG_LOGIN_JOB_SAVE || job.kind == CG_LOGIN_JOB_CHECKPOINT) {
-        job.result = cg_character_bundle_replace(worker->database, job.cdkey,
-                                                    job.selection.registration, job.bundle);
-        if (job.kind == CG_LOGIN_JOB_SAVE) cg_character_sqlite_unlock(worker->database, job.cdkey);
+    } else if (job.kind == CG_LOGIN_JOB_SAVE) {
+        job.result = save_and_unlock(worker, &job);
+    } else if (job.kind == CG_LOGIN_JOB_CHECKPOINT) {
+        job.result = save_checkpoint(worker, &job);
         if (!job.result) memcpy(job.message, "Cannot save", 12);
     } else if (job.kind == CG_LOGIN_JOB_CREATE) {
         const char *message = "";

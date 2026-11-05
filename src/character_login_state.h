@@ -19,6 +19,8 @@ typedef struct {
     int32_t guild_sequence;
     int32_t guild_closeness[3];
     int32_t guild_sort;
+    uint32_t global_flags[16];
+    uint32_t temporary_global_flags[8];
 } cg_character_login_state;
 
 typedef struct {

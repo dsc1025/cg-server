@@ -338,6 +338,15 @@ int cg_character_pets_load(const cg_character_rows *rows, cg_character_pet_slot 
     return 1;
 }
 
+int cg_character_house_pets_load(const cg_character_rows *rows, cg_character_pet_slot out[5])
+{
+    cg_character_pet_slot pending[5] = {0};
+
+    if (out == NULL || !load_pets(rows, 2, pending, 5)) return 0;
+    memcpy(out, pending, sizeof(pending));
+    return 1;
+}
+
 int cg_character_bank_pets_load(const cg_character_rows *rows, size_t count, cg_character_pet_slot **out)
 {
     cg_character_pet_slot *pending;
@@ -383,6 +392,14 @@ static int load_pet_equipment(const cg_character_rows *rows, cg_character_pet_sl
                                         -1 - (int32_t)(UINT32_MAX - weights[i]);
     }
     return 1;
+}
+
+int cg_character_house_pets_load_equipment(const cg_character_rows *rows, cg_character_pet_slot pets[5])
+{
+    cg_character_inventory_entry pending[5][5] = {0};
+    uint32_t weights[5] = {0};
+
+    return load_pet_equipment(rows, pets, 5, 40, 4000, pending, weights);
 }
 
 int cg_character_pets_load_equipment(const cg_character_rows *rows, cg_character_pet_slot pets[5])
@@ -500,6 +517,12 @@ int cg_character_pet_equipment_write(const cg_character_pet_slot pets[5],
     return write_pet_equipment(pets, 5, 20, 2000, retained, cdkey, registration, out);
 }
 
+int cg_character_house_pet_equipment_write(const cg_character_pet_slot pets[5], const cg_character_rows *retained,
+                                            const char *cdkey, int registration, cg_character_rows **out)
+{
+    return write_pet_equipment(pets, 5, 40, 4000, retained, cdkey, registration, out);
+}
+
 int cg_character_bank_pet_equipment_write(const cg_character_pet_slot *pets, size_t count,
                                             const cg_character_rows *retained, const char *cdkey,
                                             int registration, cg_character_rows **out)
@@ -556,6 +579,12 @@ int cg_character_pets_write(const cg_character_pet_slot pets[5], const cg_charac
                             const char *cdkey, int registration, cg_character_rows **out)
 {
     return write_pets(pets, 5, 0, retained, cdkey, registration, out);
+}
+
+int cg_character_house_pets_write(const cg_character_pet_slot pets[5], const cg_character_rows *retained,
+                                   const char *cdkey, int registration, cg_character_rows **out)
+{
+    return write_pets(pets, 5, 2, retained, cdkey, registration, out);
 }
 
 int cg_character_bank_pets_write(const cg_character_pet_slot *pets, size_t count,

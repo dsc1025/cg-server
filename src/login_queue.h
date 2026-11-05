@@ -16,7 +16,8 @@ typedef enum {
     CG_LOGIN_JOB_DELETE = 6,
     CG_LOGIN_JOB_CREATE = 7,
     CG_LOGIN_JOB_CHECKPOINT = 8,
-    CG_LOGIN_JOB_GUILD_DISSOLVE = 9
+    CG_LOGIN_JOB_GUILD_DISSOLVE = 9,
+    CG_LOGIN_JOB_UNLOCK_SELECTION = 10
 } cg_login_job_kind;
 
 typedef struct {
@@ -30,6 +31,8 @@ typedef struct {
     int result;
     int trial;
     int32_t guild_id;
+    int32_t lock_time;
+    int selection_unlock_pending;
     uint32_t failed_queries;
     char message[2048];
     cg_login_selection selection;
@@ -51,11 +54,19 @@ typedef struct {
 
 int cg_login_queue_init(cg_login_queue *queue, size_t capacity);
 void cg_login_queue_free(cg_login_queue *queue);
+int cg_login_queue_idle(cg_login_queue *queue);
 /* Successful SAVE, CHECKPOINT and CREATE submissions transfer bundle ownership to the queue. */
 int cg_login_queue_submit(cg_login_queue *queue, const cg_login_job *job);
 int cg_login_queue_take(cg_login_queue *queue, cg_login_job *job, size_t *ticket);
 int cg_login_queue_complete(cg_login_queue *queue, size_t ticket, const cg_login_job *job);
 int cg_login_queue_collect(cg_login_queue *queue, cg_login_job *job);
+enum {
+    CG_LOGIN_QUEUE_COLLECTED = 1,
+    CG_LOGIN_QUEUE_RETRIED = 2
+};
+/* A retried job stays queue-owned. discard_selection runs under the queue mutex. */
+int cg_login_queue_collect_or_retry(cg_login_queue *queue, cg_login_job *job,
+                                    int (*discard_selection)(void *, const cg_login_job *), void *context);
 void cg_login_job_clear(cg_login_job *job);
 
 #endif

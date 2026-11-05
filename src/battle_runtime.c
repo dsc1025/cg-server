@@ -7,6 +7,7 @@
 #include "battle_settlement.h"
 
 #include <limits.h>
+#include <string.h>
 
 int cg_battle_runtime_initialize_pool(cg_battle_runtime *battles, size_t count,
                                         int (*pooled_items)[CG_BATTLE_POOLED_ITEM_SLOTS])
@@ -61,6 +62,17 @@ int cg_battle_runtime_reserve(cg_battle_runtime *battles, size_t count, size_t *
             battle->work_1e70 = 0;
             battle->completion = NULL;
             battle->completion_context = NULL;
+            memset(battle->event_win_destination, 0, sizeof(battle->event_win_destination));
+            battle->event_npc_number = -1;
+            battle->event_npc_object = -1;
+            battle->event_npc_image = 0;
+            battle->event_respawn_minutes = 0;
+            battle->event_encounter_mode = 0;
+            battle->event_mine = 0;
+            battle->event_dungeon_sequence = -1;
+            battle->event_mine_mark_floor = 0;
+            battle->event_win_notification = 0;
+            memset(battle->event_owner_name, 0, sizeof(battle->event_owner_name));
             if (pooled_items == 1 && battle->pooled_items != NULL) {
                 for (slot = 0; slot < CG_BATTLE_POOLED_ITEM_SLOTS; ++slot) battle->pooled_items[slot] = -1;
             }

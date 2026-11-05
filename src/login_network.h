@@ -13,6 +13,7 @@
 #include "debugger_data.h"
 #include "morph_table.h"
 #include "guild_runtime.h"
+#include "game_data.h"
 
 typedef struct {
     const cg_morph_table *morphs;
@@ -79,6 +80,14 @@ typedef struct {
 } cg_login_pet_equipment_binding;
 
 typedef struct {
+    long offset;
+    uint32_t if_false;
+    uint32_t if_else;
+    unsigned if_depth;
+    int response_matches;
+} cg_login_event_subroutine;
+
+typedef struct {
     int socket_fd;
     char ip[16];
     cg_login_session session;
@@ -106,12 +115,55 @@ typedef struct {
     int32_t walk_fast_distance;
     cg_character_bundle *loaded_character;
     cg_character_bundle *disconnect_bundle;
+    int disconnect_cleanup_done;
+    const cg_character_bundle *house_saved_bundle;
+    cg_map_object house_saved_objects[25];
+    size_t house_saved_count;
+    int house_saved_floor;
+    const cg_npc_record *event_definition;
+    const cg_npc_record *shop_quote_definition;
+    int shop_quote_object;
+    int shop_window_sequence;
+    const cg_npc_record *house_offer_definition;
+    int house_offer_object;
+    long event_offset;
+    struct {
+        long offset;
+        uint32_t if_false;
+        uint32_t if_else;
+        unsigned if_depth;
+        cg_login_event_subroutine subroutines[2];
+        size_t subroutine_count;
+    } event_window_history[32];
+    size_t event_window_count;
+    cg_login_event_subroutine event_subroutines[2];
+    size_t event_subroutine_count;
+    int event_item_slot;
+    int event_item_number;
+    int32_t event_item_id;
+    int32_t event_item_created;
+    char event_item_filename[32];
+    int event_previous_label;
+    int event_next_label;
+    int event_selection_labels[8];
+    uint8_t event_local_counts[32];
+    int32_t event_local_count32;
+    int32_t album_value;
+    uint32_t event_local_flags[9];
+    uint32_t event_if_false;
+    uint32_t event_if_else;
+    unsigned event_if_depth;
+    int event_object;
+    int event_button;
     /* Borrowed from the character runtime; retain until detached. */
     const cg_character_login_state *world_character;
     cg_character_pool *character_pool;
     int character_number;
     uint64_t addressbook_registered;
     int unlock_pending;
+    int32_t unlock_registration;
+    int32_t unlock_lock_time;
+    int32_t selected_lock_time;
     int close_after_output;
     int32_t battle_fast_count;
 } cg_login_connection;
@@ -202,6 +254,11 @@ typedef struct {
                             cg_login_entry_context *out);
     void *entry_context_data;
     const cg_world_map_service *world;
+    const cg_world_map_service *npc_base_world;
+    cg_world_map_service npc_world;
+    cg_character_pool *npc_world_pool;
+    cg_character_pool **npc_event_pools;
+    size_t npc_event_pool_count;
     const cg_character_skill_execution_context *skill_execution;
     const cg_login_riding_context *riding;
     const cg_login_growth_context *growth;
@@ -251,6 +308,25 @@ typedef struct {
     const cg_login_logout_binding *logout_binding;
     const cg_character_login_gate_context *login_gate;
     const cg_login_chat_context *chat;
+    const cg_message_file *npc_messages;
+    const cg_item_recipes *npc_recipes;
+    const cg_job_ancestry_table *npc_job_ancestry;
+    const cg_harbor_table *npc_harbors;
+    const cg_ship_table *npc_ships;
+    cg_dungeon_runtime_entry *npc_dungeons;
+    size_t npc_dungeon_count;
+    int npc_mine_repeat_limit;
+    const char *npc_event_directory;
+    const cg_character_pet_source_context *npc_pet_generation;
+    const cg_character_pet_creation_context *npc_pet_creation;
+    const char *house_contract_directory;
+    cg_map_registry *house_sign_maps;
+    cg_character_pool *house_master_pool;
+    uint32_t house_expiry_checked_at;
+    int32_t house_contract_duration;
+    const cg_house_rooms *house_rooms;
+    uint64_t shop_stock_revision;
+    int32_t npc_gold_limit; /* Carried gold cap for NPC sales. */
     int (*watch_window)(void *context, int character, int sequence, int button, const char *selection);
     int (*nearby_watch)(void *context, int character);
     int (*duel_request)(void *context, int character);
@@ -686,6 +762,8 @@ void cg_login_network_character_projected(void *context, cg_character_runtime *c
 void cg_login_network_character_step_projected(void *context, cg_character_runtime *character,
                                                 const cg_character_walk_origin *origin);
 int cg_login_network_step(cg_login_network *network);
+/* Stop accepting clients first and keep workers running. Returns 1 drained, 0 pending, -1 on error. */
+int cg_login_network_drain(cg_login_network *network);
 int cg_login_network_accept(cg_login_network *network, int listener, int no_delay);
 int cg_login_network_upstream_receive(cg_login_network *network, int slot, char *packet);
 int cg_login_network_bind_upstream(cg_login_network *network, int slot,
@@ -698,6 +776,12 @@ int cg_login_network_start_upstream(cg_login_network *network, const char *host,
 int cg_login_network_bind_creation(cg_login_network *network,
                                     const cg_character_creation_options *options,
                                     const cg_character_item_factory *factory);
+/* The NPC definition and messages must outlive the network binding. */
+/* The network and NPCs borrow game data. On failure, spawned counts new NPCs already registered. */
+int cg_login_network_spawn_game_npcs(cg_login_network *network, cg_character_pool *pool,
+                                     const cg_game_data *data, size_t *spawned);
+int cg_login_network_spawn_npc(cg_login_network *network, cg_character_pool *pool,
+                                const cg_npc_record *definition, const cg_message_file *messages);
 int cg_login_network_bind_character(cg_login_network *network, int slot, int32_t serial,
                                     cg_character_pool *pool, int number);
 int cg_login_network_prepare_selection(cg_login_network *network, int slot, int32_t serial,

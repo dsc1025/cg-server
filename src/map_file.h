@@ -9,7 +9,8 @@ typedef enum {
     CG_MAP_INVALID_ARGUMENT,
     CG_MAP_IO_ERROR,
     CG_MAP_INVALID_FORMAT,
-    CG_MAP_NO_MEMORY
+    CG_MAP_NO_MEMORY,
+    CG_MAP_NOT_FOUND
 } cg_map_result;
 
 typedef struct {

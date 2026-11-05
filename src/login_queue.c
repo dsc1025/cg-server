@@ -55,6 +55,21 @@ void cg_login_queue_free(cg_login_queue *queue)
     memset(queue, 0, sizeof(*queue));
 }
 
+int cg_login_queue_idle(cg_login_queue *queue)
+{
+    int idle = 1;
+
+    if (queue == NULL || queue->jobs == NULL || pthread_mutex_lock(&queue->mutex) != 0) return 0;
+    for (size_t i = 0; i < queue->capacity; ++i) {
+        if (queue->states[i] != 0) {
+            idle = 0;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&queue->mutex);
+    return idle;
+}
+
 int cg_login_queue_submit(cg_login_queue *queue, const cg_login_job *job)
 {
     size_t i;
@@ -73,23 +88,69 @@ int cg_login_queue_submit(cg_login_queue *queue, const cg_login_job *job)
     }
     queue->jobs[i] = *job;
     queue->states[i] = 1;
-    queue->pending[(queue->pending_head + queue->pending_count) % queue->capacity] = i;
+    if (job->kind == CG_LOGIN_JOB_UNLOCK_SELECTION) {
+        queue->pending_head = (queue->pending_head + queue->capacity - 1) % queue->capacity;
+        queue->pending[queue->pending_head] = i;
+    } else {
+        queue->pending[(queue->pending_head + queue->pending_count) % queue->capacity] = i;
+    }
     ++queue->pending_count;
     pthread_mutex_unlock(&queue->mutex);
     return 1;
 }
 
+static int is_character_save(cg_login_job_kind kind)
+{
+    return kind == CG_LOGIN_JOB_SAVE || kind == CG_LOGIN_JOB_CHECKPOINT;
+}
+
+static int is_character_write(cg_login_job_kind kind)
+{
+    return is_character_save(kind) || kind == CG_LOGIN_JOB_DELETE;
+}
+
+static int character_job_waits(const cg_login_queue *queue, const cg_login_job *pending)
+{
+    if (!is_character_write(pending->kind) && pending->kind != CG_LOGIN_JOB_SELECT) return 0;
+    for (size_t i = 0; i < queue->capacity; ++i) {
+        const cg_login_job *running = queue->jobs + i;
+
+        if (strncmp(running->cdkey, pending->cdkey, sizeof(pending->cdkey)) != 0) continue;
+        if (pending->kind == CG_LOGIN_JOB_SELECT &&
+            ((running->kind == CG_LOGIN_JOB_SELECT &&
+              (queue->states[i] == 2 || (queue->states[i] == 3 &&
+               (running->result > 0 || running->selection_unlock_pending)))) ||
+             (is_character_save(running->kind) && (queue->states[i] == 2 ||
+              (queue->states[i] == 3 && (running->kind == CG_LOGIN_JOB_SAVE || running->result == 0)))) ||
+             (running->kind == CG_LOGIN_JOB_UNLOCK_SELECTION &&
+              (queue->states[i] == 2 || (queue->states[i] == 3 && running->result == 0))))) return 1;
+        if ((queue->states[i] == 2 || (queue->states[i] == 3 &&
+             is_character_save(running->kind) && running->result == 0)) &&
+            is_character_write(running->kind) &&
+            running->selection.registration == pending->selection.registration) return 1;
+    }
+    return 0;
+}
+
 int cg_login_queue_take(cg_login_queue *queue, cg_login_job *job, size_t *ticket)
 {
-    size_t index;
+    size_t index = 0;
+    size_t position;
 
     if (queue == NULL || queue->jobs == NULL || job == NULL || ticket == NULL) return 0;
     if (pthread_mutex_lock(&queue->mutex) != 0) return 0;
-    if (queue->pending_count == 0) {
+    for (position = 0; position < queue->pending_count; ++position) {
+        index = queue->pending[(queue->pending_head + position) % queue->capacity];
+        if (!character_job_waits(queue, queue->jobs + index)) break;
+    }
+    if (position == queue->pending_count) {
         pthread_mutex_unlock(&queue->mutex);
         return 0;
     }
-    index = queue->pending[queue->pending_head];
+    for (; position > 0; --position) {
+        queue->pending[(queue->pending_head + position) % queue->capacity] =
+            queue->pending[(queue->pending_head + position - 1) % queue->capacity];
+    }
     queue->pending_head = (queue->pending_head + 1) % queue->capacity;
     --queue->pending_count;
     queue->states[index] = 2;
@@ -116,9 +177,14 @@ int cg_login_queue_complete(cg_login_queue *queue, size_t ticket, const cg_login
     return 1;
 }
 
-int cg_login_queue_collect(cg_login_queue *queue, cg_login_job *job)
+static int collect_job(cg_login_queue *queue, cg_login_job *job, int retry_failed,
+                       int (*discard_selection)(void *, const cg_login_job *), void *context)
 {
     size_t index;
+    cg_login_job *completed;
+    cg_character_bundle *discarded = NULL;
+    int unlock_selection;
+    int report_selection_failure;
 
     if (queue == NULL || queue->jobs == NULL || job == NULL) return 0;
     if (pthread_mutex_lock(&queue->mutex) != 0) return 0;
@@ -129,9 +195,62 @@ int cg_login_queue_collect(cg_login_queue *queue, cg_login_job *job)
     index = queue->completed[queue->completed_head];
     queue->completed_head = (queue->completed_head + 1) % queue->capacity;
     --queue->completed_count;
+    completed = queue->jobs + index;
+    unlock_selection = discard_selection != NULL && completed->kind == CG_LOGIN_JOB_SELECT &&
+        completed->result > 0 && discard_selection(context, completed);
+    report_selection_failure = retry_failed && completed->kind == CG_LOGIN_JOB_SELECT &&
+        completed->selection_unlock_pending;
+    if (report_selection_failure) *job = *completed;
+    if (unlock_selection || report_selection_failure) {
+        if (!report_selection_failure) discarded = completed->bundle;
+        completed->selection_unlock_pending = 0;
+        completed->bundle = NULL;
+        completed->kind = CG_LOGIN_JOB_UNLOCK_SELECTION;
+        completed->slot = -1;
+    }
+    if (unlock_selection || report_selection_failure || (retry_failed && completed->result == 0 &&
+        (is_character_save(completed->kind) || completed->kind == CG_LOGIN_JOB_UNLOCK_SELECTION))) {
+        size_t position = queue->pending_count;
+
+        queue->states[index] = 1;
+
+        if (is_character_save(completed->kind) || completed->kind == CG_LOGIN_JOB_UNLOCK_SELECTION) {
+            for (size_t i = 0; i < queue->pending_count; ++i) {
+                const cg_login_job *next = queue->jobs + queue->pending[(queue->pending_head + i) % queue->capacity];
+
+                if ((next->kind == CG_LOGIN_JOB_SELECT ||
+                     (is_character_save(completed->kind) && is_character_write(next->kind) &&
+                      next->selection.registration == completed->selection.registration)) &&
+                    strncmp(next->cdkey, completed->cdkey, sizeof(completed->cdkey)) == 0) {
+                    position = i;
+                    break;
+                }
+            }
+        }
+        for (size_t i = queue->pending_count; i > position; --i) {
+            queue->pending[(queue->pending_head + i) % queue->capacity] =
+                queue->pending[(queue->pending_head + i - 1) % queue->capacity];
+        }
+        queue->pending[(queue->pending_head + position) % queue->capacity] = index;
+        ++queue->pending_count;
+        pthread_mutex_unlock(&queue->mutex);
+        cg_character_bundle_free(discarded);
+        return report_selection_failure ? CG_LOGIN_QUEUE_COLLECTED : CG_LOGIN_QUEUE_RETRIED;
+    }
     *job = queue->jobs[index];
     memset(queue->jobs + index, 0, sizeof(*queue->jobs));
     queue->states[index] = 0;
     pthread_mutex_unlock(&queue->mutex);
-    return 1;
+    return CG_LOGIN_QUEUE_COLLECTED;
+}
+
+int cg_login_queue_collect(cg_login_queue *queue, cg_login_job *job)
+{
+    return collect_job(queue, job, 0, NULL, NULL);
+}
+
+int cg_login_queue_collect_or_retry(cg_login_queue *queue, cg_login_job *job,
+                                    int (*discard_selection)(void *, const cg_login_job *), void *context)
+{
+    return collect_job(queue, job, 1, discard_selection, context);
 }

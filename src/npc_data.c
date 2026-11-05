@@ -18,6 +18,22 @@ static const char *const types[] = {
     "PlayerSearch", "Vehicle", "TechshopEX", "exchanger", "replaceGM"
 };
 
+int cg_npc_fixed_runtime_kind(const cg_npc_record *definition)
+{
+    const char *type;
+
+    if (definition == NULL || definition->argument == NULL ||
+        definition->fields[7] != definition->fields[9] ||
+        definition->fields[8] != definition->fields[10]) return 0;
+    type = cg_npc_type_name(definition->type);
+    if (type == NULL) return 0;
+    if (strcmp(type, "Itemshop2") == 0) return 25;
+    if (strcmp(type, "Event") == 0) return 29;
+    if (strcmp(type, "HouseMaster") == 0) return 45;
+    if (strcmp(type, "HouseWarp2") == 0) return 46;
+    return 0;
+}
+
 const char *cg_npc_type_name(int type)
 {
     if (type < 0 || (size_t)type >= sizeof(types) / sizeof(types[0])) return NULL;
