@@ -54,6 +54,11 @@ struct cg_game_riding_resources {
 
 typedef struct {
     cg_battle_support_context command;
+    cg_battle_target_context targets;
+    cg_enemy_ai_random target_random;
+    void *target_random_context;
+    uint32_t (*target_random_u32)(void *context);
+    void *target_random_u32_context;
     cg_battle_substitute_context substitute;
     cg_battle_erosion_context erosion;
     cg_battle_network_erosion_context erosion_binding;
@@ -70,6 +75,9 @@ typedef struct {
     cg_battle_sabotage_command_context sabotage;
     cg_battle_summon_context summon;
     cg_battle_enemy_summon_finish_context summon_finish;
+    cg_battle_enemy_generation_access summon_generation;
+    cg_battle_enemy_generation_context summon_generation_configuration;
+    cg_character_pet_source_context summon_generation_source;
     cg_battle_revive_context revive;
     cg_battle_network_revive_context revive_binding;
     cg_battle_random_effect_context random_effect;
@@ -86,6 +94,7 @@ typedef struct {
     cg_battle_instant_context instant;
     cg_battle_aid_context aid;
     cg_battle_aid_context surgery;
+    cg_battle_injury_context surgery_injury;
 } cg_game_battle_support_resources;
 
 typedef struct {
@@ -116,8 +125,23 @@ typedef struct {
     cg_battle_action_begin_context begin;
     cg_battle_action_finish_context action_finish;
     cg_battle_action_close_context close;
+    cg_battle_dispatch_physical_context physical;
+    cg_battle_physical_preparation_context physical_preparation;
+    cg_battle_physical_groups_context physical_groups;
+    cg_battle_physical_retry_context physical_retry;
+    cg_battle_physical_execution_context physical_attack;
+    cg_battle_physical_finish_context physical_finish;
+    cg_battle_physical_resolution_context physical_resolution;
+    cg_battle_physical_hit_execution_context physical_hit;
+    cg_battle_physical_resolution_context physical_secondary_resolution;
+    cg_battle_physical_hit_execution_context physical_secondary_hit;
+    cg_battle_physical_header_context physical_header;
+    cg_battle_physical_command_tail_context physical_tail;
+    cg_battle_physical_counter_execution_context physical_counter;
+    cg_battle_physical_collateral_execution_context physical_secondary;
     cg_battle_heal_execution_context heal;
     cg_battle_heal_access heal_access;
+    cg_battle_target_context heal_targets;
     cg_battle_magic_execution_context magic;
     cg_battle_magic_command_result magic_result;
     cg_battle_magic_attack_command_result magic_attack_result;
@@ -554,6 +578,74 @@ static int battle_copy_magic(cg_game_battle_party_resources *party, const cg_bat
     return 1;
 }
 
+static int battle_copy_physical(cg_game_battle_party_resources *party, const cg_battle_dispatch_context *source)
+{
+    const cg_battle_dispatch_physical_context *physical = source->physical;
+    const cg_battle_physical_resolution_context *resolution = NULL;
+
+    if (physical == NULL) return 1;
+    if (physical->preparation == NULL || physical->preparation->calculation == NULL ||
+        physical->groups == NULL || physical->groups->header == NULL || physical->tail == NULL ||
+        physical->groups->header != physical->tail->header || physical->groups->started != physical->tail->started ||
+        physical->groups->header->output != source->output) return 0;
+    party->physical = *physical;
+    party->physical_preparation = *physical->preparation;
+    party->physical_groups = *physical->groups;
+    party->physical_header = *physical->groups->header;
+    party->physical_tail = *physical->tail;
+    party->physical.preparation = &party->physical_preparation;
+    party->physical.groups = &party->physical_groups;
+    party->physical.tail = &party->physical_tail;
+    if (party->physical_groups.retry != NULL) {
+        party->physical_retry = *party->physical_groups.retry;
+        if (party->physical_retry.fame == NULL) party->physical_retry.fame = &party->battle->resources->pools->fame;
+        if (party->physical_retry.attack != NULL) {
+            party->physical_attack = *party->physical_retry.attack;
+            resolution = party->physical_attack.resolution;
+            if (resolution != NULL) {
+                party->physical_resolution = *resolution;
+                if (resolution->hit != NULL) {
+                    party->physical_hit = *resolution->hit;
+                    party->physical_resolution.hit = &party->physical_hit;
+                }
+                party->physical_attack.resolution = &party->physical_resolution;
+            }
+            if (party->physical_attack.finish != NULL) {
+                party->physical_finish = *party->physical_attack.finish;
+                party->physical_attack.finish = &party->physical_finish;
+            }
+            party->physical_retry.attack = &party->physical_attack;
+        }
+        party->physical_groups.retry = &party->physical_retry;
+    }
+    party->physical_groups.header = &party->physical_header;
+    party->physical_tail.header = &party->physical_header;
+    if (party->physical_tail.counter != NULL) {
+        party->physical_counter = *party->physical_tail.counter;
+        party->physical_tail.counter = &party->physical_counter;
+    }
+    if (party->physical_tail.secondary != NULL) {
+        party->physical_secondary = *party->physical_tail.secondary;
+        if (resolution != NULL && party->physical_secondary.resolution == resolution)
+            party->physical_secondary.resolution = &party->physical_resolution;
+        else if (party->physical_secondary.resolution != NULL) {
+            party->physical_secondary_resolution = *party->physical_secondary.resolution;
+            if (party->physical_secondary_resolution.hit != NULL) {
+                if (resolution != NULL && party->physical_secondary_resolution.hit == resolution->hit)
+                    party->physical_secondary_resolution.hit = &party->physical_hit;
+                else {
+                    party->physical_secondary_hit = *party->physical_secondary_resolution.hit;
+                    party->physical_secondary_resolution.hit = &party->physical_secondary_hit;
+                }
+            }
+            party->physical_secondary.resolution = &party->physical_secondary_resolution;
+        }
+        party->physical_tail.secondary = &party->physical_secondary;
+    }
+    party->dispatch.physical = &party->physical;
+    return 1;
+}
+
 static int battle_copy_heal(cg_game_battle_party_resources *party, const cg_battle_dispatch_context *source,
                                 cg_game_pools *pools, const cg_battle_action_context *action)
 {
@@ -568,6 +660,22 @@ static int battle_copy_heal(cg_game_battle_party_resources *party, const cg_batt
         party->heal.targets->roster != &source->battle->roster ||
         party->heal.targets->characters != source->characters ||
         party->heal.targets->actors != source->actors || party->heal.output != source->output) return 0;
+    {
+        const cg_battle_target_context *shared = source->support == NULL ? NULL : source->support->targets;
+
+        if (source->support != NULL && shared == NULL && action != NULL) shared = action->targets;
+        if (shared != NULL && party->heal.targets == shared) party->heal.targets = &party->support.targets;
+        else {
+            party->heal_targets = *party->heal.targets;
+            if (party->heal_targets.techs == NULL) party->heal_targets.techs = party->heal.skills->techs;
+            if (party->heal_targets.random == NULL && party->heal_targets.random_u32 == NULL &&
+                party->heal_targets.random_context == NULL) {
+                party->heal_targets.random = pools->item_factory.random;
+                party->heal_targets.random_context = pools->item_factory.random_context;
+            }
+            party->heal.targets = &party->heal_targets;
+        }
+    }
     if (party->heal.fame == NULL) party->heal.fame = &pools->fame;
     if (party->heal.access != NULL) party->heal_access = *party->heal.access;
     if (party->heal_access.characters == NULL) party->heal_access.characters = pools->characters;
@@ -635,8 +743,82 @@ static int battle_copy_status_application(cg_battle_status_skill_context *status
     return 1;
 }
 
+static int battle_copy_aid_injury(cg_battle_aid_context *aid, cg_battle_injury_context *injury,
+                                    cg_battle_enemy_store *enemies)
+{
+    const cg_battle_support_context *command = aid->command;
+
+    if (command == NULL || command->skills == NULL || command->targets == NULL ||
+        command->targets->characters == NULL) return 0;
+    if (aid->injury != NULL) *injury = *aid->injury;
+    else memset(injury, 0, sizeof(*injury));
+    if (injury->characters == NULL) injury->characters = command->targets->characters;
+    if (injury->random == NULL) {
+        if (injury->random_context != NULL) return 0;
+        injury->random = command->skills->random;
+        injury->random_context = command->skills->random_context;
+    }
+    if (injury->characters != command->targets->characters || injury->random != command->skills->random ||
+        injury->random_context != command->skills->random_context) return 0;
+    if (injury->other_read == NULL && injury->other_write == NULL && injury->context == NULL &&
+        injury->characters->other == cg_battle_enemy_character_read && injury->characters->context == enemies &&
+        !cg_battle_enemy_bind_injury(enemies, injury)) return 0;
+    aid->injury = injury;
+    return 1;
+}
+
+static int battle_support_target_random(void *context, int minimum, int maximum)
+{
+    cg_game_battle_support_resources *support = context;
+
+    return support->target_random(support->target_random_context, minimum, maximum);
+}
+
+static uint32_t battle_support_target_random_u32(void *context)
+{
+    cg_game_battle_support_resources *support = context;
+
+    return support->target_random_u32(support->target_random_u32_context);
+}
+
+static int battle_copy_support_targets(cg_game_battle_party_resources *party, const cg_game_pools *pools)
+{
+    cg_game_battle_support_resources *support = &party->support;
+    cg_game_resources *resources = party->battle->resources;
+    const cg_login_inventory_action_context *actions = resources->network.inventory_actions;
+
+    support->targets = *support->command.targets;
+    if (support->targets.random == NULL && support->targets.random_u32 == NULL &&
+        support->targets.random_context != NULL) return 0;
+    support->target_random = support->targets.random;
+    support->target_random_context = support->targets.random_context;
+    support->target_random_u32 = support->targets.random_u32;
+    support->target_random_u32_context = support->targets.random_context;
+    if (support->target_random == NULL) {
+        support->target_random = pools->item_factory.random;
+        support->target_random_context = pools->item_factory.random_context;
+    }
+    if (support->target_random_u32 == NULL) {
+        if (actions != NULL && actions->selection != NULL && actions->selection->random != NULL) {
+            support->target_random_u32 = actions->selection->random;
+            support->target_random_u32_context = actions->selection->random_context;
+        } else {
+            support->target_random_u32 = resources->selection_random;
+            support->target_random_u32_context = resources->selection_random_context;
+        }
+    }
+    if (support->target_random == NULL) return 0;
+    support->targets.random = battle_support_target_random;
+    if (support->target_random_u32 != NULL) support->targets.random_u32 = battle_support_target_random_u32;
+    support->targets.random_context = support;
+    if (support->targets.techs == NULL) support->targets.techs = support->command.skills->techs;
+    support->command.targets = &support->targets;
+    return 1;
+}
+
 static int battle_copy_support(cg_game_battle_party_resources *party, const cg_battle_dispatch_context *source,
-                                   const cg_game_pools *pools, const cg_battle_action_context *action)
+                                   const cg_game_pools *pools, const cg_battle_finish_context *finish,
+                                   const cg_battle_action_context *action)
 {
     cg_game_battle_support_resources *support = &party->support;
 
@@ -651,6 +833,7 @@ static int battle_copy_support(cg_game_battle_party_resources *party, const cg_b
         support->command.targets->roster != &source->battle->roster ||
         support->command.targets->characters != source->characters ||
         support->command.targets->actors != source->actors || support->command.output != source->output) return 0;
+    if (!battle_copy_support_targets(party, pools)) return 0;
     if (support->command.fame == NULL) support->command.fame = &pools->fame;
     party->dispatch.support = &support->command;
     if (source->substitute != NULL) {
@@ -666,6 +849,9 @@ static int battle_copy_support(cg_game_battle_party_resources *party, const cg_b
     if (source->banish != NULL) {
         support->banish = *source->banish;
         if (support->banish.command == NULL || support->banish.command == source->support) support->banish.command = &support->command;
+        if (support->banish.exit == NULL || support->banish.exit == party->base_exit)
+            support->banish.exit = &party->exit;
+        if (support->banish.enemies == NULL) support->banish.enemies = party->finish_actor.enemies;
         party->dispatch.banish = &support->banish;
     }
     if (source->status_skill != NULL) {
@@ -708,13 +894,38 @@ static int battle_copy_support(cg_game_battle_party_resources *party, const cg_b
             support->summon.definitions = party->battle->resources->data->enemies->enemies;
         if (support->summon.entry == NULL || support->summon.entry == party->base.entry)
             support->summon.entry = &party->entry;
-        if (support->summon.finish != NULL) {
-            support->summon_finish = *support->summon.finish;
+        if (support->summon.command->targets == NULL || support->summon.command->skills == NULL ||
+            support->summon.entry->battle != support->summon.command->battle ||
+            support->summon.entry->characters != support->summon.command->targets->characters ||
+            support->summon.entry->actors != support->summon.command->skills->actors ||
+            (support->summon.definitions != NULL && support->summon.definitions->count != 0 &&
+                support->summon.definitions->entries == NULL)) return 0;
+        {
+            if (support->summon.finish != NULL) support->summon_finish = *support->summon.finish;
+            else {
+                memset(&support->summon_finish, 0, sizeof(support->summon_finish));
+                support->summon_finish.maximum_items = finish->maximum_items;
+            }
             if (support->summon_finish.output == NULL) support->summon_finish.output = support->summon.command->output;
             if (support->summon_finish.items == NULL) support->summon_finish.items = pools->items;
             if (support->summon_finish.output != support->summon.command->output ||
-                support->summon_finish.items != pools->items) return 0;
+                support->summon_finish.items != pools->items ||
+                support->summon_finish.maximum_items < 8 || support->summon_finish.maximum_items > 28) return 0;
             support->summon.finish = &support->summon_finish;
+        }
+        if ((support->summon.generate == NULL && support->summon.context == NULL) ||
+            support->summon.generate == cg_battle_enemy_summon_generate) {
+            const cg_battle_enemy_generation_access *generation = support->summon.generate == NULL ?
+                party->enemies.generation : support->summon.context;
+
+            if (generation == NULL || generation->generation == NULL || generation->generation->source == NULL) return 0;
+            support->summon_generation = *generation;
+            support->summon_generation_configuration = *support->summon_generation.generation;
+            support->summon_generation_source = *support->summon_generation_configuration.source;
+            support->summon_generation_configuration.source = &support->summon_generation_source;
+            support->summon_generation.generation = &support->summon_generation_configuration;
+            support->summon.context = NULL;
+            if (!cg_battle_support_bind_summon_generation(&support->summon, &support->summon_generation)) return 0;
         }
         party->dispatch.summon = &support->summon;
     }
@@ -739,6 +950,8 @@ static int battle_copy_support(cg_game_battle_party_resources *party, const cg_b
     if (source->random_effect != NULL) {
         support->random_effect = *source->random_effect;
         if (support->random_effect.command == NULL || support->random_effect.command == source->support) support->random_effect.command = &support->command;
+        if (support->random_effect.exit == NULL || support->random_effect.exit == party->base_exit)
+            support->random_effect.exit = &party->exit;
         party->dispatch.random_effect = &support->random_effect;
     }
     if (source->reverse != NULL) {
@@ -753,12 +966,15 @@ static int battle_copy_support(cg_game_battle_party_resources *party, const cg_b
     }
     if (source->aid != NULL) {
         support->aid = *source->aid;
+        if (support->aid.enemies == NULL) support->aid.enemies = party->finish_actor.enemies;
         if (support->aid.command == NULL || support->aid.command == source->support) support->aid.command = &support->command;
         party->dispatch.aid = &support->aid;
     }
     if (source->surgery != NULL) {
         support->surgery = *source->surgery;
         if (support->surgery.command == NULL || support->surgery.command == source->support) support->surgery.command = &support->command;
+        if (!battle_copy_aid_injury(&support->surgery, &support->surgery_injury,
+            party->finish_actor.enemies)) return 0;
         party->dispatch.surgery = &support->surgery;
     }
     if (source->random_effect != NULL) {
@@ -1749,6 +1965,22 @@ static void battle_equipment_hint_text(cg_battle_equipment_threshold_context *hi
     if (hint->suffix == NULL) hint->suffix = cg_localized_message_get(messages, suffix);
 }
 
+static int battle_bind_physical(cg_game_battle_resources *battle, cg_game_battle_party_resources *party)
+{
+    cg_battle_physical_hit_execution_context *hits[2] = {&party->physical_hit, &party->physical_secondary_hit};
+    cg_battle_physical_counter_execution_context *counter = &party->physical_counter;
+    size_t i;
+
+    if (party->dispatch.physical == NULL) return 1;
+    for (i = 0; i < 2; ++i) {
+        if (hits[i]->calculation != NULL && hits[i]->message == NULL && hits[i]->context == NULL &&
+            !cg_battle_network_bind_physical_hit(&battle->network, hits[i])) return 0;
+    }
+    if (counter->calculation != NULL && counter->message_prepare == NULL && counter->broadcast == NULL &&
+        counter->context == NULL && !cg_battle_network_bind_counter(&battle->network, counter)) return 0;
+    return 1;
+}
+
 static int battle_bind_support(cg_game_battle_resources *battle, cg_game_battle_party_resources *party)
 {
     cg_game_battle_support_resources *support = &party->support;
@@ -1798,7 +2030,7 @@ static int battle_bind_support(cg_game_battle_resources *battle, cg_game_battle_
         cg_battle_revive_context *revive = &support->random_revive;
 
         if (revive->command == NULL || revive->command != support->random_effect.command ||
-            revive->command->output != dispatch->output || revive->positions == NULL) return 0;
+            revive->command->output != dispatch->output) return 0;
         if (revive->revived == NULL && revive->soul_restored == NULL && revive->context == NULL &&
             !cg_battle_network_bind_revive(&battle->network, &support->random_revive_binding,
                 dispatch->output, revive)) return 0;
@@ -1949,7 +2181,8 @@ int cg_game_resources_bind_battle_commands(cg_game_resources *resources,
             copied[i].submit = &command->submit;
             copied[i].attack = &command->attack;
         }
-        if (!battle_bind_support(battle, &battle->parties[i])) goto fail;
+        if (!battle_bind_physical(battle, &battle->parties[i]) ||
+            !battle_bind_support(battle, &battle->parties[i])) goto fail;
         if (battle->parties[i].dispatch.magic != NULL) {
             cg_game_battle_party_resources *party = &battle->parties[i];
 
@@ -2785,7 +3018,8 @@ int cg_game_resources_bind_battle(cg_game_resources *resources, const cg_game_se
             battle->turns[i] = *execution->turn;
             battle->parties[i].step = *execution->turn->step;
             battle->parties[i].dispatch = *execution->turn->step->dispatch;
-            if (!battle_copy_support(&battle->parties[i], execution->turn->step->dispatch, pools,
+            if (!battle_copy_physical(&battle->parties[i], execution->turn->step->dispatch) ||
+                !battle_copy_support(&battle->parties[i], execution->turn->step->dispatch, pools, &runtime->finishes[i],
                     execution->turn->step->open->begin->action) ||
                 !battle_copy_heal(&battle->parties[i], execution->turn->step->dispatch, pools,
                     execution->turn->step->open->begin->action) ||
@@ -2794,10 +3028,47 @@ int cg_game_resources_bind_battle(cg_game_resources *resources, const cg_game_se
                 free_battle(battle);
                 return 0;
             }
+            if (battle->parties[i].dispatch.support != NULL) {
+                cg_game_battle_party_resources *party = &battle->parties[i];
+                cg_game_battle_support_resources *support = &party->support;
+
+                if (support->targets.ranged == NULL && support->targets.weapons == NULL)
+                    support->targets.weapons = execution->turn->finalize->ai;
+                if (party->dispatch.erosion != NULL && support->erosion.hit_counts == NULL)
+                    support->erosion.hit_counts = execution->turn->step->hit_counts;
+                if (party->dispatch.banish != NULL) {
+                    if (support->banish.hit_counts == NULL) support->banish.hit_counts = execution->turn->step->hit_counts;
+                    if (support->banish.ai == NULL) support->banish.ai = execution->turn->finalize->ai;
+                    if (support->banish.talk == NULL) support->banish.talk = execution->turn->finalize->talk;
+                }
+                if ((party->dispatch.erosion != NULL && support->erosion.hit_counts != execution->turn->step->hit_counts) ||
+                    (party->dispatch.banish != NULL && support->banish.hit_counts != execution->turn->step->hit_counts)) {
+                    free_battle(battle);
+                    return 0;
+                }
+            }
             if (battle->parties[i].dispatch.magic != NULL) {
                 cg_game_battle_party_resources *party = &battle->parties[i];
                 cg_battle_magic_execution_context *magic = &party->magic;
 
+                if (party->dispatch.physical != NULL) {
+                    const cg_battle_magic_execution_context *original = execution->turn->step->dispatch->magic;
+                    cg_battle_physical_resolution_context *resolutions[2] = {
+                        &party->physical_resolution, &party->physical_secondary_resolution
+                    };
+                    size_t j;
+
+                    for (j = 0; j < 2; ++j) {
+                        if (original->death != NULL && resolutions[j]->death == original->death)
+                            resolutions[j]->death = &party->magic_resolution;
+                        if (original->notifications != NULL && resolutions[j]->notifications == original->notifications)
+                            resolutions[j]->notifications = &party->magic_notifications;
+                    }
+                    if (original->death != NULL && party->physical_counter.death == original->death)
+                        party->physical_counter.death = &party->magic_resolution;
+                    if (original->notifications != NULL && party->physical_counter.notifications == original->notifications)
+                        party->physical_counter.notifications = &party->magic_notifications;
+                }
                 if (party->dispatch.support != NULL) {
                     const cg_battle_magic_execution_context *original = execution->turn->step->dispatch->magic;
                     cg_game_battle_support_resources *support = &party->support;
@@ -2810,6 +3081,41 @@ int cg_game_resources_bind_battle(cg_game_resources *resources, const cg_game_se
                         support->forced_death.death = &party->magic_resolution;
                     if (original->notifications != NULL && support->forced_death.notifications == original->notifications)
                         support->forced_death.notifications = &party->magic_notifications;
+                    if (original->death != NULL && support->instant.death == original->death)
+                        support->instant.death = &party->magic_resolution;
+                    if (original->notifications != NULL && support->instant.notifications == original->notifications)
+                        support->instant.notifications = &party->magic_notifications;
+                    if (original->death != NULL) {
+                        if (original->death->fly != NULL && support->banish.fly == original->death->fly)
+                            support->banish.fly = party->magic_resolution.fly;
+                        if (original->death->exit != NULL && support->banish.exit == original->death->exit)
+                            support->banish.exit = party->magic_resolution.exit;
+                        if (original->death->exit != NULL && support->random_effect.exit == original->death->exit)
+                            support->random_effect.exit = party->magic_resolution.exit;
+                    }
+                    if (original->equipment != NULL) {
+                        const cg_battle_magic_equipment_context *equipment = original->equipment;
+                        cg_battle_sacrifice_damage_context *damages[3] = {
+                            &support->sacrifice_damage, &support->direct_damage, &support->random_damage
+                        };
+
+                        if (equipment->aftermath != NULL && support->erosion.equipment == equipment->aftermath)
+                            support->erosion.equipment = party->magic_equipment.aftermath;
+                        for (j = 0; j < 3; ++j) {
+                            if (equipment->wear != NULL && damages[j]->wear == equipment->wear)
+                                damages[j]->wear = party->magic_equipment.wear;
+                            if (equipment->floors != NULL && damages[j]->floors == equipment->floors)
+                                damages[j]->floors = party->magic_equipment.floors;
+                            if (equipment->hints != NULL && damages[j]->hints == equipment->hints)
+                                damages[j]->hints = party->magic_equipment.hints;
+                            if (equipment->protection != NULL && damages[j]->protection == equipment->protection)
+                                damages[j]->protection = party->magic_equipment.protection;
+                            if (equipment->flags != NULL && damages[j]->types == equipment->flags)
+                                damages[j]->types = party->magic_equipment.flags;
+                            if (equipment->aftermath != NULL && damages[j]->aftermath == equipment->aftermath)
+                                damages[j]->aftermath = party->magic_equipment.aftermath;
+                        }
+                    }
                     for (j = 0; j < 3; ++j) {
                         if (original->death != NULL && sacrifices[j]->death == original->death)
                             sacrifices[j]->death = &party->magic_resolution;
@@ -2857,8 +3163,23 @@ int cg_game_resources_bind_battle(cg_game_resources *resources, const cg_game_se
                     return 0;
                 }
             }
+            if (battle->parties[i].dispatch.physical != NULL) {
+                cg_game_battle_party_resources *party = &battle->parties[i];
+                const cg_battle_physical_actor_context *actors = party->physical_preparation.calculation->actors;
+
+                if (party->physical.experience == NULL) party->physical.experience = execution->experience;
+                if (actors == NULL || (party->physical.experience != NULL &&
+                    party->physical.experience->skills != actors->skills)) {
+                    free_battle(battle);
+                    return 0;
+                }
+            }
             if (battle->parties[i].dispatch.heal != NULL) {
                 cg_battle_heal_execution_context *heal = &battle->parties[i].heal;
+
+                if (heal->targets == &battle->parties[i].heal_targets &&
+                    battle->parties[i].heal_targets.ranged == NULL && battle->parties[i].heal_targets.weapons == NULL)
+                    battle->parties[i].heal_targets.weapons = execution->turn->finalize->ai;
 
                 if (heal->experience == NULL) heal->experience = execution->experience;
                 if (heal->experience != execution->experience ||

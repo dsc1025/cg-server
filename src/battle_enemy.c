@@ -321,7 +321,7 @@ int cg_battle_enemy_summon_finish(cg_battle_enemy *enemy, cg_battle_entry *entry
         entry->character != enemy->number || entry->fields[1] != 1 || position < 0 || position >= 10 ||
         flags == NULL || context == NULL || context->output == NULL ||
         context->maximum_items < 8 || context->maximum_items > 28 ||
-        (context->maximum_items > 8 && (context->items == NULL || context->updated == NULL))) return -1;
+        (context->maximum_items > 8 && context->items == NULL)) return -1;
     entry->fields[0] = position;
     entry->fields[4] = position < 5;
     enemy->actor.flags |= UINT32_C(0x400);
@@ -342,7 +342,7 @@ int cg_battle_enemy_summon_finish(cg_battle_enemy *enemy, cg_battle_entry *entry
         if (enemy->items[slot] == -1) continue;
         if (cg_item_pool_detach_inventory_entry(context->items, enemy->items, 28, slot, NULL, 0, &detached) != 1 ||
             !cg_item_pool_release(context->items, detached.number) ||
-            context->updated(context->context, enemy->number, slot) != 1) return -1;
+            (context->updated != NULL && context->updated(context->context, enemy->number, slot) != 1)) return -1;
     }
     return output_status < 0 ? -1 : 1;
 }

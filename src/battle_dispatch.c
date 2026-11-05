@@ -488,6 +488,10 @@ int cg_battle_dispatch_step(cg_battle_turn_order *order, size_t index,
     cg_battle_sacrifice_context bound_damage_sacrifice;
     cg_battle_support_context bound_damage_command;
     cg_battle_sacrifice_damage_context bound_direct_damage;
+    cg_battle_sacrifice_damage_context bound_protected_damage[3];
+    cg_battle_equipment_protection_context bound_damage_protection[3];
+    cg_battle_random_effect_context bound_random_effect;
+    cg_battle_random_sacrifice_context bound_random_sacrifice;
     cg_battle_sacrifice_context bound_direct_sacrifice;
     cg_battle_support_context bound_direct_command;
     cg_battle_support_context bound_summon_command;
@@ -800,6 +804,32 @@ int cg_battle_dispatch_step(cg_battle_turn_order *order, size_t index,
         bound_revive_command.animation = *context->open->begin->animation;
         bound_revive.command = &bound_revive_command;
         bound_dispatch.revive = &bound_revive;
+    }
+    if (context->finish->fever != NULL) {
+        const cg_battle_sacrifice_damage_context *damages[3] = {
+            bound_dispatch.sacrifice_damage, bound_dispatch.direct_damage,
+            bound_dispatch.random_effect != NULL && bound_dispatch.random_effect->sacrifice != NULL ?
+                bound_dispatch.random_effect->sacrifice->damage : NULL
+        };
+        uint32_t now = context->finish->fever->current_time;
+        size_t i;
+
+        for (i = 0; i < 3; ++i) {
+            if (damages[i] == NULL || damages[i]->protection == NULL) continue;
+            bound_protected_damage[i] = *damages[i];
+            bound_damage_protection[i] = *damages[i]->protection;
+            bound_damage_protection[i].current_time = now <= INT32_MAX ? (int32_t)now : -1 - (int32_t)(UINT32_MAX - now);
+            bound_protected_damage[i].protection = &bound_damage_protection[i];
+            if (i == 0) bound_dispatch.sacrifice_damage = &bound_protected_damage[i];
+            else if (i == 1) bound_dispatch.direct_damage = &bound_protected_damage[i];
+            else {
+                bound_random_effect = *bound_dispatch.random_effect;
+                bound_random_sacrifice = *bound_random_effect.sacrifice;
+                bound_random_sacrifice.damage = &bound_protected_damage[i];
+                bound_random_effect.sacrifice = &bound_random_sacrifice;
+                bound_dispatch.random_effect = &bound_random_effect;
+            }
+        }
     }
     character = order->actions[index].character;
     position = cg_battle_roster_position(&action->battle->roster, character, action->targets->characters);
