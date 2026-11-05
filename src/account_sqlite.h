@@ -3,16 +3,15 @@
 
 #include "account_auth.h"
 
-typedef struct sqlite3 sqlite3;
-typedef struct sqlite3_stmt sqlite3_stmt;
+#include "database.h"
 
 typedef struct {
-    sqlite3 *database;
-    sqlite3_stmt *account_query;
+    cg_database *database;
+    cg_database_statement *account_query;
     char *values[3];
 } cg_account_sqlite;
 
-void cg_account_sqlite_init(cg_account_sqlite *context, sqlite3 *database,
+void cg_account_sqlite_init(cg_account_sqlite *context, cg_database *database,
                             cg_account_store *store);
 void cg_account_sqlite_clear(cg_account_sqlite *context);
 

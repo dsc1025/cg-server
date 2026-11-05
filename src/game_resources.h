@@ -50,6 +50,7 @@ typedef struct {
     /* Full-width draws for native luck rejection sampling. */
     uint32_t (*selection_random)(void *context);
     void *selection_random_context;
+    uint8_t debug_level;
 } cg_game_resources_context;
 
 typedef struct {
@@ -85,6 +86,10 @@ int cg_game_resources_create(const cg_game_resources_context *context, cg_game_r
 int cg_game_resources_open_workers(cg_game_resources *resources, const char *database_path,
                                      size_t count, const char *server_name,
                                      int ip_limit, int busy_milliseconds);
+/* Uses setup dbservname/dbport/dbusername/dbpassword/dbdatabasename/dbcharset.
+   Opens connections only; does not create or migrate tables. */
+int cg_game_resources_open_mysql_workers(cg_game_resources *resources, size_t count,
+                                           const char *server_name, int ip_limit);
 /* Bind before entry/logout/generation setup. Action contexts remain caller-owned. */
 int cg_game_resources_bind_service(cg_game_resources *resources, cg_game_service_context *context,
                                       cg_login_selection_context *selection,

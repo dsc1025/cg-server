@@ -37,20 +37,20 @@ int cg_character_addressbook_read(const cg_character_rows *rows, cg_character_ad
 int cg_character_addressbook_write(const cg_character_addressbook_entry entries[60], const char *cdkey,
                                     int32_t registration, cg_character_rows **out);
 
-int cg_character_relations_load(sqlite3 *database, const char *cdkey, int registration,
+int cg_character_relations_load(cg_database *database, const char *cdkey, int registration,
                                 cg_character_relation relation, cg_character_rows **out);
 /* Full replacement bundles retain every item pool, including pet equipment. */
-int cg_character_items_load_complete(sqlite3 *database, const char *cdkey, int registration,
+int cg_character_items_load_complete(cg_database *database, const char *cdkey, int registration,
                                         cg_character_rows **out);
 int cg_character_rows_clone(const cg_character_rows *source, cg_character_rows **out);
 /* Caller supplies complete replacement sets and owns the encompassing transaction. */
-int cg_character_skills_replace(sqlite3 *database, const char *cdkey, int registration,
+int cg_character_skills_replace(cg_database *database, const char *cdkey, int registration,
                                 const cg_character_rows *rows);
-int cg_character_addressbook_replace(sqlite3 *database, const char *cdkey, int registration,
+int cg_character_addressbook_replace(cg_database *database, const char *cdkey, int registration,
                                     const cg_character_rows *rows);
-int cg_character_items_replace(sqlite3 *database, const char *cdkey, int registration,
+int cg_character_items_replace(cg_database *database, const char *cdkey, int registration,
                                 const cg_character_rows *rows);
-int cg_character_pets_replace(sqlite3 *database, const char *cdkey, int registration,
+int cg_character_pets_replace(cg_database *database, const char *cdkey, int registration,
                                 const cg_character_rows *rows);
 void cg_character_rows_free(cg_character_rows *rows);
 

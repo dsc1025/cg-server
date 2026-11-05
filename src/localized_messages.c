@@ -73,8 +73,8 @@ void cg_localized_messages_free(cg_localized_messages *messages)
     free(messages);
 }
 
-cg_map_result cg_localized_messages_load(const char *path, const char *encoding,
-                                            cg_localized_messages **out)
+static cg_map_result load_messages(const char *path, const char *encoding, int startup,
+                                      cg_localized_messages **out)
 {
     yaml_document_t document;
     yaml_node_t *root;
@@ -104,6 +104,10 @@ cg_map_result cg_localized_messages_load(const char *path, const char *encoding,
     }
     result = cg_yaml_load(path, encoding, &document);
     if (result != CG_MAP_OK) {
+        if (startup) {
+            *out = messages;
+            return CG_MAP_OK;
+        }
         cg_localized_messages_free(messages);
         return result;
     }
@@ -145,8 +149,24 @@ cg_map_result cg_localized_messages_load(const char *path, const char *encoding,
 failed:
     if (converter != (iconv_t)-1) iconv_close(converter);
     yaml_document_delete(&document);
+    if (startup) {
+        *out = messages;
+        return CG_MAP_OK;
+    }
     cg_localized_messages_free(messages);
     return result;
+}
+
+cg_map_result cg_localized_messages_load(const char *path, const char *encoding,
+                                            cg_localized_messages **out)
+{
+    return load_messages(path, encoding, 0, out);
+}
+
+cg_map_result cg_localized_messages_load_startup(const char *path, const char *encoding,
+                                                    cg_localized_messages **out)
+{
+    return load_messages(path, encoding, 1, out);
 }
 
 const char *cg_localized_message_get(const cg_localized_messages *messages, int id)

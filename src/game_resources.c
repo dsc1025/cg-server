@@ -7,7 +7,7 @@
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sqlite3.h>
+#include "database.h"
 
 struct cg_game_generation_resources {
     cg_dungeon_random random[2];
@@ -1069,7 +1069,7 @@ void cg_game_resources_free(cg_game_resources *resources)
     if (resources->network_initialized) cg_login_network_free(&resources->network);
     if (resources->queue_initialized) cg_login_queue_free(&resources->queue);
     for (size_t i = 0; i < resources->worker_count; ++i) {
-        sqlite3_close_v2(resources->workers[i].database);
+        cg_database_close(resources->workers[i].database);
     }
     free(resources->workers);
     free(resources->server_name);
@@ -1081,8 +1081,8 @@ void cg_game_resources_free(cg_game_resources *resources)
     free_battle(resources->battle);
     cg_game_pools_free(resources->pools);
     cg_game_data_free(resources->data);
-    cg_primary_config_free(resources->primary);
     cg_setup_config_free(resources->setup);
+    cg_primary_config_free(resources->primary);
     free(resources);
 }
 
@@ -1105,8 +1105,9 @@ int cg_game_resources_create(const cg_game_resources_context *context, cg_game_r
     paths = context->paths;
     limits = context->limits;
     connection_count = context->connection_count;
-    if (cg_setup_config_load(context->setup_path, &resources->setup) != CG_MAP_OK ||
-        cg_primary_config_load(context->primary_path, &resources->primary) != CG_MAP_OK) goto fail;
+    if (cg_primary_config_load(context->primary_path, &resources->primary) != CG_MAP_OK ||
+        cg_setup_config_load_startup(context->setup_path, context->debug_level,
+                                       &resources->setup) != CG_MAP_OK) goto fail;
     if (connection_count == 0) {
         if (!cg_setup_config_integer(resources->setup, "fdnum", &fdnum) || fdnum <= 0) goto fail;
         connection_count = (size_t)fdnum;
@@ -1133,9 +1134,9 @@ fail:
     return 0;
 }
 
-int cg_game_resources_open_workers(cg_game_resources *resources, const char *database_path,
-                                     size_t count, const char *server_name,
-                                     int ip_limit, int busy_milliseconds)
+static int open_workers(cg_game_resources *resources, const char *database_path,
+                            const cg_database_mysql_config *mysql, size_t count,
+                            const char *server_name, int ip_limit, int busy_milliseconds)
 {
     cg_login_worker *workers;
     char *name;
@@ -1145,8 +1146,8 @@ int cg_game_resources_open_workers(cg_game_resources *resources, const char *dat
     if (server_name == NULL && resources != NULL && resources->setup != NULL) {
         server_name = cg_setup_config_string(resources->setup, "gameservname");
     }
-    if (resources == NULL || database_path == NULL || *database_path == '\0' ||
-        strcmp(database_path, ":memory:") == 0 || strncmp(database_path, "file:", 5) == 0 ||
+    if (resources == NULL || (mysql == NULL && (database_path == NULL || *database_path == '\0' ||
+        strcmp(database_path, ":memory:") == 0 || strncmp(database_path, "file:", 5) == 0)) ||
         server_name == NULL || *server_name == '\0' || count == 0 || count > SIZE_MAX / sizeof(*workers) ||
         busy_milliseconds < 0 || resources->workers != NULL || resources->worker_count != 0 ||
         resources->data == NULL || resources->data->skills == NULL ||
@@ -1157,9 +1158,11 @@ int cg_game_resources_open_workers(cg_game_resources *resources, const char *dat
     if (name == NULL || workers == NULL) goto fail;
     memcpy(name, server_name, length);
     for (i = 0; i < count; ++i) {
-        if (sqlite3_open_v2(database_path, &workers[i].database,
-                             SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX, NULL) != SQLITE_OK ||
-            sqlite3_busy_timeout(workers[i].database, busy_milliseconds) != SQLITE_OK) goto fail;
+        int result = mysql == NULL ? cg_database_open_sqlite(database_path, &workers[i].database) :
+                                    cg_database_open_mysql(mysql, &workers[i].database);
+
+        if (result != CG_DATABASE_OK ||
+            cg_database_busy_timeout(workers[i].database, busy_milliseconds) != CG_DATABASE_OK) goto fail;
         workers[i].server_name = name;
         workers[i].ip_limit = ip_limit;
     }
@@ -1175,12 +1178,37 @@ int cg_game_resources_open_workers(cg_game_resources *resources, const char *dat
 fail:
     if (workers != NULL) {
         for (i = 0; i < count; ++i) {
-            if (workers[i].database != NULL) sqlite3_close_v2(workers[i].database);
+            if (workers[i].database != NULL) cg_database_close(workers[i].database);
         }
     }
     free(workers);
     free(name);
     return 0;
+}
+
+int cg_game_resources_open_workers(cg_game_resources *resources, const char *database_path,
+                                     size_t count, const char *server_name,
+                                     int ip_limit, int busy_milliseconds)
+{
+    return open_workers(resources, database_path, NULL, count, server_name, ip_limit, busy_milliseconds);
+}
+
+int cg_game_resources_open_mysql_workers(cg_game_resources *resources, size_t count,
+                                           const char *server_name, int ip_limit)
+{
+    cg_database_mysql_config config;
+    int32_t port = 0;
+
+    if (resources == NULL || resources->setup == NULL) return 0;
+    cg_setup_config_integer(resources->setup, "dbport", &port);
+    if (port > 65535) return 0;
+    config.host = cg_setup_config_string(resources->setup, "dbservname");
+    config.user = cg_setup_config_string(resources->setup, "dbusername");
+    config.password = cg_setup_config_string(resources->setup, "dbpassword");
+    config.name = cg_setup_config_string(resources->setup, "dbdatabasename");
+    config.charset = cg_setup_config_string(resources->setup, "dbcharset");
+    config.port = port < 1 ? 3306 : (unsigned)port;
+    return open_workers(resources, NULL, &config, count, server_name, ip_limit, 0);
 }
 
 int cg_game_resources_bind_service(cg_game_resources *resources, cg_game_service_context *context,

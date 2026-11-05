@@ -447,6 +447,22 @@ cg_map_result cg_setup_config_load(const char *path, cg_setup_config **out)
     return CG_MAP_OK;
 }
 
+cg_map_result cg_setup_config_load_startup(const char *path, uint8_t debug_level,
+                                            cg_setup_config **out)
+{
+    cg_setup_config *config;
+    cg_map_result result;
+    size_t index = field_index("debuglevel");
+
+    if (out == NULL) return CG_MAP_INVALID_ARGUMENT;
+    result = cg_setup_config_load(path, &config);
+    if (result != CG_MAP_OK) return result;
+    if (config->values[index].number < debug_level) config->values[index].number = debug_level;
+    config->values[index].present = 1;
+    *out = config;
+    return CG_MAP_OK;
+}
+
 const char *cg_setup_config_path(const cg_setup_config *config)
 {
     return config == NULL ? NULL : config->path;

@@ -1,6 +1,6 @@
 #include "character_relations.h"
 
-#include <sqlite3.h>
+#include "database.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
@@ -42,7 +42,7 @@ void cg_character_rows_free(cg_character_rows *rows)
     free(rows);
 }
 
-static int replace_rows(sqlite3 *database, const char *cdkey, int registration,
+static int replace_rows(cg_database *database, const char *cdkey, int registration,
                         const cg_character_rows *rows, cg_character_relation relation)
 {
     static const char *const deletes[4] = {
@@ -62,8 +62,8 @@ static int replace_rows(sqlite3 *database, const char *cdkey, int registration,
     size_t owner;
     size_t parameters;
     size_t prefix_length;
-    sqlite3_stmt *remove = NULL;
-    sqlite3_stmt *insert = NULL;
+    cg_database_statement *remove = NULL;
+    cg_database_statement *insert = NULL;
     size_t i;
     int result = 0;
 
@@ -91,64 +91,64 @@ static int replace_rows(sqlite3 *database, const char *cdkey, int registration,
             if (row->values[column] != NULL && row->lengths[column] > INT_MAX) return 0;
         }
     }
-    if (rows->count != 0 && sqlite3_prepare_v2(database, insert_sql, -1, &insert, NULL) != SQLITE_OK) goto done;
-    if (sqlite3_prepare_v2(database, deletes[relation], -1, &remove, NULL) != SQLITE_OK ||
-        sqlite3_bind_text(remove, 1, cdkey, -1, SQLITE_TRANSIENT) != SQLITE_OK ||
-        sqlite3_bind_int(remove, 2, registration) != SQLITE_OK ||
-        sqlite3_step(remove) != SQLITE_DONE) goto done;
+    if (rows->count != 0 && cg_database_prepare(database, insert_sql, &insert) != CG_DATABASE_OK) goto done;
+    if (cg_database_prepare(database, deletes[relation], &remove) != CG_DATABASE_OK ||
+        cg_database_bind_text(remove, 1, cdkey, -1) != CG_DATABASE_OK ||
+        cg_database_bind_int(remove, 2, registration) != CG_DATABASE_OK ||
+        cg_database_step(remove) != CG_DATABASE_DONE) goto done;
     for (i = 0; i < rows->count; ++i) {
         const cg_character_snapshot *row = rows->rows[i];
         size_t column;
         int key_parameter = owner == SIZE_MAX ? 1 : (int)owner + 1;
 
-        if (sqlite3_bind_text(insert, key_parameter, cdkey, -1, SQLITE_TRANSIENT) != SQLITE_OK ||
-            sqlite3_bind_int(insert, key_parameter + 1, registration) != SQLITE_OK) goto done;
+        if (cg_database_bind_text(insert, key_parameter, cdkey, -1) != CG_DATABASE_OK ||
+            cg_database_bind_int(insert, key_parameter + 1, registration) != CG_DATABASE_OK) goto done;
         for (column = 0; column < width; ++column) {
             int parameter = (int)column + (relation == CG_CHARACTER_SKILLS ? 3 : 1);
             int bound;
 
             if (column == owner || (owner != SIZE_MAX && column == owner + 1)) continue;
-            if (row->values[column] == NULL) bound = sqlite3_bind_null(insert, parameter);
-            else bound = sqlite3_bind_text(insert, parameter, (const char *)row->values[column],
-                                            (int)row->lengths[column], SQLITE_TRANSIENT);
-            if (bound != SQLITE_OK) goto done;
+            if (row->values[column] == NULL) bound = cg_database_bind_null(insert, parameter);
+            else bound = cg_database_bind_text(insert, parameter, (const char *)row->values[column],
+                                            (int)row->lengths[column]);
+            if (bound != CG_DATABASE_OK) goto done;
         }
-        if (sqlite3_step(insert) != SQLITE_DONE || sqlite3_reset(insert) != SQLITE_OK ||
-            sqlite3_clear_bindings(insert) != SQLITE_OK) goto done;
+        if (cg_database_step(insert) != CG_DATABASE_DONE || cg_database_reset(insert) != CG_DATABASE_OK ||
+            cg_database_clear_bindings(insert) != CG_DATABASE_OK) goto done;
     }
     result = 1;
 
 done:
-    if (sqlite3_finalize(remove) != SQLITE_OK) result = 0;
-    if (sqlite3_finalize(insert) != SQLITE_OK) result = 0;
+    if (cg_database_finalize(remove) != CG_DATABASE_OK) result = 0;
+    if (cg_database_finalize(insert) != CG_DATABASE_OK) result = 0;
     return result;
 }
 
-int cg_character_skills_replace(sqlite3 *database, const char *cdkey, int registration,
+int cg_character_skills_replace(cg_database *database, const char *cdkey, int registration,
                                 const cg_character_rows *rows)
 {
     return replace_rows(database, cdkey, registration, rows, CG_CHARACTER_SKILLS);
 }
 
-int cg_character_addressbook_replace(sqlite3 *database, const char *cdkey, int registration,
+int cg_character_addressbook_replace(cg_database *database, const char *cdkey, int registration,
                                     const cg_character_rows *rows)
 {
     return replace_rows(database, cdkey, registration, rows, CG_CHARACTER_ADDRESSBOOK);
 }
 
-int cg_character_items_replace(sqlite3 *database, const char *cdkey, int registration,
+int cg_character_items_replace(cg_database *database, const char *cdkey, int registration,
                                 const cg_character_rows *rows)
 {
     return replace_rows(database, cdkey, registration, rows, CG_CHARACTER_ITEMS);
 }
 
-int cg_character_pets_replace(sqlite3 *database, const char *cdkey, int registration,
+int cg_character_pets_replace(cg_database *database, const char *cdkey, int registration,
                                 const cg_character_rows *rows)
 {
     return replace_rows(database, cdkey, registration, rows, CG_CHARACTER_PETS);
 }
 
-static int load_relations(sqlite3 *database, const char *cdkey, int registration,
+static int load_relations(cg_database *database, const char *cdkey, int registration,
                             cg_character_relation relation, int complete_items, cg_character_rows **out)
 {
     static const char *const queries[] = {
@@ -159,26 +159,25 @@ static int load_relations(sqlite3 *database, const char *cdkey, int registration
     };
     static const size_t widths[] = {5, 12, 96, 110};
     cg_character_rows *rows = NULL;
-    sqlite3_stmt *query = NULL;
+    cg_database_statement *query = NULL;
     size_t capacity = 0;
     int result;
 
     if (database == NULL || cdkey == NULL || out == NULL ||
         relation < CG_CHARACTER_SKILLS || relation > CG_CHARACTER_PETS) return 0;
-    if (sqlite3_prepare_v2(database, relation == CG_CHARACTER_ITEMS && complete_items ?
-            "SELECT * from tbl_item WHERE CdKey=? and RegistNumber=?" : queries[relation],
-            -1, &query, NULL) != SQLITE_OK) return 0;
-    if (sqlite3_bind_text(query, 1, cdkey, -1, SQLITE_TRANSIENT) != SQLITE_OK ||
-        sqlite3_bind_int(query, 2, registration) != SQLITE_OK ||
+    if (cg_database_prepare(database, relation == CG_CHARACTER_ITEMS && complete_items ?
+            "SELECT * from tbl_item WHERE CdKey=? and RegistNumber=?" : queries[relation], &query) != CG_DATABASE_OK) return 0;
+    if (cg_database_bind_text(query, 1, cdkey, -1) != CG_DATABASE_OK ||
+        cg_database_bind_int(query, 2, registration) != CG_DATABASE_OK ||
         (relation == CG_CHARACTER_ITEMS && !complete_items &&
-            sqlite3_bind_int(query, 3, 2) != SQLITE_OK)) goto failed;
+            cg_database_bind_int(query, 3, 2) != CG_DATABASE_OK)) goto failed;
     rows = calloc(1, sizeof(*rows));
     if (rows == NULL) goto failed;
-    while ((result = sqlite3_step(query)) == SQLITE_ROW) {
+    while ((result = cg_database_step(query)) == CG_DATABASE_ROW) {
         cg_character_snapshot *row;
         size_t i;
 
-        if ((size_t)sqlite3_column_count(query) != widths[relation]) goto failed;
+        if ((size_t)cg_database_column_count(query) != widths[relation]) goto failed;
         if (rows->count == capacity) {
             size_t next = capacity == 0 ? 8 : capacity * 2;
             cg_character_snapshot **pending;
@@ -200,9 +199,9 @@ static int load_relations(sqlite3 *database, const char *cdkey, int registration
             const unsigned char *value;
             int length;
 
-            if (sqlite3_column_type(query, (int)i) == SQLITE_NULL) continue;
-            value = sqlite3_column_text(query, (int)i);
-            length = sqlite3_column_bytes(query, (int)i);
+            if (cg_database_column_type(query, (int)i) == CG_DATABASE_NULL) continue;
+            value = cg_database_column_text(query, (int)i);
+            length = cg_database_column_bytes(query, (int)i);
             if (value == NULL || length < 0) goto failed;
             row->values[i] = malloc((size_t)length + 1);
             if (row->values[i] == NULL) goto failed;
@@ -211,24 +210,24 @@ static int load_relations(sqlite3 *database, const char *cdkey, int registration
             row->lengths[i] = (size_t)length;
         }
     }
-    if (result != SQLITE_DONE) goto failed;
-    sqlite3_finalize(query);
+    if (result != CG_DATABASE_DONE) goto failed;
+    cg_database_finalize(query);
     *out = rows;
     return 1;
 
 failed:
-    sqlite3_finalize(query);
+    cg_database_finalize(query);
     cg_character_rows_free(rows);
     return 0;
 }
 
-int cg_character_relations_load(sqlite3 *database, const char *cdkey, int registration,
+int cg_character_relations_load(cg_database *database, const char *cdkey, int registration,
                                 cg_character_relation relation, cg_character_rows **out)
 {
     return load_relations(database, cdkey, registration, relation, 0, out);
 }
 
-int cg_character_items_load_complete(sqlite3 *database, const char *cdkey, int registration,
+int cg_character_items_load_complete(cg_database *database, const char *cdkey, int registration,
                                         cg_character_rows **out)
 {
     return load_relations(database, cdkey, registration, CG_CHARACTER_ITEMS, 1, out);

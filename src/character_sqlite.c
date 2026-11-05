@@ -1,6 +1,6 @@
 #include "character_sqlite.h"
 
-#include <sqlite3.h>
+#include "database.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -28,26 +28,26 @@ void cg_character_list_bind_data(cg_character_data_lookup *data,
     lookup->guild_available = lookup_guild;
 }
 
-static int prepare(sqlite3 *database, const char *sql, const char *cdkey,
-                    sqlite3_stmt **query)
+static int prepare(cg_database *database, const char *sql, const char *cdkey,
+                    cg_database_statement **query)
 {
-    if (sqlite3_prepare_v2(database, sql, -1, query, NULL) != SQLITE_OK) return 0;
-    if (sqlite3_bind_text(*query, 1, cdkey, -1, SQLITE_TRANSIENT) == SQLITE_OK) return 1;
-    sqlite3_finalize(*query);
+    if (cg_database_prepare(database, sql, query) != CG_DATABASE_OK) return 0;
+    if (cg_database_bind_text(*query, 1, cdkey, -1) == CG_DATABASE_OK) return 1;
+    cg_database_finalize(*query);
     *query = NULL;
     return 0;
 }
 
-static int finish_lock_change(sqlite3 *database, int success)
+static int finish_lock_change(cg_database *database, int success)
 {
-    if (success && sqlite3_exec(database, "RELEASE cg_character_lock", NULL, NULL, NULL) == SQLITE_OK) return 1;
-    if (sqlite3_exec(database, "ROLLBACK TO cg_character_lock", NULL, NULL, NULL) == SQLITE_OK) {
-        sqlite3_exec(database, "RELEASE cg_character_lock", NULL, NULL, NULL);
+    if (success && cg_database_exec(database, "RELEASE cg_character_lock") == CG_DATABASE_OK) return 1;
+    if (cg_database_exec(database, "ROLLBACK TO cg_character_lock") == CG_DATABASE_OK) {
+        cg_database_exec(database, "RELEASE cg_character_lock");
     }
     return 0;
 }
 
-static int unlock_character(sqlite3 *database, const char *cdkey, const char *server,
+static int unlock_character(cg_database *database, const char *cdkey, const char *server,
                             int registration, int login_time, int require_match)
 {
     static const char *const statements[] = {
@@ -57,151 +57,152 @@ static int unlock_character(sqlite3 *database, const char *cdkey, const char *se
     size_t i;
 
     if (database == NULL || cdkey == NULL ||
-        sqlite3_exec(database, "SAVEPOINT cg_character_lock", NULL, NULL, NULL) != SQLITE_OK) return 0;
+        cg_database_exec(database, "SAVEPOINT cg_character_lock") != CG_DATABASE_OK) return 0;
     for (i = 0; i < 2; ++i) {
-        sqlite3_stmt *query = NULL;
+        cg_database_statement *query = NULL;
         const char *sql = i == 0 && server != NULL ?
             "DELETE FROM tbl_lock WHERE CdKey=? AND ServerName=? AND RegistNumber=? AND LoginTime=?" :
             statements[i];
         int result;
 
         if (!prepare(database, sql, cdkey, &query)) return finish_lock_change(database, 0);
-        result = SQLITE_OK;
+        result = CG_DATABASE_OK;
         if (i == 0 && server != NULL) {
-            result = sqlite3_bind_text(query, 2, server, -1, SQLITE_TRANSIENT);
-            if (result == SQLITE_OK) result = sqlite3_bind_int(query, 3, registration);
-            if (result == SQLITE_OK) result = sqlite3_bind_int(query, 4, login_time);
+            result = cg_database_bind_text(query, 2, server, -1);
+            if (result == CG_DATABASE_OK) result = cg_database_bind_int(query, 3, registration);
+            if (result == CG_DATABASE_OK) result = cg_database_bind_int(query, 4, login_time);
         }
-        if (result == SQLITE_OK) result = sqlite3_step(query);
-        sqlite3_finalize(query);
-        if (result != SQLITE_DONE) return finish_lock_change(database, 0);
-        if (i == 0 && server != NULL && sqlite3_changes(database) == 0) {
+        if (result == CG_DATABASE_OK) result = cg_database_step(query);
+        cg_database_finalize(query);
+        if (result != CG_DATABASE_DONE) return finish_lock_change(database, 0);
+        if (i == 0 && server != NULL && cg_database_changes(database) == 0) {
             return finish_lock_change(database, 1) ? (require_match ? -1 : 1) : 0;
         }
     }
     return finish_lock_change(database, 1);
 }
 
-int cg_character_sqlite_unlock(sqlite3 *database, const char *cdkey)
+int cg_character_sqlite_unlock(cg_database *database, const char *cdkey)
 {
     return unlock_character(database, cdkey, NULL, 0, 0, 0);
 }
 
-int cg_character_sqlite_unlock_selection(sqlite3 *database, const char *cdkey,
+int cg_character_sqlite_unlock_selection(cg_database *database, const char *cdkey,
                                         const char *server, int registration, int login_time)
 {
     if (server == NULL) return 0;
     return unlock_character(database, cdkey, server, registration, login_time, 0);
 }
 
-int cg_character_sqlite_unlock_owned(sqlite3 *database, const char *cdkey,
+int cg_character_sqlite_unlock_owned(cg_database *database, const char *cdkey,
                                     const char *server, int registration, int login_time)
 {
     if (server == NULL) return 0;
     return unlock_character(database, cdkey, server, registration, login_time, 1);
 }
 
-int cg_character_sqlite_owns_lock(sqlite3 *database, const char *cdkey,
+int cg_character_sqlite_owns_lock(cg_database *database, const char *cdkey,
                                   const char *server, int registration, int login_time)
 {
-    sqlite3_stmt *query = NULL;
+    cg_database_statement *query = NULL;
     int result;
 
     if (database == NULL || cdkey == NULL || server == NULL ||
         !prepare(database,
             "SELECT 1 FROM tbl_lock WHERE CdKey=? AND ServerName=? AND RegistNumber=? AND LoginTime=?",
             cdkey, &query)) return -1;
-    result = sqlite3_bind_text(query, 2, server, -1, SQLITE_TRANSIENT);
-    if (result == SQLITE_OK) result = sqlite3_bind_int(query, 3, registration);
-    if (result == SQLITE_OK) result = sqlite3_bind_int(query, 4, login_time);
-    if (result == SQLITE_OK) result = sqlite3_step(query);
-    sqlite3_finalize(query);
-    return result == SQLITE_ROW ? 1 : result == SQLITE_DONE ? 0 : -1;
+    result = cg_database_bind_text(query, 2, server, -1);
+    if (result == CG_DATABASE_OK) result = cg_database_bind_int(query, 3, registration);
+    if (result == CG_DATABASE_OK) result = cg_database_bind_int(query, 4, login_time);
+    if (result == CG_DATABASE_OK) result = cg_database_step(query);
+    cg_database_finalize(query);
+    return result == CG_DATABASE_ROW ? 1 : result == CG_DATABASE_DONE ? 0 : -1;
 }
 
-int cg_character_sqlite_lock(sqlite3 *database, const char *cdkey,
+int cg_character_sqlite_lock(cg_database *database, const char *cdkey,
                             const char *server, int registration, int login_time,
                             const char *ip)
 {
-    sqlite3_stmt *query = NULL;
+    cg_database_statement *query = NULL;
     int result;
 
     if (database == NULL || cdkey == NULL || server == NULL || ip == NULL ||
-        sqlite3_exec(database, "SAVEPOINT cg_character_lock", NULL, NULL, NULL) != SQLITE_OK) return 0;
-    if (!prepare(database,
+        cg_database_exec(database, "SAVEPOINT cg_character_lock") != CG_DATABASE_OK) return 0;
+    if (!prepare(database, cg_database_is_mysql(database) ?
+        "INSERT INTO tbl_lock (CdKey,ServerName,RegistNumber,LoginTime) VALUES (?,?,?,?)" :
         "INSERT INTO tbl_lock (CdKey,ServerName,RegistNumber,LoginTime) "
         "SELECT ?1,?2,?3,?4 WHERE NOT EXISTS (SELECT 1 FROM tbl_lock WHERE CdKey=?1)",
         cdkey, &query)) return finish_lock_change(database, 0);
-    result = sqlite3_bind_text(query, 2, server, -1, SQLITE_TRANSIENT);
-    if (result == SQLITE_OK) result = sqlite3_bind_int(query, 3, registration);
-    if (result == SQLITE_OK) result = sqlite3_bind_int(query, 4, login_time);
-    if (result == SQLITE_OK) result = sqlite3_step(query);
-    sqlite3_finalize(query);
-    if (result != SQLITE_DONE || sqlite3_changes(database) != 1) return finish_lock_change(database, 0);
+    result = cg_database_bind_text(query, 2, server, -1);
+    if (result == CG_DATABASE_OK) result = cg_database_bind_int(query, 3, registration);
+    if (result == CG_DATABASE_OK) result = cg_database_bind_int(query, 4, login_time);
+    if (result == CG_DATABASE_OK) result = cg_database_step(query);
+    cg_database_finalize(query);
+    if (result != CG_DATABASE_DONE || cg_database_changes(database) != 1) return finish_lock_change(database, 0);
     query = NULL;
     if (!prepare(database, "INSERT INTO tbl_lock2 (CdKey, IP)VALUES (?, ?)", cdkey, &query)) {
         return finish_lock_change(database, 0);
     }
-    result = sqlite3_bind_text(query, 2, ip, -1, SQLITE_TRANSIENT);
-    if (result == SQLITE_OK) result = sqlite3_step(query);
-    sqlite3_finalize(query);
-    return finish_lock_change(database, result == SQLITE_DONE);
+    result = cg_database_bind_text(query, 2, ip, -1);
+    if (result == CG_DATABASE_OK) result = cg_database_step(query);
+    cg_database_finalize(query);
+    return finish_lock_change(database, result == CG_DATABASE_DONE);
 }
 
-int cg_character_sqlite_check_lock(sqlite3 *database, const char *cdkey,
+int cg_character_sqlite_check_lock(cg_database *database, const char *cdkey,
                                     char *server, size_t capacity)
 {
-    sqlite3_stmt *query = NULL;
+    cg_database_statement *query = NULL;
     char name[256] = {0};
     int result;
     size_t length;
 
     if (database == NULL || cdkey == NULL || server == NULL || capacity == 0) return -1;
     if (!prepare(database, "SELECT ServerName from tbl_lock WHERE CdKey=?", cdkey, &query)) return -1;
-    result = sqlite3_step(query);
-    if (result == SQLITE_DONE) {
-        sqlite3_finalize(query);
+    result = cg_database_step(query);
+    if (result == CG_DATABASE_DONE) {
+        cg_database_finalize(query);
         server[0] = '\0';
         return 0;
     }
-    if (result != SQLITE_ROW) {
-        sqlite3_finalize(query);
+    if (result != CG_DATABASE_ROW) {
+        cg_database_finalize(query);
         return -1;
     }
-    if (sqlite3_column_text(query, 0) != NULL) {
-        snprintf(name, sizeof(name), "%s", (const char *)sqlite3_column_text(query, 0));
+    if (cg_database_column_text(query, 0) != NULL) {
+        snprintf(name, sizeof(name), "%s", (const char *)cg_database_column_text(query, 0));
     }
-    result = sqlite3_step(query);
-    sqlite3_finalize(query);
-    if (result != SQLITE_DONE && result != SQLITE_ROW) return -1;
-    if (result == SQLITE_ROW) name[0] = '\0';
+    result = cg_database_step(query);
+    cg_database_finalize(query);
+    if (result != CG_DATABASE_DONE && result != CG_DATABASE_ROW) return -1;
+    if (result == CG_DATABASE_ROW) name[0] = '\0';
     length = strlen(name);
     if (length >= capacity) return -1;
     memcpy(server, name, length + 1);
     return 1;
 }
 
-int cg_character_sqlite_user_flags(sqlite3 *database, const char *cdkey, int *trial, int *down)
+int cg_character_sqlite_user_flags(cg_database *database, const char *cdkey, int *trial, int *down)
 {
-    sqlite3_stmt *query = NULL;
+    cg_database_statement *query = NULL;
     int result;
 
     if (database == NULL || cdkey == NULL || trial == NULL || down == NULL ||
         !prepare(database, "SELECT TrialFlg,DownFlg from tbl_user WHERE CdKey=? ", cdkey, &query)) return 0;
-    result = sqlite3_step(query);
-    if (result == SQLITE_ROW) {
-        *trial = sqlite3_column_int(query, 0);
-        *down = sqlite3_column_int(query, 1);
+    result = cg_database_step(query);
+    if (result == CG_DATABASE_ROW) {
+        *trial = cg_database_column_int(query, 0);
+        *down = cg_database_column_int(query, 1);
     }
-    sqlite3_finalize(query);
-    return result == SQLITE_ROW;
+    cg_database_finalize(query);
+    return result == CG_DATABASE_ROW;
 }
 
-int cg_character_sqlite_list(sqlite3 *database, const char *cdkey,
+int cg_character_sqlite_list(cg_database *database, const char *cdkey,
                             const cg_character_list_lookup *lookup,
                             char *output, size_t capacity, int *trial)
 {
-    sqlite3_stmt *query = NULL;
+    cg_database_statement *query = NULL;
     char list[2048] = {0};
     size_t used = 0;
     int trial_value;
@@ -211,32 +212,32 @@ int cg_character_sqlite_list(sqlite3 *database, const char *cdkey,
     if (database == NULL || cdkey == NULL || output == NULL || capacity == 0 ||
         trial == NULL) return -1;
     if (!prepare(database, "SELECT ServerName from tbl_lock WHERE CdKey=?", cdkey, &query)) return -1;
-    result = sqlite3_step(query);
-    if (result == SQLITE_ROW) {
-        const char *server = (const char *)sqlite3_column_text(query, 0);
+    result = cg_database_step(query);
+    if (result == CG_DATABASE_ROW) {
+        const char *server = (const char *)cg_database_column_text(query, 0);
         int length = snprintf(list, 256, "%s", server == NULL ? "" : server);
 
         if (length < 0) {
-            sqlite3_finalize(query);
+            cg_database_finalize(query);
             return -1;
         }
-        result = sqlite3_step(query);
-        sqlite3_finalize(query);
-        if (result != SQLITE_DONE && result != SQLITE_ROW) return -1;
-        if (result == SQLITE_ROW) list[0] = '\0';
+        result = cg_database_step(query);
+        cg_database_finalize(query);
+        if (result != CG_DATABASE_DONE && result != CG_DATABASE_ROW) return -1;
+        if (result == CG_DATABASE_ROW) list[0] = '\0';
         used = strlen(list);
         if (used + 8 > capacity) return -1;
         memcpy(output, "locked:", 7);
         memcpy(output + 7, list, used + 1);
         return 0;
     }
-    sqlite3_finalize(query);
-    if (result != SQLITE_DONE) return -1;
+    cg_database_finalize(query);
+    if (result != CG_DATABASE_DONE) return -1;
     if (!cg_character_sqlite_user_flags(database, cdkey, &trial_value, &down)) return -1;
     if (!prepare(database,
         "SELECT Name,RegistNumber,DataPlaceNumber,FaceImageNumber,Lv, Vital,Str,Tough,Quick,Magic,Attrib_Earth,Attrib_Water,Attrib_Fire,Attrib_Wind,LoginCount,MainJob,RenewalFlg,BaseBaseImageNumber,titleID,guildID from tbl_character WHERE CdKey=?",
         cdkey, &query)) return -1;
-    while ((result = sqlite3_step(query)) == SQLITE_ROW) {
+    while ((result = cg_database_step(query)) == CG_DATABASE_ROW) {
         const char *columns[20];
         const char *job_name = NULL;
         cg_character_list_entry entry;
@@ -245,16 +246,16 @@ int cg_character_sqlite_list(sqlite3 *database, const char *cdkey,
         size_t i;
         int guild_available = 0;
 
-        for (i = 0; i < 20; ++i) columns[i] = (const char *)sqlite3_column_text(query, (int)i);
+        for (i = 0; i < 20; ++i) columns[i] = (const char *)cg_database_column_text(query, (int)i);
         if (lookup != NULL && lookup->job_name != NULL) {
-            job_name = lookup->job_name(lookup->context, sqlite3_column_int(query, 15));
+            job_name = lookup->job_name(lookup->context, cg_database_column_int(query, 15));
         }
         if (lookup != NULL && lookup->guild_available != NULL) {
-            guild_available = lookup->guild_available(lookup->context, sqlite3_column_int(query, 19));
+            guild_available = lookup->guild_available(lookup->context, cg_database_column_int(query, 19));
         }
         if (!cg_character_list_from_columns(columns, 20, job_name, guild_available, &entry) ||
             !cg_character_list_format(&entry, record, sizeof(record))) {
-            sqlite3_finalize(query);
+            cg_database_finalize(query);
             return -1;
         }
         length = strlen(record);
@@ -263,27 +264,27 @@ int cg_character_sqlite_list(sqlite3 *database, const char *cdkey,
         used += length;
         list[used] = '\0';
     }
-    sqlite3_finalize(query);
-    if (result != SQLITE_DONE || used >= capacity) return -1;
+    cg_database_finalize(query);
+    if (result != CG_DATABASE_DONE || used >= capacity) return -1;
     memcpy(output, list, used + 1);
     *trial = trial_value;
     return 1;
 }
 
-static int delete_execute(sqlite3 *database, const char *sql, const char *cdkey,
+static int delete_execute(cg_database *database, const char *sql, const char *cdkey,
                             int registration)
 {
-    sqlite3_stmt *query = NULL;
+    cg_database_statement *query = NULL;
     int result;
 
     if (!prepare(database, sql, cdkey, &query)) return 0;
-    result = sqlite3_bind_int(query, 2, registration);
-    if (result == SQLITE_OK) result = sqlite3_step(query);
-    sqlite3_finalize(query);
-    return result == SQLITE_DONE;
+    result = cg_database_bind_int(query, 2, registration);
+    if (result == CG_DATABASE_OK) result = cg_database_step(query);
+    cg_database_finalize(query);
+    return result == CG_DATABASE_DONE;
 }
 
-int cg_character_sqlite_delete(sqlite3 *database, const char *cdkey, int registration,
+int cg_character_sqlite_delete(cg_database *database, const char *cdkey, int registration,
                                 const cg_character_delete_hooks *hooks)
 {
     static const char *const backups[] = {
@@ -300,28 +301,28 @@ int cg_character_sqlite_delete(sqlite3 *database, const char *cdkey, int registr
         "DELETE FROM tbl_item WHERE CdKey=? and RegistNumber=?",
         "DELETE FROM tbl_pet WHERE CdKey=? and RegistNumber=?"
     };
-    sqlite3_stmt *query = NULL;
+    cg_database_statement *query = NULL;
     int own_transaction;
     int result = 1;
     size_t i;
 
     if (database == NULL || cdkey == NULL) return 0;
-    own_transaction = sqlite3_get_autocommit(database);
-    if (own_transaction && sqlite3_exec(database, "BEGIN", NULL, NULL, NULL) != SQLITE_OK) return 0;
+    own_transaction = cg_database_get_autocommit(database);
+    if (own_transaction && cg_database_exec(database, "BEGIN") != CG_DATABASE_OK) return 0;
     if (prepare(database,
             "SELECT guildID,titleID,sequence,Name from tbl_character where CdKey = ? and RegistNumber = ?",
             cdkey, &query)) {
-        int status = sqlite3_bind_int(query, 2, registration);
+        int status = cg_database_bind_int(query, 2, registration);
 
-        if (status == SQLITE_OK) status = sqlite3_step(query);
-        if (status == SQLITE_DONE) {
-            sqlite3_finalize(query);
+        if (status == CG_DATABASE_OK) status = cg_database_step(query);
+        if (status == CG_DATABASE_DONE) {
+            cg_database_finalize(query);
             result = -1;
             goto failed;
         }
-        if (status == SQLITE_ROW && hooks != NULL && hooks->before_delete != NULL) {
-            const unsigned char *text = sqlite3_column_text(query, 3);
-            size_t length = (size_t)sqlite3_column_bytes(query, 3);
+        if (status == CG_DATABASE_ROW && hooks != NULL && hooks->before_delete != NULL) {
+            const unsigned char *text = cg_database_column_text(query, 3);
+            size_t length = (size_t)cg_database_column_bytes(query, 3);
             size_t position = 0;
             char name[32];
 
@@ -335,9 +336,9 @@ int cg_character_sqlite_delete(sqlite3 *database, const char *cdkey, int registr
             if (position != 0) memcpy(name, text, position);
             name[position] = '\0';
             hooks->before_delete(hooks->context, cdkey, registration,
-                                    sqlite3_column_int(query, 0), sqlite3_column_int(query, 2), name);
+                                    cg_database_column_int(query, 0), cg_database_column_int(query, 2), name);
         }
-        sqlite3_finalize(query);
+        cg_database_finalize(query);
     }
     /* The original ignores backup failures and does not retain addressbook deletion failure. */
     for (i = 0; i < sizeof(backups) / sizeof(backups[0]); ++i) {
@@ -348,12 +349,12 @@ int cg_character_sqlite_delete(sqlite3 *database, const char *cdkey, int registr
 
         if (!status && i != 2) result = 0;
     }
-    if (result && (!own_transaction || sqlite3_exec(database, "COMMIT", NULL, NULL, NULL) == SQLITE_OK)) {
+    if (result && (!own_transaction || cg_database_exec(database, "COMMIT") == CG_DATABASE_OK)) {
         return 1;
     }
     result = 0;
 
 failed:
-    if (own_transaction) sqlite3_exec(database, "ROLLBACK", NULL, NULL, NULL);
+    if (own_transaction) cg_database_exec(database, "ROLLBACK");
     return result;
 }

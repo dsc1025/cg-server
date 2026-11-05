@@ -2,32 +2,32 @@
 
 #include <stddef.h>
 
-int cg_guild_sqlite_dissolve(sqlite3 *database, int32_t guild_id, uint32_t *failed_queries)
+int cg_guild_sqlite_dissolve(cg_database *database, int32_t guild_id, uint32_t *failed_queries)
 {
     static const char *const statements[] = {
         "REPLACE INTO tbl_guild_bak SELECT * FROM tbl_guild WHERE guildID=?",
-        "REPLACE INTO tbl_guildMonster_bak SELECT * FROM tbl_guildMonster WHERE guildID=%d ",
+        "REPLACE INTO tbl_guildmonster_bak SELECT * FROM tbl_guildmonster WHERE guildID=%d ",
         "DELETE FROM tbl_guild WHERE guildID=?",
-        "DELETE FROM tbl_guildMonster WHERE guildID=?",
-        "DELETE FROM tbl_guildItemBoxPet_bak WHERE guildID=?",
-        "REPLACE INTO tbl_guildItemBoxPet_bak SELECT * FROM tbl_guildItemBoxPet WHERE guildID=?",
-        "DELETE FROM tbl_guildItemBoxPet WHERE guildID=?",
-        "DELETE FROM tbl_guildItemBox_bak WHERE GuildId=?",
-        "REPLACE INTO tbl_guildItemBox_bak SELECT * FROM tbl_guildItemBox WHERE GuildId=? ",
-        "DELETE FROM tbl_guildItemBox WHERE GuildId=?"
+        "DELETE FROM tbl_guildmonster WHERE guildID=?",
+        "DELETE FROM tbl_guilditemboxpet_bak WHERE guildID=?",
+        "REPLACE INTO tbl_guilditemboxpet_bak SELECT * FROM tbl_guilditemboxpet WHERE guildID=?",
+        "DELETE FROM tbl_guilditemboxpet WHERE guildID=?",
+        "DELETE FROM tbl_guilditembox_bak WHERE GuildId=?",
+        "REPLACE INTO tbl_guilditembox_bak SELECT * FROM tbl_guilditembox WHERE GuildId=? ",
+        "DELETE FROM tbl_guilditembox WHERE GuildId=?"
     };
     size_t i;
 
     if (database == NULL || failed_queries == NULL) return 0;
     *failed_queries = 0;
     for (i = 0; i < sizeof(statements) / sizeof(statements[0]); ++i) {
-        sqlite3_stmt *query = NULL;
-        int result = sqlite3_prepare_v2(database, statements[i], -1, &query, NULL);
+        cg_database_statement *query = NULL;
+        int result = cg_database_prepare(database, statements[i], &query);
 
-        if (result == SQLITE_OK) result = sqlite3_bind_int(query, 1, guild_id);
-        if (result == SQLITE_OK) result = sqlite3_step(query);
-        if (result != SQLITE_DONE) *failed_queries |= UINT32_C(1) << i;
-        sqlite3_finalize(query);
+        if (result == CG_DATABASE_OK) result = cg_database_bind_int(query, 1, guild_id);
+        if (result == CG_DATABASE_OK) result = cg_database_step(query);
+        if (result != CG_DATABASE_DONE) *failed_queries |= UINT32_C(1) << i;
+        cg_database_finalize(query);
     }
     return 1;
 }

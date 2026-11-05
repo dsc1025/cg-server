@@ -5,9 +5,9 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-#include <sqlite3.h>
+#include "database.h"
 
-int cg_character_bundle_replace(sqlite3 *database, const char *cdkey, int registration,
+int cg_character_bundle_replace(cg_database *database, const char *cdkey, int registration,
                                 const cg_character_bundle *bundle)
 {
     const cg_character_snapshot *character;
@@ -24,16 +24,16 @@ int cg_character_bundle_replace(sqlite3 *database, const char *cdkey, int regist
         character->lengths[265] != key_length ||
         memcmp(character->values[265], cdkey, key_length) != 0 ||
         atoi((const char *)character->values[49]) != registration) return 0;
-    own_transaction = sqlite3_get_autocommit(database);
-    if (own_transaction && sqlite3_exec(database, "BEGIN", NULL, NULL, NULL) != SQLITE_OK) return 0;
+    own_transaction = cg_database_get_autocommit(database);
+    if (own_transaction && cg_database_exec(database, "BEGIN") != CG_DATABASE_OK) return 0;
     if (cg_character_snapshot_replace(database, character) &&
         cg_character_skills_replace(database, cdkey, registration, bundle->skills) &&
         cg_character_addressbook_replace(database, cdkey, registration, bundle->addressbook) &&
         cg_character_items_replace(database, cdkey, registration, bundle->items) &&
         cg_character_pets_replace(database, cdkey, registration, bundle->pets)) {
-        if (!own_transaction || sqlite3_exec(database, "COMMIT", NULL, NULL, NULL) == SQLITE_OK) return 1;
+        if (!own_transaction || cg_database_exec(database, "COMMIT") == CG_DATABASE_OK) return 1;
     }
-    if (own_transaction) sqlite3_exec(database, "ROLLBACK", NULL, NULL, NULL);
+    if (own_transaction) cg_database_exec(database, "ROLLBACK");
     return 0;
 }
 
@@ -53,11 +53,11 @@ static int set_integer(cg_character_snapshot *snapshot, size_t index, int value)
     return 1;
 }
 
-int cg_character_bundle_create(sqlite3 *database, const char *cdkey, cg_character_bundle *bundle,
+int cg_character_bundle_create(cg_database *database, const char *cdkey, cg_character_bundle *bundle,
                                 uint32_t current_time, const char **message)
 {
     cg_character_snapshot *character;
-    sqlite3_stmt *query = NULL;
+    cg_database_statement *query = NULL;
     const char *name;
     size_t key_length;
     int place;
@@ -83,63 +83,59 @@ int cg_character_bundle_create(sqlite3 *database, const char *cdkey, cg_characte
     name = (const char *)character->values[263];
     place = atoi((const char *)character->values[48]);
     registration = atoi((const char *)character->values[49]);
-    if (sqlite3_prepare_v2(database, "SELECT DataPlaceNumber from tbl_character WHERE Name=?",
-                            -1, &query, NULL) == SQLITE_OK &&
-        sqlite3_bind_text(query, 1, name, (int)character->lengths[263], SQLITE_TRANSIENT) == SQLITE_OK &&
-        sqlite3_step(query) == SQLITE_ROW) {
-        sqlite3_finalize(query);
+    if (cg_database_prepare(database, "SELECT DataPlaceNumber from tbl_character WHERE Name=?", &query) == CG_DATABASE_OK &&
+        cg_database_bind_text(query, 1, name, (int)character->lengths[263]) == CG_DATABASE_OK &&
+        cg_database_step(query) == CG_DATABASE_ROW) {
+        cg_database_finalize(query);
         *message = "DuplicateCharName";
         return 0;
     }
-    sqlite3_finalize(query);
+    cg_database_finalize(query);
     query = NULL;
-    if (sqlite3_prepare_v2(database, "SELECT DataPlaceNumber,Name from tbl_character WHERE CdKey=?",
-                            -1, &query, NULL) != SQLITE_OK) return 0;
-    result = sqlite3_bind_text(query, 1, cdkey, -1, SQLITE_TRANSIENT);
-    if (result != SQLITE_OK) {
-        sqlite3_finalize(query);
+    if (cg_database_prepare(database, "SELECT DataPlaceNumber,Name from tbl_character WHERE CdKey=?", &query) != CG_DATABASE_OK) return 0;
+    result = cg_database_bind_text(query, 1, cdkey, -1);
+    if (result != CG_DATABASE_OK) {
+        cg_database_finalize(query);
         return 0;
     }
-    while ((result = sqlite3_step(query)) == SQLITE_ROW) {
-        const char *other_name = (const char *)sqlite3_column_text(query, 1);
+    while ((result = cg_database_step(query)) == CG_DATABASE_ROW) {
+        const char *other_name = (const char *)cg_database_column_text(query, 1);
 
-        if (sqlite3_column_int(query, 0) == place) have_place = 1;
+        if (cg_database_column_int(query, 0) == place) have_place = 1;
         else if (strcmp(other_name == NULL ? "" : other_name, name) == 0) {
-            sqlite3_finalize(query);
+            cg_database_finalize(query);
             return 0;
         }
     }
-    sqlite3_finalize(query);
+    cg_database_finalize(query);
     query = NULL;
-    if (result != SQLITE_DONE) return 0;
-    own_transaction = sqlite3_get_autocommit(database);
-    if (own_transaction && sqlite3_exec(database, "BEGIN", NULL, NULL, NULL) != SQLITE_OK) return 0;
+    if (result != CG_DATABASE_DONE) return 0;
+    own_transaction = cg_database_get_autocommit(database);
+    if (own_transaction && cg_database_exec(database, "BEGIN") != CG_DATABASE_OK) return 0;
     if (!have_place) {
-        if (sqlite3_prepare_v2(database, "SELECT SequenceNumber FROM tbl_user WHERE CdKey=?",
-                                -1, &query, NULL) != SQLITE_OK ||
-            sqlite3_bind_text(query, 1, cdkey, -1, SQLITE_TRANSIENT) != SQLITE_OK ||
-            sqlite3_step(query) != SQLITE_ROW) goto failed;
-        registration = sqlite3_column_int(query, 0);
+        if (cg_database_prepare(database, "SELECT SequenceNumber FROM tbl_user WHERE CdKey=?", &query) != CG_DATABASE_OK ||
+            cg_database_bind_text(query, 1, cdkey, -1) != CG_DATABASE_OK ||
+            cg_database_step(query) != CG_DATABASE_ROW) goto failed;
+        registration = cg_database_column_int(query, 0);
         registration = registration == INT32_MAX ? INT32_MIN : registration + 1;
-        sqlite3_finalize(query);
+        cg_database_finalize(query);
         query = NULL;
         if (!set_integer(character, 49, registration)) goto failed;
-        if (sqlite3_prepare_v2(database, "UPDATE tbl_user SET SequenceNumber=? Where CdKey=?",
-                                -1, &query, NULL) != SQLITE_OK ||
-            sqlite3_bind_int(query, 1, registration) != SQLITE_OK ||
-            sqlite3_bind_text(query, 2, cdkey, -1, SQLITE_TRANSIENT) != SQLITE_OK ||
-            sqlite3_step(query) != SQLITE_DONE) goto failed;
-        sqlite3_finalize(query);
+        if (cg_database_prepare(database, "UPDATE tbl_user SET SequenceNumber=? Where CdKey=?", &query) != CG_DATABASE_OK ||
+            cg_database_bind_int(query, 1, registration) != CG_DATABASE_OK ||
+            cg_database_bind_text(query, 2, cdkey, -1) != CG_DATABASE_OK ||
+            cg_database_step(query) != CG_DATABASE_DONE) goto failed;
+        cg_database_finalize(query);
         query = NULL;
     }
     if (!set_integer(character, 252, save_time) ||
         !cg_character_bundle_replace(database, cdkey, registration, bundle)) goto failed;
-    if (own_transaction && sqlite3_exec(database, "COMMIT", NULL, NULL, NULL) != SQLITE_OK) goto failed;
+    if (own_transaction && cg_database_exec(database, "COMMIT") != CG_DATABASE_OK) goto failed;
     return 1;
 
 failed:
-    sqlite3_finalize(query);
-    if (own_transaction) sqlite3_exec(database, "ROLLBACK", NULL, NULL, NULL);
+    cg_database_finalize(query);
+    if (own_transaction) cg_database_exec(database, "ROLLBACK");
     return 0;
 }
 
@@ -154,7 +150,7 @@ void cg_character_bundle_free(cg_character_bundle *bundle)
     free(bundle);
 }
 
-int cg_character_bundle_load(sqlite3 *database, const char *cdkey, int registration,
+int cg_character_bundle_load(cg_database *database, const char *cdkey, int registration,
                             cg_character_bundle **out)
 {
     cg_character_bundle *bundle;

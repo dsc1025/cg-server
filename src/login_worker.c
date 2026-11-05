@@ -1,7 +1,7 @@
 #include "login_worker.h"
 #include "guild_sqlite.h"
 
-#include <sqlite3.h>
+#include "database.h"
 #include <string.h>
 #include <limits.h>
 #include <stdio.h>
@@ -51,10 +51,10 @@ static void select_character(cg_login_worker *worker, cg_account_store *store, c
 
 static int save_and_unlock(cg_login_worker *worker, cg_login_job *job)
 {
-    sqlite3 *database = worker->database;
+    cg_database *database = worker->database;
     int unlocked;
 
-    if (sqlite3_exec(database, "SAVEPOINT cg_logout", NULL, NULL, NULL) != SQLITE_OK) {
+    if (cg_database_exec(database, "SAVEPOINT cg_logout") != CG_DATABASE_OK) {
         memcpy(job->message, "Cannot save", 12);
         return 0;
     }
@@ -64,31 +64,31 @@ static int save_and_unlock(cg_login_worker *worker, cg_login_job *job)
         memcpy(job->message, "Cannot unlock", 14);
     } else if (!cg_character_bundle_replace(database, job->cdkey, job->selection.registration, job->bundle)) {
         memcpy(job->message, "Cannot save", 12);
-    } else if (sqlite3_exec(database, "RELEASE cg_logout", NULL, NULL, NULL) == SQLITE_OK) {
+    } else if (cg_database_exec(database, "RELEASE cg_logout") == CG_DATABASE_OK) {
         return 1;
     } else {
         memcpy(job->message, "Cannot save", 12);
     }
-    if (sqlite3_exec(database, "ROLLBACK TO cg_logout", NULL, NULL, NULL) == SQLITE_OK) {
-        sqlite3_exec(database, "RELEASE cg_logout", NULL, NULL, NULL);
+    if (cg_database_exec(database, "ROLLBACK TO cg_logout") == CG_DATABASE_OK) {
+        cg_database_exec(database, "RELEASE cg_logout");
     }
     return unlocked < 0 ? -1 : 0;
 }
 
 static int save_checkpoint(cg_login_worker *worker, const cg_login_job *job)
 {
-    sqlite3 *database = worker->database;
+    cg_database *database = worker->database;
 
     int owned;
 
-    if (sqlite3_exec(database, "SAVEPOINT cg_checkpoint", NULL, NULL, NULL) != SQLITE_OK) return 0;
+    if (cg_database_exec(database, "SAVEPOINT cg_checkpoint") != CG_DATABASE_OK) return 0;
     owned = cg_character_sqlite_owns_lock(database, job->cdkey, worker->server_name,
                                         job->selection.registration, job->lock_time);
     if (owned == 1 &&
         cg_character_bundle_replace(database, job->cdkey, job->selection.registration, job->bundle) &&
-        sqlite3_exec(database, "RELEASE cg_checkpoint", NULL, NULL, NULL) == SQLITE_OK) return 1;
-    if (sqlite3_exec(database, "ROLLBACK TO cg_checkpoint", NULL, NULL, NULL) == SQLITE_OK) {
-        sqlite3_exec(database, "RELEASE cg_checkpoint", NULL, NULL, NULL);
+        cg_database_exec(database, "RELEASE cg_checkpoint") == CG_DATABASE_OK) return 1;
+    if (cg_database_exec(database, "ROLLBACK TO cg_checkpoint") == CG_DATABASE_OK) {
+        cg_database_exec(database, "RELEASE cg_checkpoint");
     }
     return owned == 0 ? -1 : 0;
 }

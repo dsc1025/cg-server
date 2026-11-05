@@ -40,7 +40,7 @@ cg_map_result cg_game_data_load(const cg_game_data_paths *paths,
         }
         memcpy(data->npc_event_directory, paths->npc_event_directory, length);
     }
-    result = cg_localized_messages_load(paths->localized_messages,
+    result = cg_localized_messages_load_startup(paths->localized_messages,
                                         paths->localized_messages_encoding, &data->localized_messages);
     if (result != CG_MAP_OK) goto fail;
     if (!cg_protocol_compression_load(paths->compression_dictionary, &data->compression)) {

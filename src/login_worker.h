@@ -5,7 +5,7 @@
 #include "login_queue.h"
 
 typedef struct {
-    sqlite3 *database;
+    cg_database *database;
     int ip_limit;
     cg_character_list_lookup lookup;
     const char *server_name;
