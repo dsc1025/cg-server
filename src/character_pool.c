@@ -2781,8 +2781,8 @@ int cg_character_pool_pet_walk_step(const cg_character_pet_walk_step_context *co
     if (result == 6) {
         int32_t speed;
 
-        if (plan.blocker_number >= 0 && context->special_block == NULL) return -1;
-        if (plan.blocker_number >= 0) context->special_block(context->context, plan.blocker_number, pet);
+        if (plan.blocker_number >= 0 && context->special_block != NULL)
+            context->special_block(context->context, plan.blocker_number, pet);
         pet->pet.fields[7] = direction;
         speed = context->blocked_speed == NULL ? pet->work_7e4 : context->blocked_speed(context->context, pet);
         context->broadcast_walk(context->context, pet, speed);

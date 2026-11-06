@@ -6,9 +6,16 @@
 #include <ctype.h>
 #include <limits.h>
 #include <stdint.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#if defined(MARIADB_BASE_VERSION) || MYSQL_VERSION_ID < 80000
+typedef my_bool database_mysql_bool;
+#else
+typedef bool database_mysql_bool;
+#endif
 
 struct cg_database {
     sqlite3 *sqlite;
@@ -40,7 +47,7 @@ struct cg_database_statement {
     MYSQL_BIND *output;
     unsigned char **values;
     unsigned long *lengths;
-    my_bool *nulls;
+    database_mysql_bool *nulls;
     unsigned column_count;
     int executed;
     int result;
@@ -97,7 +104,7 @@ int cg_database_open_mysql(const cg_database_mysql_config *config, cg_database *
     cg_database *database;
     unsigned timeout = 10;
     unsigned io_timeout = 604800;
-    my_bool reconnect = 0;
+    database_mysql_bool reconnect = 0;
 
     if (out == NULL) return CG_DATABASE_ERROR;
     *out = NULL;

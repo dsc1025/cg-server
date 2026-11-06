@@ -1,4 +1,5 @@
 #include "battle_capture.h"
+#include "primary_config.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -39,6 +40,43 @@ static size_t capture_config_list(char *value, int32_t *out, size_t capacity, in
         value = next + strspn(next, ",");
     }
     return count;
+}
+
+int cg_battle_capture_configure(const cg_primary_config *primary,
+                                    cg_battle_capture_config *storage, cg_battle_capture_context *context)
+{
+    static const char *const keys[] = {"sealjobs", "sealrarerate", "sealjobrate"};
+    static const char *const defaults[] = {"90", "0,150,300", "2,35,100"};
+    cg_battle_capture_config pending = {{90}, {0}, {0}};
+    size_t jobs = 0;
+    char text[1026];
+
+    if (primary == NULL || storage == NULL || context == NULL) return 0;
+    for (size_t i = 0; i < 3; ++i) {
+        int32_t *values = i == 0 ? pending.preferred_jobs :
+                          i == 1 ? pending.rarity_rates : pending.ordinary_divisors;
+        char *value;
+        size_t count;
+
+        cg_primary_config_string(primary, keys[i], text, sizeof(text), defaults[i]);
+        value = capture_config_trim(text);
+        count = capture_config_list(value, values, i == 0 ? 512 : 3, i == 0);
+        if (count == SIZE_MAX) return 0;
+        if (i == 0) jobs = count;
+        else if (count != 0) {
+            for (; count < 3; ++count) values[count] = values[count - 1];
+        } else {
+            memcpy(values, i == 1 ? default_rarity_rates : default_ordinary_divisors, 3 * sizeof(*values));
+        }
+    }
+    *storage = pending;
+    context->preferred_jobs = storage->preferred_jobs;
+    context->preferred_job_count = jobs;
+    context->rarity_rates = storage->rarity_rates;
+    context->ordinary_divisors = storage->ordinary_divisors;
+    context->rarity_count = 3;
+    context->ordinary_level_one_limit = cg_primary_config_integer(primary, "sealmaxnormaljobrate", 4);
+    return 1;
 }
 
 int cg_battle_capture_load_config(const char *path, cg_battle_capture_config *storage,

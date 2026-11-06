@@ -1086,7 +1086,9 @@ void cg_game_resources_free(cg_game_resources *resources)
     free(resources);
 }
 
-int cg_game_resources_create(const cg_game_resources_context *context, cg_game_resources **out)
+int cg_game_resources_create_loaded(const cg_game_resources_context *context,
+                                       cg_primary_config *primary, cg_setup_config *setup,
+                                       cg_localized_messages *messages, cg_game_resources **out)
 {
     cg_game_resources *resources;
     cg_game_data_paths paths;
@@ -1096,26 +1098,25 @@ int cg_game_resources_create(const cg_game_resources_context *context, cg_game_r
 
     if (out == NULL) return 0;
     *out = NULL;
-    if (context == NULL || context->setup_path == NULL || context->primary_path == NULL ||
+    if (context == NULL || setup == NULL || primary == NULL ||
         context->random == NULL ||
         context->connection_count > INT_MAX || context->buffer_capacity == 0 ||
         context->queue_capacity == 0) return 0;
     resources = calloc(1, sizeof(*resources));
     if (resources == NULL) return 0;
+    resources->primary = primary;
+    resources->setup = setup;
     paths = context->paths;
     limits = context->limits;
     connection_count = context->connection_count;
-    if (cg_primary_config_load(context->primary_path, &resources->primary) != CG_MAP_OK ||
-        cg_setup_config_load_startup(context->setup_path, context->debug_level,
-                                       &resources->setup) != CG_MAP_OK) goto fail;
     if (connection_count == 0) {
         if (!cg_setup_config_integer(resources->setup, "fdnum", &fdnum) || fdnum <= 0) goto fail;
         connection_count = (size_t)fdnum;
     }
     if (!cg_setup_config_apply_data(resources->setup, &paths, &limits) ||
         !cg_primary_config_apply_data(resources->primary, &paths, &limits) ||
-        cg_game_data_load(&paths, &limits, context->dungeon_lookup, context->dungeon_context,
-                            &resources->data) != CG_MAP_OK ||
+        cg_game_data_load_startup(&paths, &limits, context->dungeon_lookup, context->dungeon_context,
+                                    messages, &resources->data) != CG_MAP_OK ||
         !cg_game_pools_create(resources->setup, resources->primary, resources->data,
                                 context->random, context->random_context, &resources->pools)) goto fail;
     if (!cg_login_queue_init(&resources->queue, context->queue_capacity)) goto fail;
@@ -1130,7 +1131,26 @@ int cg_game_resources_create(const cg_game_resources_context *context, cg_game_r
     return 1;
 
 fail:
+    resources->primary = NULL;
+    resources->setup = NULL;
+    if (messages != NULL && resources->data != NULL) resources->data->localized_messages = NULL;
     cg_game_resources_free(resources);
+    return 0;
+}
+
+int cg_game_resources_create(const cg_game_resources_context *context, cg_game_resources **out)
+{
+    cg_primary_config *primary = NULL;
+    cg_setup_config *setup = NULL;
+
+    if (out == NULL) return 0;
+    *out = NULL;
+    if (context == NULL || context->primary_path == NULL || context->setup_path == NULL) return 0;
+    if (cg_primary_config_load(context->primary_path, &primary) == CG_MAP_OK &&
+        cg_setup_config_load_startup(context->setup_path, context->debug_level, &setup) == CG_MAP_OK &&
+        cg_game_resources_create_loaded(context, primary, setup, NULL, out)) return 1;
+    cg_setup_config_free(setup);
+    cg_primary_config_free(primary);
     return 0;
 }
 
@@ -3114,6 +3134,8 @@ int cg_game_resources_bind_battle(cg_game_resources *resources, const cg_game_se
                     if (original->notifications != NULL && support->instant.notifications == original->notifications)
                         support->instant.notifications = &party->magic_notifications;
                     if (original->death != NULL) {
+                        if (party->dispatch.banish != NULL && support->banish.fly == NULL)
+                            support->banish.fly = party->magic_resolution.fly;
                         if (original->death->fly != NULL && support->banish.fly == original->death->fly)
                             support->banish.fly = party->magic_resolution.fly;
                         if (original->death->exit != NULL && support->banish.exit == original->death->exit)
@@ -3127,9 +3149,17 @@ int cg_game_resources_bind_battle(cg_game_resources *resources, const cg_game_se
                             &support->sacrifice_damage, &support->direct_damage, &support->random_damage
                         };
 
+                        if (party->dispatch.erosion != NULL && support->erosion.equipment == NULL)
+                            support->erosion.equipment = party->magic_equipment.aftermath;
                         if (equipment->aftermath != NULL && support->erosion.equipment == equipment->aftermath)
                             support->erosion.equipment = party->magic_equipment.aftermath;
                         for (j = 0; j < 3; ++j) {
+                            if (damages[j]->wear == NULL) damages[j]->wear = party->magic_equipment.wear;
+                            if (damages[j]->floors == NULL) damages[j]->floors = party->magic_equipment.floors;
+                            if (damages[j]->hints == NULL) damages[j]->hints = party->magic_equipment.hints;
+                            if (damages[j]->protection == NULL) damages[j]->protection = party->magic_equipment.protection;
+                            if (damages[j]->types == NULL) damages[j]->types = party->magic_equipment.flags;
+                            if (damages[j]->aftermath == NULL) damages[j]->aftermath = party->magic_equipment.aftermath;
                             if (equipment->wear != NULL && damages[j]->wear == equipment->wear)
                                 damages[j]->wear = party->magic_equipment.wear;
                             if (equipment->floors != NULL && damages[j]->floors == equipment->floors)

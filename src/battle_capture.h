@@ -82,6 +82,9 @@ typedef struct {
 /* Keep storage alive while the capture context uses the loaded values. */
 int cg_battle_capture_load_config(const char *path, cg_battle_capture_config *storage,
                                     cg_battle_capture_context *context);
+struct cg_primary_config;
+int cg_battle_capture_configure(const struct cg_primary_config *primary,
+                                    cg_battle_capture_config *storage, cg_battle_capture_context *context);
 
 /* Returns 1 processed, 0 outside a battle command, -1 invalid configuration. */
 int cg_battle_capture_use_card(cg_character_pool *pool, int number, int card_slot,

@@ -735,6 +735,8 @@ int cg_login_network_pet_mail_effect(cg_login_network *network, cg_character_poo
                                         int x, int y, int direction, int arriving, int route);
 void cg_login_network_pet_mail_arrived(void *context, const cg_character_pet_slot *pet);
 void cg_login_network_pet_mail_removed(void *context, const cg_map_object *object);
+int cg_login_network_ground_item_created(cg_login_network *network, cg_character_pool *pool,
+                                            const cg_map_object *object);
 int cg_login_network_prepare_pet_mail_move(cg_login_network *network, cg_character_pet_mail_move_context *out);
 void cg_login_network_pet_mail_history(void *context, cg_character_runtime *recipient, int sender_index,
                                         const cg_character_pet_mail_message *message,
@@ -769,6 +771,11 @@ int cg_login_network_start_stall(cg_login_network *network, int slot, int32_t se
 int cg_login_network_end_stall(cg_login_network *network, int slot, int32_t serial);
 int cg_login_network_join_party(cg_login_network *network, int slot, int32_t serial, int target);
 int cg_login_network_leave_party(cg_login_network *network, int slot, int32_t serial, int notify);
+int cg_login_network_item_handler_registered(void *context, const char *handler);
+int cg_login_network_invoke_item_handler(void *context, cg_character_runtime *owner,
+                                            int target, int slot, const char *handler, int mode);
+void cg_login_network_reject_item(void *context, cg_character_runtime *owner,
+                                    cg_character_item_activation_rejection reason);
 typedef struct {
     cg_login_network *network;
     cg_character_pool *pool;

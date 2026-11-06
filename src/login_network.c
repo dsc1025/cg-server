@@ -5357,6 +5357,27 @@ static int broadcast_map_object(cg_login_network *network, const cg_character_lo
     return visible == 0 ? 1 : broadcast_object_packet(network, object, packet, length);
 }
 
+int cg_login_network_ground_item_created(cg_login_network *network, cg_character_pool *pool,
+                                            const cg_map_object *object)
+{
+    const char *records[1];
+    char record[512] = {0};
+    char packet[1040];
+    size_t length;
+    int visible;
+
+    if (network == NULL || pool == NULL || object == NULL || object->fields[0] != 2 ||
+        network->world == NULL || network->world->objects == NULL ||
+        network->world->object_display == NULL) return 0;
+    visible = network->world->object_display(network->world->object_context, NULL,
+                                                object, record, sizeof(record));
+    if (visible < 0 || memchr(record, '\0', sizeof(record)) == NULL) return 0;
+    if (visible == 0) return 1;
+    records[0] = record;
+    if (!cg_world_protocol_objects(records, 1, packet, sizeof(packet), &length)) return 0;
+    return broadcast_watched_object(network, pool, object, 0, 0, packet, length);
+}
+
 static int broadcast_entry_object(cg_login_network *network, cg_character_runtime *character)
 {
     const cg_map_object *object;
@@ -8591,6 +8612,73 @@ static void item_activation_rejected(void *context, cg_character_runtime *owner,
         !cg_login_network_emit(binding->network, binding->slot, packet, length)) binding->success = 0;
 }
 
+int cg_login_network_item_handler_registered(void *context, const char *handler)
+{
+    static const char *const handlers[] = {
+        "ITEM_useSeal", "IuSl", "ITEM_useMagicAttack", "IuMA", "ITEM_useBomb", "IuBb",
+        "ITEM_guildmon", "IuGM", "IuBA", "ITEM_useMystery", "IuMs", "ITEMBOX_usefunc", "IBuf",
+        "ITEMBOX_useKey", "IBuK", "ITEM_useMap", "IuMp", "ITEM_useShovel", "IuSh",
+        "UseShowWindow", "USWn", "ITEM_useWarp", "IuWr", "ITEM_useProfileCard", "IuPC",
+        "ITEM_useMasterKey", "IuMK", "IuPE", "ITEM_useTohelos", "IuTh",
+        "ITEM_useInverseTohelos", "IuIT", "ITEM_useCashTohelos", "ITEM_useCashInTohelos",
+        "ChangeItem", "ChIt", "ITEM_useLotteryGold", "IuLG", "ITEM_useLotteryPet", "IuLP",
+        "ITEM_useLotteryItem", "IuLI", "ITEM_useChangeImage", "ITEM_useMetamorphosis", "IuCM",
+        "ITEM_useChangeStatus", "IuCS", "ITEM_useChangePetStatus", "IuCP", "ITEM_useFame", "IuFA",
+        "ITEM_useSkillExpUp", "IuSE", "ITEM_useTimecard", "IuFT", "ITEM_useResetStatus", "IuCA",
+        "ITEM_useRecovery", "IuRc"
+    };
+
+    (void)context;
+    if (handler == NULL) return -1;
+    for (size_t i = 0; i < sizeof(handlers) / sizeof(*handlers); ++i) {
+        if (strcmp(handler, handlers[i]) == 0) return 1;
+    }
+    return 0;
+}
+
+static int bind_item_handler(cg_login_network *network, cg_character_runtime *owner,
+                                item_activation_notifications *binding)
+{
+    if (network == NULL || owner == NULL || binding == NULL ||
+        network->connections == NULL || network->count > INT_MAX) return 0;
+    for (size_t i = 0; i < network->count; ++i) {
+        cg_login_connection *connection = &network->connections[i];
+
+        if (!connection->session.active || connection->session.closing ||
+            connection->session.connection_type != 2 || connection->session.phase != 1 ||
+            item_target_character(network, (int)i) != owner) continue;
+        binding->network = network;
+        binding->owner = owner;
+        binding->base = network->item_activation;
+        binding->slot = (int)i;
+        binding->serial = connection->session.serial;
+        binding->current_time = network->current_time <= INT32_MAX ? (int32_t)network->current_time :
+                                   -1 - (int32_t)(UINT32_MAX - network->current_time);
+        binding->success = 1;
+        return 1;
+    }
+    return 0;
+}
+
+int cg_login_network_invoke_item_handler(void *context, cg_character_runtime *owner,
+                                            int target, int slot, const char *handler, int mode)
+{
+    item_activation_notifications binding;
+    int result;
+
+    if (handler == NULL || !bind_item_handler(context, owner, &binding)) return -1;
+    result = item_activation_invoke(&binding, owner, target, slot, handler, mode);
+    return binding.success ? result : -1;
+}
+
+void cg_login_network_reject_item(void *context, cg_character_runtime *owner,
+                                    cg_character_item_activation_rejection reason)
+{
+    item_activation_notifications binding;
+
+    if (bind_item_handler(context, owner, &binding)) item_activation_rejected(&binding, owner, reason);
+}
+
 static void item_activation_titles(void *context, cg_character_runtime *owner)
 {
     item_activation_notifications *binding = context;
@@ -10509,6 +10597,33 @@ static void pet_drop_owner_updated(void *context)
     }
 }
 
+static int verify_drop_position(cg_login_network *network, cg_login_connection *connection,
+                                    cg_character_runtime *character, int32_t x, int32_t y, uint32_t current_time)
+{
+    const cg_login_pet_action_context *actions = network->pet_actions;
+
+    if (actions != NULL && actions->verify_position != NULL) {
+        actions->verify_position(actions->position_context, character, x, y);
+        return 1;
+    }
+    if (network->walk_actions != NULL && network->walk_actions->queue != NULL) {
+        cg_character_walk_queue_context queue = *network->walk_actions->queue;
+        cg_character_walk_step_context step;
+        cg_character_walk_effect_context effects;
+        walk_riding_binding binding;
+
+        bind_walk_riding(network, &queue, &step, &effects, &binding);
+        queue.current_time[0] = walk_signed_value(current_time);
+        queue.current_time[1] = network->current_microseconds;
+        if (queue.verify_position != NULL) {
+            queue.verify_position(queue.context, character, x, y);
+            return 1;
+        }
+        return cg_character_pool_verify_walk(connection->character_pool, character->number, x, y, &queue);
+    }
+    return 0;
+}
+
 static int receive_pet_drop(cg_login_network *network, int slot, char *packet, uint32_t current_time)
 {
     cg_login_connection *connection = network->connections + slot;
@@ -10547,8 +10662,8 @@ static int receive_pet_drop(cg_login_network *network, int slot, char *packet, u
     y = cg_protocol_integer_decode(count > 2 ? parts[2] : NULL);
     pet_slot = cg_protocol_integer_decode(count > 3 ? parts[3] : NULL);
     free(parts);
-    if (actions == NULL || actions->verify_position == NULL || actions->drop == NULL) return 0;
-    actions->verify_position(actions->position_context, character, x, y);
+    if (actions == NULL || actions->drop == NULL) return 0;
+    if (!verify_drop_position(network, connection, character, x, y, current_time)) return 0;
     if (character->work_698 != 0 ||
         cg_character_pool_pet(connection->character_pool, character->number, 0, pet_slot) == NULL) return 1;
     result = cg_character_pool_pet_drop_allowed(connection->character_pool, character->number,
@@ -10947,8 +11062,7 @@ static int receive_item_drop(cg_login_network *network, int slot, char *packet, 
     selector = cg_protocol_integer_decode(count > 3 ? parts[3] : NULL);
     item_slot = cg_protocol_integer_decode(count > 4 ? parts[4] : NULL);
     free(parts);
-    if (actions == NULL || actions->verify_position == NULL) return 0;
-    actions->verify_position(actions->position_context, character, x, y);
+    if (actions == NULL || !verify_drop_position(network, connection, character, x, y, current_time)) return 0;
     if (character->work_698 != 0 || (uint32_t)selector - 1u < 5u) return 1;
     if (item_slot > 7) item_slot = inventory_physical_slot(item_slot, character->inventory_page);
     if (cg_character_pool_inventory_item(connection->character_pool, character->number, 0, item_slot) == NULL) return 1;
@@ -11123,8 +11237,7 @@ static int receive_gold_drop(cg_login_network *network, int slot, char *packet, 
     y = cg_protocol_integer_decode(count > 2 ? parts[2] : NULL);
     amount = cg_protocol_integer_decode(count > 3 ? parts[3] : NULL);
     free(parts);
-    if (actions == NULL || actions->verify_position == NULL) return 0;
-    actions->verify_position(actions->position_context, character, x, y);
+    if (actions == NULL || !verify_drop_position(network, connection, character, x, y, current_time)) return 0;
     if (character->work_698 != 0 || (character->state.data_flags & 1u) != 0) return 1;
     if (actions->gold_drop == NULL || actions->status == NULL ||
         (actions->gold_drop->object_updated == NULL &&
@@ -11862,8 +11975,7 @@ static int receive_pickup(cg_login_network *network, int slot, char *packet, uin
     y = cg_protocol_integer_decode(count > 2 ? parts[2] : NULL);
     direction = cg_protocol_integer_decode(count > 3 ? parts[3] : NULL);
     free(parts);
-    if (actions == NULL || actions->verify_position == NULL) return 0;
-    actions->verify_position(actions->position_context, character, x, y);
+    if (actions == NULL || !verify_drop_position(network, connection, character, x, y, current_time)) return 0;
     if (character->work_698 != 0) return 1;
     if (direction != character->state.integers[7]) {
         if ((actions->pickup == NULL || actions->pickup->turned == NULL) &&
@@ -21595,9 +21707,7 @@ static void mine_master_tick(cg_login_network *network, cg_character_pool *pool,
     }
     memcpy(npc->npc_mine_owner, marker->item.strings[2], sizeof(npc->npc_mine_owner));
     npc->npc_mine_owner[sizeof(npc->npc_mine_owner) - 1] = '\0';
-    messages = network->inventory_actions == NULL || network->inventory_actions->state == NULL ||
-               network->inventory_actions->state->inventory == NULL ? NULL :
-               network->inventory_actions->state->inventory->messages;
+    messages = network->macro_messages;
     if (messages != NULL && config->mode >= 0 && config->mode < 3) {
         snprintf(npc->npc_mine_name, sizeof(npc->npc_mine_name),
             cg_localized_message_get(messages, 846), npc->npc_mine_owner,

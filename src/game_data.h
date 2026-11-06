@@ -145,5 +145,10 @@ cg_map_result cg_game_data_load(const cg_game_data_paths *paths,
                                  cg_encounter_dungeon_lookup lookup, void *context,
                                  cg_game_data **out);
 void cg_game_data_free(cg_game_data *data);
+/* Transfers messages on success only; NULL loads the configured startup messages. */
+cg_map_result cg_game_data_load_startup(const cg_game_data_paths *paths,
+                                         const cg_game_data_limits *limits,
+                                         cg_encounter_dungeon_lookup lookup, void *context,
+                                         cg_localized_messages *messages, cg_game_data **out);
 
 #endif

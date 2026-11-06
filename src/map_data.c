@@ -124,11 +124,14 @@ static int generate_queued_dungeon(void *user, const cg_dungeon_config *config)
 {
     cg_dungeon_generation_job *job = user;
     cg_dungeon_floor_context *context = &job->workspace->context;
+    const unsigned char *name = job->base_name;
+
+    if (name[0] == '\0') name = (const unsigned char *)config->text[0];
 
     context->map = NULL;
     job->result = cg_map_data_generate_ordinary(job->data, job->slots, job->slot_count,
                       job->entries, job->count, job->boxes, config, job->counter, job->workspace,
-                      job->base_name, job->debug, job->hooks, job->user, job->now,
+                      name, job->debug, job->hooks, job->user, job->now,
                       &job->generated, &job->registered, &job->box_registered);
     return job->generated;
 }

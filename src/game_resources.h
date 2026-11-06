@@ -26,6 +26,7 @@ typedef struct {
     size_t capacity;
     uint32_t floor_seeds[2];
     uint32_t shuffle_seeds[2];
+    /* Empty selects each dungeon configuration's own name. */
     const unsigned char *base_name;
     int debug;
     cg_dungeon_generation_hooks hooks[2];
@@ -80,6 +81,10 @@ typedef struct {
 /* Paths/limits provide caller defaults; file overrides are applied before loading.
    Random callback state remains borrowed. No listeners, threads or databases are started. */
 int cg_game_resources_create(const cg_game_resources_context *context, cg_game_resources **out);
+/* Configurations and messages transfer on success only. Paths/limits and random state stay borrowed. */
+int cg_game_resources_create_loaded(const cg_game_resources_context *context,
+                                       cg_primary_config *primary, cg_setup_config *setup,
+                                       cg_localized_messages *messages, cg_game_resources **out);
 /* Opens separate connections to an existing database; NULL server_name uses setup gameservname.
    No schema or thread changes.
    Call before starting service workers. Failure leaves the resource container unchanged. */

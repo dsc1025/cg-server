@@ -3,10 +3,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-cg_map_result cg_game_data_load(const cg_game_data_paths *paths,
+cg_map_result cg_game_data_load_startup(const cg_game_data_paths *paths,
                                  const cg_game_data_limits *limits,
                                  cg_encounter_dungeon_lookup lookup, void *context,
-                                 cg_game_data **out)
+                                 cg_localized_messages *messages, cg_game_data **out)
 {
     cg_game_data *data;
     cg_map_result result;
@@ -40,7 +40,8 @@ cg_map_result cg_game_data_load(const cg_game_data_paths *paths,
         }
         memcpy(data->npc_event_directory, paths->npc_event_directory, length);
     }
-    result = cg_localized_messages_load_startup(paths->localized_messages,
+    data->localized_messages = messages;
+    result = messages != NULL ? CG_MAP_OK : cg_localized_messages_load_startup(paths->localized_messages,
                                         paths->localized_messages_encoding, &data->localized_messages);
     if (result != CG_MAP_OK) goto fail;
     if (!cg_protocol_compression_load(paths->compression_dictionary, &data->compression)) {
@@ -169,8 +170,17 @@ cg_map_result cg_game_data_load(const cg_game_data_paths *paths,
     return CG_MAP_OK;
 
 fail:
+    if (messages != NULL) data->localized_messages = NULL;
     cg_game_data_free(data);
     return result;
+}
+
+cg_map_result cg_game_data_load(const cg_game_data_paths *paths,
+                                 const cg_game_data_limits *limits,
+                                 cg_encounter_dungeon_lookup lookup, void *context,
+                                 cg_game_data **out)
+{
+    return cg_game_data_load_startup(paths, limits, lookup, context, NULL, out);
 }
 
 void cg_game_data_free(cg_game_data *data)
