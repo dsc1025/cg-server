@@ -6994,6 +6994,21 @@ int cg_character_pool_release_item(cg_character_pool *pool, int item_number)
     return cg_item_pool_release(pool->item_access.items, item_number);
 }
 
+int cg_character_pool_release_ground_item(cg_character_pool *pool, int object_number)
+{
+    const cg_map_object *object;
+    int number;
+
+    if (pool == NULL || pool->objects == NULL || pool->item_access.items == NULL) return 0;
+    object = cg_map_objects_get(pool->objects, object_number);
+    if (object == NULL || object->fields[0] != 2) return 0;
+    number = object->fields[1];
+    if (cg_item_pool_get(pool->item_access.items, number) == NULL ||
+        cg_item_pool_object(pool->item_access.items, number) != object_number) return 0;
+    return cg_map_objects_remove(pool->objects, object_number) &&
+               cg_character_pool_release_item(pool, number);
+}
+
 int cg_character_pool_detach_inventory(cg_character_pool *pool, int number, int slot,
                                         cg_character_inventory_entry *out)
 {

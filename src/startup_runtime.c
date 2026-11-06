@@ -1128,8 +1128,8 @@ int cg_startup_run(int argc, char *const argv[])
         if (sigaction(signals[installed], &handler, &previous[installed]) != 0) goto done;
     }
     context.paths.compression_dictionary = "dict_s2c.txt";
-    context.paths.login_points_encoding = "CP936";
-    context.paths.skills.passive_encoding = "CP936";
+    context.paths.login_points_encoding = "UTF-8";
+    context.paths.skills.passive_encoding = "UTF-8";
     context.paths.enemies.styles_encoding = "CP936";
     context.buffer_capacity = 0x8000;
     context.queue_capacity = (size_t)database_queue + (size_t)authentication_queue;

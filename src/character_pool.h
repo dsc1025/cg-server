@@ -2071,6 +2071,7 @@ int cg_character_pool_consume_recipe(cg_character_pool *pool, int number, const 
                                     const int materials[], const int slots[], size_t count,
                                     const cg_character_recipe_consumption_context *context);
 int cg_character_pool_release_item(cg_character_pool *pool, int item_number);
+int cg_character_pool_release_ground_item(cg_character_pool *pool, int object_number);
 int cg_character_pool_move_house_object(cg_character_pool *pool, int object_number, int floor, int x, int y);
 const cg_character_pet_slot *cg_character_pool_house_pet_for_save(const cg_character_pool *pool,
                                       const cg_map_object *object, const char *cdkey);

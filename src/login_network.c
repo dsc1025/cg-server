@@ -21487,7 +21487,7 @@ int cg_login_network_cleanup_dungeon_items(cg_login_dungeon_npc_context *binding
                                              const cg_dungeon_runtime_entry *entry,
                                              cg_item_box_runtime *boxes)
 {
-    cg_map_objects *objects;
+    const cg_map_objects *objects;
     cg_item_pool *items;
     size_t capacity;
 
@@ -21518,7 +21518,7 @@ int cg_login_network_cleanup_dungeon_items(cg_login_dungeon_npc_context *binding
         if (item->item.fields[3] == 27) {
             cg_item_box_runtime_remove(boxes, 1, entry->second);
         }
-        if (!cg_map_objects_remove(objects, (int)i) || !cg_character_pool_release_item(binding->pool, number)) {
+        if (!cg_character_pool_release_ground_item(binding->pool, (int)i)) {
             unlock_dungeon_npcs(binding);
             return 0;
         }
@@ -21531,7 +21531,7 @@ int cg_login_network_cleanup_dungeon_pets(cg_login_dungeon_npc_context *binding,
                                             const cg_dungeon_runtime_entry *entry)
 {
     cg_login_network *network;
-    cg_map_objects *objects;
+    const cg_map_objects *objects;
     size_t capacity;
 
     if (binding == NULL || binding->network == NULL || binding->network->world == NULL ||
