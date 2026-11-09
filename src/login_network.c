@@ -295,7 +295,14 @@ static int flush_connection(cg_login_network *network, cg_login_connection *conn
     size_t sent = 0;
     int result;
 
-    if (length != 0) {
+    if (length != 0 && connection->client_wire.active) {
+        if (!cg_protocol_client_wire_queue(&connection->client_wire, wire, data, length)) return -1;
+        if (connection->session.authorized && !connection->client_wire.auth_reply_queued) {
+            connection->client_wire.preauth_bytes = connection->input.used;
+            connection->client_wire.auth_reply_queued = 1;
+        }
+        connection->output.used = 0;
+    } else if (length != 0) {
         size_t needed;
 
         if (connection->compression_state == 1 && length >= 64) {
@@ -13218,7 +13225,17 @@ static int login_network_step(cg_login_network *network, int draining)
             mark_connection_drop(connection);
             goto disconnected;
         }
-        if (connection->compression_state == 0 && connection->input.used != 0) {
+        if ((int)slot != network->upstream_slot && !connection->client_wire.active &&
+            connection->compression_state == 0 && connection->input.used != 0) {
+            unsigned char first = connection->input.data[0];
+
+            if (first != 0 && (first & 7u) == 0) {
+                if (connection->input.used < 2) goto flush_output;
+                if (connection->input.data[1] == 0) connection->client_wire.active = 1;
+            }
+        }
+        if (!connection->client_wire.active &&
+            connection->compression_state == 0 && connection->input.used != 0) {
             static const unsigned char header[] = "XCNY \n";
             size_t size = connection->input.used < 6 ? connection->input.used : 6;
 
@@ -13231,7 +13248,10 @@ static int login_network_step(cg_login_network *network, int draining)
                 connection->compression_state = 1;
             } else goto flush_output;
         }
-        result = cg_protocol_stream_next(&connection->input, packet, sizeof(packet), &length);
+        result = connection->client_wire.active ?
+            cg_protocol_client_wire_next(&connection->client_wire, &connection->input,
+                packet, sizeof(packet), &length) :
+            cg_protocol_stream_next(&connection->input, packet, sizeof(packet), &length);
         if (result < 0) goto disconnected;
         if (result > 0 && packet[0] != '\n' &&
             !(packet[0] == '\r' && packet[1] == '\n')) {
@@ -13688,6 +13708,7 @@ static int receive_warp_event(cg_login_network *network, int slot, const char *p
     size_t count;
     size_t length;
     unsigned direction;
+    int event;
     int x;
     int y;
     int handled = 0;
@@ -13697,12 +13718,15 @@ static int receive_warp_event(cg_login_network *network, int slot, const char *p
     length = strlen(packet);
     if (length >= sizeof(copy)) return -1;
     memcpy(copy, packet, length + 1);
-    if (!cg_protocol_fields_split(copy, parts, sizeof(parts) / sizeof(parts[0]), &count) ||
-        count != 6 || cg_protocol_integer_decode(parts[1]) != 3) return -1;
+    if (!cg_protocol_fields_split(copy, parts, sizeof(parts) / sizeof(parts[0]), &count) || count != 6) return -1;
+    event = cg_protocol_integer_decode(parts[1]);
+    if (event != 3 && event != 10) return -1;
     owner = item_target_character(network, slot);
     if (owner == NULL) return 1;
+    if (event == 10 && owner->state.integers[3] == 3) return -1;
     if (!party_verify_position(network, slot, owner, cg_protocol_integer_decode(parts[3]),
                                 cg_protocol_integer_decode(parts[4]), current_time)) return 0;
+    if (event == 10) owner->work_78c[0] = '\0';
     direction = (unsigned)cg_protocol_integer_decode(parts[5]);
     x = owner->state.integers[5];
     y = owner->state.integers[6];
@@ -13714,9 +13738,16 @@ static int receive_warp_event(cg_login_network *network, int slot, const char *p
     object = cg_map_objects_first(network->world->objects, (unsigned)owner->state.integers[3],
                                     owner->state.integers[4], x, y);
     while (object != NULL) {
-        const cg_character_runtime *npc = object->fields[0] == 1 ?
+        const cg_character_runtime *npc = event == 3 && object->fields[0] == 1 ?
                                             cg_character_pool_get(pool, object->fields[1]) : NULL;
 
+        if (event == 10 && object->fields[0] == 4) {
+            cg_npc_warp_config warp = {0};
+
+            for (size_t i = 0; i < 4; ++i) warp.fields[i] = object->fields[6 + i];
+            handled = cg_login_network_execute_warp(network, slot, &warp) == 1;
+            break;
+        }
         if (npc != NULL && npc->npc_definition != NULL && npc->map_object == object->number &&
             npc->state.integers[0] == 7 && npc->state.integers[9] == 3) {
             handled = cg_login_network_execute_warp(network, slot, &npc->npc_warp) == 1;
@@ -21505,9 +21536,16 @@ int cg_login_network_cleanup_dungeon_items(cg_login_dungeon_npc_context *binding
         const cg_character_inventory_entry *item;
         int number;
 
-        if (object == NULL || object->fields[0] != 2 || object->fields[2] != 1) continue;
+        if (object == NULL || (object->fields[0] != 2 && object->fields[0] != 3) || object->fields[2] != 1) continue;
         map = cg_map_registry_find(binding->data->maps->maps, 1, object->fields[5]);
         if (map == NULL || map->dungeon_config_id != entry->first || map->sequence != entry->second) continue;
+        if (object->fields[0] == 3) {
+            if (!cg_character_pool_release_ground_gold(binding->pool, (int)i)) {
+                unlock_dungeon_npcs(binding);
+                return 0;
+            }
+            continue;
+        }
         number = object->fields[1];
         item = cg_item_pool_get(items, number);
         if (item == NULL || cg_item_pool_object(items, number) != (int)i) {

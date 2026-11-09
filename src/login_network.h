@@ -95,6 +95,7 @@ typedef struct {
     cg_protocol_stream input;
     cg_protocol_stream output;
     cg_protocol_stream wire_output;
+    cg_protocol_client_wire client_wire;
     char motions[4096];
     size_t motion_size;
     char removals[4096];

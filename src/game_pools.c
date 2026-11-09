@@ -268,6 +268,17 @@ int cg_game_pools_create(const cg_setup_config *config, const cg_primary_config 
         cg_game_pools_free(pools);
         return 0;
     }
+    if (data->maps->warps != NULL) {
+        const cg_map_warps *warps = data->maps->warps;
+
+        for (size_t i = 0; i < warps->count; ++i) {
+            const cg_map_warp *warp = warps->entries + i;
+            int fields[12] = {4, 0, 0, warp->source_x, warp->source_y, warp->source_floor,
+                              0, warp->destination_floor, warp->destination_x, warp->destination_y};
+
+            if (!warp->dynamic) cg_map_objects_add(pools->objects, fields);
+        }
+    }
     pools->world.maps = data->maps->maps;
     pools->world.objects = pools->objects;
     pools->world.character_event = cg_character_pool_npc_event;

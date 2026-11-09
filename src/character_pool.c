@@ -7009,6 +7009,15 @@ int cg_character_pool_release_ground_item(cg_character_pool *pool, int object_nu
                cg_character_pool_release_item(pool, number);
 }
 
+int cg_character_pool_release_ground_gold(cg_character_pool *pool, int object_number)
+{
+    const cg_map_object *object;
+
+    if (pool == NULL || pool->objects == NULL) return 0;
+    object = cg_map_objects_get(pool->objects, object_number);
+    return object != NULL && object->fields[0] == 3 && cg_map_objects_remove(pool->objects, object_number);
+}
+
 int cg_character_pool_detach_inventory(cg_character_pool *pool, int number, int slot,
                                         cg_character_inventory_entry *out)
 {
