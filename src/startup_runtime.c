@@ -843,6 +843,9 @@ static int bind_world(startup_runtime *runtime)
     runtime->item_expiry_binding.messages = resources->data->localized_messages;
     runtime->item_expiry_binding.audit = inventory_expiry_audit;
     if (!cg_login_network_prepare_item_expiry(&runtime->item_expiry_binding, &runtime->item_expiry)) return 0;
+    queue.context = &resources->network;
+    queue.projected = cg_login_network_character_projected;
+    queue.correct_position = cg_login_network_character_position;
     queue.item_expiry = &runtime->item_expiry;
     queue.player_step = &step;
     walk.queue = &queue;

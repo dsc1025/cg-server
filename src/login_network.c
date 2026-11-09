@@ -13692,6 +13692,19 @@ static int party_verify_position(cg_login_network *network, int slot, cg_charact
     return 0;
 }
 
+static int split_map_event_packet(const char *packet, char *copy, size_t capacity, char *parts[8])
+{
+    size_t length = strlen(packet);
+    size_t count;
+    size_t i;
+
+    if (length >= capacity) return 0;
+    memcpy(copy, packet, length + 1);
+    for (i = 0; i < length; ++i) if (copy[i] == '\x17') copy[i] = ' ';
+    return cg_protocol_fields_split(copy, parts, 8, &count) &&
+            (count == 6 || (count == 7 && parts[6][0] == '\0'));
+}
+
 static int receive_warp_event(cg_login_network *network, int slot, const char *packet,
                                 const int32_t current_time[2])
 {
@@ -13702,10 +13715,9 @@ static int receive_warp_event(cg_login_network *network, int slot, const char *p
     cg_character_runtime *owner;
     cg_character_pool *pool;
     const cg_map_object *object;
-    char *parts[7];
+    char *parts[8];
     char copy[128];
     char reply[128];
-    size_t count;
     size_t length;
     unsigned direction;
     int event;
@@ -13715,10 +13727,7 @@ static int receive_warp_event(cg_login_network *network, int slot, const char *p
 
     if (network->world == NULL || network->world->objects == NULL ||
         strncmp(packet, "pg", 2) != 0 || (packet[2] != ' ' && packet[2] != '\x17')) return -1;
-    length = strlen(packet);
-    if (length >= sizeof(copy)) return -1;
-    memcpy(copy, packet, length + 1);
-    if (!cg_protocol_fields_split(copy, parts, sizeof(parts) / sizeof(parts[0]), &count) || count != 6) return -1;
+    if (!split_map_event_packet(packet, copy, sizeof(copy), parts)) return -1;
     event = cg_protocol_integer_decode(parts[1]);
     if (event != 3 && event != 10) return -1;
     owner = item_target_character(network, slot);
@@ -13770,10 +13779,9 @@ static int receive_house_event(cg_login_network *network, int slot, const char *
     cg_login_connection *connection = network->connections + slot;
     cg_character_runtime *owner;
     const cg_house_room *room;
-    char *parts[7];
+    char *parts[8];
     char copy[128];
     char reply[128];
-    size_t count;
     size_t length;
     int event;
     unsigned direction;
@@ -13789,10 +13797,7 @@ static int receive_house_event(cg_login_network *network, int slot, const char *
 
     if (network->house_rooms == NULL || network->world == NULL || network->world->objects == NULL ||
         strncmp(packet, "pg", 2) != 0 || (packet[2] != ' ' && packet[2] != '\x17')) return -1;
-    length = strlen(packet);
-    if (length >= sizeof(copy)) return -1;
-    memcpy(copy, packet, length + 1);
-    if (!cg_protocol_fields_split(copy, parts, sizeof(parts) / sizeof(parts[0]), &count) || count != 6) return -1;
+    if (!split_map_event_packet(packet, copy, sizeof(copy), parts)) return -1;
     event = cg_protocol_integer_decode(parts[1]);
     owner = item_target_character(network, slot);
     if (event != 11 && (event != 10 || owner == NULL || owner->state.integers[3] != 3)) return -1;
