@@ -156,7 +156,7 @@ int cg_login_service_complete(cg_login_session *session, int slot, const cg_logi
                 emit(context, slot, packet, length);
     }
     if (job->kind == CG_LOGIN_JOB_AUTH) {
-        if (!cg_login_session_auth_complete(session, job->serial, job->result, 0, &reply)) return 0;
+        if (!cg_login_session_auth_complete(session, job->serial, job->result, -1, &reply)) return 0;
         return send_reply(slot, 1, &reply, emit, context);
     }
     if (job->kind == CG_LOGIN_JOB_LIST) {

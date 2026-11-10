@@ -344,7 +344,7 @@ dbport=3306
 dbusername=root
 dbpassword=1127
 dbdatabasename=cg_verify_utf8mb4_20261110
-dbcharset=utf8mb4
+dbcharset=big5
 topdir=.
 
 port=19032
