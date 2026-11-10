@@ -219,12 +219,35 @@ int cg_enemy_base_find_index(const cg_enemy_base_table *table, int id)
     return -1;
 }
 
+static void copy_instance_label(char *out, size_t size, const char *label)
+{
+    size_t length = strlen(label);
+
+    if (length >= size) {
+        const char *parameters = strchr(label, '|');
+        size_t parameter_length = parameters == NULL ? 0 : strlen(parameters);
+
+        length = size - 1;
+        if (parameter_length < size) length -= parameter_length;
+        while (((unsigned char)label[length] & 0xc0u) == 0x80u) --length;
+        if (parameter_length != 0 && parameter_length < size) {
+            memcpy(out, label, length);
+            memcpy(out + length, parameters, parameter_length + 1);
+            return;
+        }
+    }
+    memcpy(out, label, length);
+    out[length] = '\0';
+}
+
 cg_map_result cg_enemy_load(const char *path, const cg_enemy_base_table *bases,
                             cg_enemy_table **out)
 {
     char line[256];
     cg_enemy_table *table;
     size_t capacity = 0;
+    cg_map_result result;
+    int utf8;
     FILE *file;
 
     if (path == NULL || bases == NULL || out == NULL) {
@@ -233,6 +256,11 @@ cg_map_result cg_enemy_load(const char *path, const cg_enemy_base_table *bases,
     file = fopen(path, "rb");
     if (file == NULL) {
         return CG_MAP_IO_ERROR;
+    }
+    result = cg_resource_text_detect_utf8(file, &utf8);
+    if (result != CG_MAP_OK) {
+        fclose(file);
+        return result;
     }
     table = calloc(1, sizeof(*table));
     if (table == NULL) {
@@ -251,7 +279,9 @@ cg_map_result cg_enemy_load(const char *path, const cg_enemy_base_table *bases,
         field = prepare_line(line);
         for (i = 0; i < 48 && field != NULL; ++i) {
             char *next = next_field(field);
-            if (i < 2) {
+            if (i == 0 && utf8) {
+                copy_instance_label(enemy.names[i], sizeof(enemy.names[i]), field);
+            } else if (i < 2) {
                 copy_text(enemy.names[i], sizeof(enemy.names[i]), field, next != NULL);
             } else {
                 enemy.fields[i - 2] = atoi(field);
