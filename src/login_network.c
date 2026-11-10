@@ -25960,10 +25960,13 @@ static int receive_npc_window(cg_login_network *network, int slot, const char *p
     if (network->npc_messages == NULL || network->world == NULL ||
         network->world->objects == NULL || strncmp(packet, "xD", 2) != 0 ||
         (packet[2] != ' ' && packet[2] != '\x17')) return -1;
-    length = strlen(packet) + 1;
-    copy = malloc(length);
+    length = strlen(packet);
+    while (length > 0 && (packet[length - 1] == ' ' || packet[length - 1] == '\x17' ||
+                          packet[length - 1] == '\r' || packet[length - 1] == '\n')) --length;
+    copy = malloc(length + 1);
     if (copy == NULL) return 0;
     memcpy(copy, packet, length);
+    copy[length] = '\0';
     if (!cg_protocol_fields_split(copy, parts, sizeof(parts) / sizeof(parts[0]), &count) || count < 6) goto done;
     sequence = cg_protocol_integer_decode(parts[3]);
     if (sequence != 0 && sequence != 326 && sequence != 333 && sequence != 334 && sequence != 335) goto done;

@@ -107,22 +107,25 @@ static int split_fields(char *text, char **fields, size_t capacity,
 {
     size_t required;
     size_t used = 0;
+    char *end;
     char *cursor;
 
     if (text == NULL || fields == NULL || count == NULL) return 0;
-    required = *text == '\0' ? 0 : 1;
-    for (cursor = text; *cursor != '\0'; ++cursor) {
+    end = text + strcspn(text, "\r\n");
+    required = end == text ? 0 : 1;
+    for (cursor = text; cursor < end; ++cursor) {
         if (*cursor == ' ' || (client && (unsigned char)*cursor == 0x17)) ++required;
     }
     if (required >= capacity) return 0;
-    if (*text != '\0') fields[used++] = text;
-    for (cursor = text; *cursor != '\0'; ++cursor) {
-        if (*cursor == ' ' || (client && (unsigned char)*cursor == 0x17)) fields[used++] = cursor + 1;
+    if (end != text) fields[used++] = text;
+    for (cursor = text; cursor < end; ++cursor) {
+        if (*cursor == ' ' || (client && (unsigned char)*cursor == 0x17)) {
+            *cursor = '\0';
+            fields[used++] = cursor + 1;
+        }
     }
+    *end = '\0';
     fields[used] = NULL;
-    for (cursor = text; *cursor != '\0'; ++cursor) {
-        if (*cursor == ' ' || *cursor == '\n' || *cursor == '\r') *cursor = '\0';
-    }
     *count = used;
     return 1;
 }
