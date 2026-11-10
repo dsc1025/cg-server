@@ -1,4 +1,5 @@
 #include "skill_data.h"
+#include "resource_text.h"
 
 #include <limits.h>
 #include <stdio.h>
@@ -32,9 +33,13 @@ static void copy_name(unsigned char name[64], const char *text)
 cg_map_result cg_skill_load(const char *path, size_t job_capacity, cg_skill_table **out)
 {
     char line[256];
+    char converted[sizeof(line)];
     cg_skill_record pending;
     cg_skill_table *table;
+    cg_map_result result;
+    iconv_t converter;
     size_t capacity = 0;
+    size_t line_number = 0;
     FILE *file;
 
     if (path == NULL || out == NULL ||
@@ -46,14 +51,24 @@ cg_map_result cg_skill_load(const char *path, size_t job_capacity, cg_skill_tabl
         fclose(file);
         return CG_MAP_NO_MEMORY;
     }
+    result = cg_resource_text_open(file, &converter);
+    if (result != CG_MAP_OK) goto failed;
     table->job_capacity = job_capacity;
     initialize_record(&pending);
     while (fgets(line, sizeof(line), file) != NULL) {
-        char *field = line;
+        char *field;
         size_t i;
 
+        ++line_number;
         if (line[0] == '#' || line[0] == '\n') continue;
-        line[strcspn(line, "\r\n")] = '\0';
+        if (converter != (iconv_t)-1 &&
+            !cg_resource_text_convert(converter, line, converted, sizeof(converted))) {
+            fprintf(stderr, "%s:%zu: skill row cannot be converted to CP950\n", path, line_number);
+            result = CG_MAP_INVALID_FORMAT;
+            goto failed;
+        }
+        field = converter == (iconv_t)-1 ? line : converted;
+        field[strcspn(field, "\r\n")] = '\0';
         for (i = 0; i < 19 && field != NULL; ++i) {
             char *next = strchr(field, '\t');
 
@@ -86,18 +101,21 @@ cg_map_result cg_skill_load(const char *path, size_t job_capacity, cg_skill_tabl
         initialize_record(&pending);
     }
     if (ferror(file)) {
-        fclose(file);
-        cg_skill_free(table);
-        return CG_MAP_IO_ERROR;
+        result = CG_MAP_IO_ERROR;
+        goto failed;
     }
+    if (converter != (iconv_t)-1) iconv_close(converter);
     fclose(file);
     *out = table;
     return CG_MAP_OK;
 
 no_memory:
+    result = CG_MAP_NO_MEMORY;
+failed:
+    if (converter != (iconv_t)-1) iconv_close(converter);
     fclose(file);
     cg_skill_free(table);
-    return CG_MAP_NO_MEMORY;
+    return result;
 }
 
 cg_map_result cg_skill_load_job_values(const char *path, cg_skill_table *table)

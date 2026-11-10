@@ -1,4 +1,5 @@
 #include "enemy_data.h"
+#include "resource_text.h"
 #include "yaml_data.h"
 
 #include <limits.h>
@@ -74,9 +75,13 @@ static void reset_base(cg_enemy_base *base)
 cg_map_result cg_enemy_base_load(const char *path, cg_enemy_base_table **out)
 {
     char line[256];
+    char converted[sizeof(line)];
     cg_enemy_base pending;
     cg_enemy_base_table *table;
+    cg_map_result result;
+    iconv_t converter;
     size_t capacity = 0;
+    size_t line_number = 0;
     FILE *file;
 
     if (path == NULL || out == NULL) {
@@ -91,16 +96,25 @@ cg_map_result cg_enemy_base_load(const char *path, cg_enemy_base_table **out)
         fclose(file);
         return CG_MAP_NO_MEMORY;
     }
+    result = cg_resource_text_open(file, &converter);
+    if (result != CG_MAP_OK) goto failed;
     reset_base(&pending);
     while (fgets(line, sizeof(line), file) != NULL) {
         char *field;
         char *next;
         size_t i;
 
+        ++line_number;
         if (line[0] == '#' || line[0] == '\n') {
             continue;
         }
-        field = prepare_line(line);
+        if (converter != (iconv_t)-1 &&
+            !cg_resource_text_convert(converter, line, converted, sizeof(converted))) {
+            fprintf(stderr, "%s:%zu: enemy base row cannot be converted to CP950\n", path, line_number);
+            result = CG_MAP_INVALID_FORMAT;
+            goto failed;
+        }
+        field = prepare_line(converter == (iconv_t)-1 ? line : converted);
         next = next_field(field);
         copy_text(pending.name, sizeof(pending.name), field, next != NULL);
         field = next;
@@ -120,9 +134,8 @@ cg_map_result cg_enemy_base_load(const char *path, cg_enemy_base_table **out)
         if (table->count == capacity) {
             void *entries = table->entries;
             if (!grow(&entries, &capacity, sizeof(*table->entries))) {
-                fclose(file);
-                cg_enemy_base_free(table);
-                return CG_MAP_NO_MEMORY;
+                result = CG_MAP_NO_MEMORY;
+                goto failed;
             }
             table->entries = entries;
         }
@@ -130,13 +143,19 @@ cg_map_result cg_enemy_base_load(const char *path, cg_enemy_base_table **out)
         reset_base(&pending);
     }
     if (ferror(file)) {
-        fclose(file);
-        cg_enemy_base_free(table);
-        return CG_MAP_IO_ERROR;
+        result = CG_MAP_IO_ERROR;
+        goto failed;
     }
+    if (converter != (iconv_t)-1) iconv_close(converter);
     fclose(file);
     *out = table;
     return CG_MAP_OK;
+
+failed:
+    if (converter != (iconv_t)-1) iconv_close(converter);
+    fclose(file);
+    cg_enemy_base_free(table);
+    return result;
 }
 
 cg_map_result cg_enemy_base_load_styles(const char *path, const char *encoding,
