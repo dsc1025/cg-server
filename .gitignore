@@ -1,5 +1,6 @@
 .DS_Store
 .vscode
 agents.md
-data
+map
+npc
 store

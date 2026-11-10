@@ -1,6 +1,7 @@
 #include "item_template.h"
 
 #include <ctype.h>
+#include <iconv.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -211,13 +212,28 @@ static int parse_template(char *line, cg_item_template *item, int *raw_id)
     return 1;
 }
 
+static int convert_line(iconv_t converter, char *input, char *output, size_t capacity)
+{
+    size_t remaining = strlen(input);
+    size_t available = capacity - 1;
+
+    if (iconv(converter, &input, &remaining, &output, &available) == (size_t)-1) return 0;
+    *output = '\0';
+    return 1;
+}
+
 cg_map_result cg_item_template_load(const char *path, cg_item_template_table **out)
 {
     char line[512];
+    char converted[sizeof(line)];
     size_t capacity = 0;
+    size_t line_number = 0;
     int max_id = 0;
     int scanned = 0;
     int threshold;
+    int utf8 = 1;
+    cg_map_result result;
+    iconv_t converter;
     cg_item_template_table *table;
     FILE *file;
 
@@ -233,6 +249,12 @@ cg_map_result cg_item_template_load(const char *path, cg_item_template_table **o
         fclose(file);
         return CG_MAP_NO_MEMORY;
     }
+    converter = iconv_open("UTF-8", "UTF-8");
+    if (converter == (iconv_t)-1) {
+        fclose(file);
+        cg_item_template_free(table);
+        return CG_MAP_IO_ERROR;
+    }
     while (fgets(line, sizeof(line), file) != NULL) {
         char *field = line;
         char *end;
@@ -240,6 +262,7 @@ cg_map_result cg_item_template_load(const char *path, cg_item_template_table **o
         int id;
 
         if (line[0] == '#' || line[0] == '\n') continue;
+        if (utf8 && !convert_line(converter, line, converted, sizeof(converted))) utf8 = 0;
         line[strcspn(line, "\r\n")] = '\0';
         for (i = 0; i < 11; ++i) {
             field = strchr(field, '\t');
@@ -252,12 +275,14 @@ cg_map_result cg_item_template_load(const char *path, cg_item_template_table **o
         id = bounded_value(field);
         if (id > max_id) max_id = id;
         if (scanned == INT_MAX) {
+            iconv_close(converter);
             fclose(file);
             cg_item_template_free(table);
             return CG_MAP_INVALID_FORMAT;
         }
         ++scanned;
     }
+    iconv_close(converter);
     if (ferror(file)) {
         fclose(file);
         cg_item_template_free(table);
@@ -276,16 +301,30 @@ cg_map_result cg_item_template_load(const char *path, cg_item_template_table **o
         cg_item_template_free(table);
         return CG_MAP_IO_ERROR;
     }
+    converter = (iconv_t)-1;
+    if (utf8) {
+        converter = iconv_open("CP950", "UTF-8");
+        if (converter == (iconv_t)-1) {
+            result = CG_MAP_IO_ERROR;
+            goto failed;
+        }
+    }
     while (fgets(line, sizeof(line), file) != NULL) {
         cg_item_template item;
         int raw_id;
         int valid;
 
+        ++line_number;
         if (line[0] == '#' || line[0] == '\n') {
             continue;
         }
         raw_id = 0;
-        valid = parse_template(line, &item, &raw_id);
+        if (utf8 && !convert_line(converter, line, converted, sizeof(converted))) {
+            fprintf(stderr, "%s:%zu: item row cannot be converted to CP950\n", path, line_number);
+            result = CG_MAP_INVALID_FORMAT;
+            goto failed;
+        }
+        valid = parse_template(utf8 ? converted : line, &item, &raw_id);
         if (!valid || raw_id < 0 || cg_item_template_find(table, raw_id) != NULL) {
             continue;
         }
@@ -294,16 +333,14 @@ cg_map_result cg_item_template_load(const char *path, cg_item_template_table **o
             size_t new_capacity;
 
             if (capacity > SIZE_MAX / 2 / sizeof(*entries)) {
-                fclose(file);
-                cg_item_template_free(table);
-                return CG_MAP_NO_MEMORY;
+                result = CG_MAP_NO_MEMORY;
+                goto failed;
             }
             new_capacity = capacity == 0 ? 64 : capacity * 2;
             entries = realloc(table->entries, new_capacity * sizeof(*entries));
             if (entries == NULL) {
-                fclose(file);
-                cg_item_template_free(table);
-                return CG_MAP_NO_MEMORY;
+                result = CG_MAP_NO_MEMORY;
+                goto failed;
             }
             table->entries = entries;
             capacity = new_capacity;
@@ -311,13 +348,19 @@ cg_map_result cg_item_template_load(const char *path, cg_item_template_table **o
         table->entries[table->count++] = item;
     }
     if (ferror(file)) {
-        fclose(file);
-        cg_item_template_free(table);
-        return CG_MAP_IO_ERROR;
+        result = CG_MAP_IO_ERROR;
+        goto failed;
     }
+    if (converter != (iconv_t)-1) iconv_close(converter);
     fclose(file);
     *out = table;
     return CG_MAP_OK;
+
+failed:
+    if (converter != (iconv_t)-1) iconv_close(converter);
+    fclose(file);
+    cg_item_template_free(table);
+    return result;
 }
 
 void cg_item_template_free(cg_item_template_table *table)
