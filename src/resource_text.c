@@ -14,7 +14,7 @@ int cg_resource_text_convert(iconv_t converter, char *input, char *output, size_
 
 cg_map_result cg_resource_text_open(FILE *file, iconv_t *converter)
 {
-    char line[512];
+    char line[65536];
     char checked[sizeof(line)];
     iconv_t validator = iconv_open("UTF-8", "UTF-8");
     int utf8 = 1;

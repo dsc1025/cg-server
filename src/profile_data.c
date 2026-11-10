@@ -1,4 +1,5 @@
 #include "profile_data.h"
+#include "resource_text.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,7 +29,11 @@ cg_map_result cg_profile_load(const char *path, int version, cg_profile_table **
     char line[256];
     cg_profile_record pending = {0};
     cg_profile_table *table;
+    char converted[sizeof(line)];
     size_t capacity = 0;
+    size_t line_number = 0;
+    cg_map_result result;
+    iconv_t converter;
     FILE *file;
 
     if (path == NULL || out == NULL) return CG_MAP_INVALID_ARGUMENT;
@@ -40,13 +45,23 @@ cg_map_result cg_profile_load(const char *path, int version, cg_profile_table **
         return CG_MAP_NO_MEMORY;
     }
     table->version = version;
+    result = cg_resource_text_open(file, &converter);
+    if (result != CG_MAP_OK) goto failed;
     while (fgets(line, sizeof(line), file) != NULL) {
-        char *field = line;
+        char *field;
         size_t i;
 
+        ++line_number;
         if (line[0] == '#' || line[0] == '\n') continue;
-        line[strcspn(line, "\r\n")] = '\0';
-        if (line[0] == ' ') continue;
+        if (converter != (iconv_t)-1 &&
+            !cg_resource_text_convert(converter, line, converted, sizeof(converted))) {
+            fprintf(stderr, "%s:%zu: profile row cannot be converted to CP950\n", path, line_number);
+            result = CG_MAP_INVALID_FORMAT;
+            goto failed;
+        }
+        field = converter == (iconv_t)-1 ? line : converted;
+        field[strcspn(field, "\r\n")] = '\0';
+        if (field[0] == ' ') continue;
         for (i = 0; i < 3 && field != NULL; ++i) {
             char *next = strchr(field, '\t');
 
@@ -71,18 +86,21 @@ cg_map_result cg_profile_load(const char *path, int version, cg_profile_table **
         memset(&pending, 0, sizeof(pending));
     }
     if (ferror(file)) {
-        fclose(file);
-        cg_profile_free(table);
-        return CG_MAP_IO_ERROR;
+        result = CG_MAP_IO_ERROR;
+        goto failed;
     }
+    if (converter != (iconv_t)-1) iconv_close(converter);
     fclose(file);
     *out = table;
     return CG_MAP_OK;
 
 no_memory:
+    result = CG_MAP_NO_MEMORY;
+failed:
+    if (converter != (iconv_t)-1) iconv_close(converter);
     fclose(file);
     cg_profile_free(table);
-    return CG_MAP_NO_MEMORY;
+    return result;
 }
 
 cg_map_result cg_about_load(const char *path, int version, cg_profile_table **out)

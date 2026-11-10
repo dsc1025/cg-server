@@ -1,4 +1,5 @@
 #include "ship_data.h"
+#include "resource_text.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -55,7 +56,11 @@ cg_map_result cg_ship_load(const char *path, cg_ship_table **out)
 {
     char line[256];
     cg_ship_table *table;
+    char converted[sizeof(line)];
     size_t capacity = 0;
+    size_t line_number = 0;
+    cg_map_result result;
+    iconv_t converter;
     size_t max_group = 0;
     size_t i;
     FILE *file;
@@ -72,19 +77,29 @@ cg_map_result cg_ship_load(const char *path, cg_ship_table **out)
         fclose(file);
         return CG_MAP_NO_MEMORY;
     }
+    result = cg_resource_text_open(file, &converter);
+    if (result != CG_MAP_OK) goto failed;
     while (fgets(line, sizeof(line), file) != NULL) {
+        char *row;
         cg_ship entry = {0};
         size_t group;
         int extra;
 
+        ++line_number;
         if (line[0] == '#' || line[0] == '\n') {
             continue;
         }
-        extra = parse_record(line, entry.name, entry.fields, 34);
+        if (converter != (iconv_t)-1 &&
+            !cg_resource_text_convert(converter, line, converted, sizeof(converted))) {
+            fprintf(stderr, "%s:%zu: ship row cannot be converted to CP950\n", path, line_number);
+            result = CG_MAP_INVALID_FORMAT;
+            goto failed;
+        }
+        row = converter == (iconv_t)-1 ? line : converted;
+        extra = parse_record(row, entry.name, entry.fields, 34);
         if (entry.fields[0] < 0) {
-            fclose(file);
-            cg_ship_free(table);
-            return CG_MAP_INVALID_FORMAT;
+            result = CG_MAP_INVALID_FORMAT;
+            goto failed;
         }
         group = (size_t)entry.fields[0] / 1000;
         if (group > max_group) {
@@ -98,16 +113,14 @@ cg_map_result cg_ship_load(const char *path, cg_ship_table **out)
             size_t new_capacity;
 
             if (capacity > SIZE_MAX / 2 / sizeof(*entries)) {
-                fclose(file);
-                cg_ship_free(table);
-                return CG_MAP_NO_MEMORY;
+                result = CG_MAP_NO_MEMORY;
+                goto failed;
             }
             new_capacity = capacity == 0 ? 64 : capacity * 2;
             entries = realloc(table->entries, new_capacity * sizeof(*entries));
             if (entries == NULL) {
-                fclose(file);
-                cg_ship_free(table);
-                return CG_MAP_NO_MEMORY;
+                result = CG_MAP_NO_MEMORY;
+                goto failed;
             }
             table->entries = entries;
             capacity = new_capacity;
@@ -115,10 +128,10 @@ cg_map_result cg_ship_load(const char *path, cg_ship_table **out)
         table->entries[table->count++] = entry;
     }
     if (ferror(file)) {
-        fclose(file);
-        cg_ship_free(table);
-        return CG_MAP_IO_ERROR;
+        result = CG_MAP_IO_ERROR;
+        goto failed;
     }
+    if (converter != (iconv_t)-1) iconv_close(converter);
     fclose(file);
     if (table->count == 0 || max_group >= table->count) {
         cg_ship_free(table);
@@ -139,6 +152,12 @@ cg_map_result cg_ship_load(const char *path, cg_ship_table **out)
     }
     *out = table;
     return CG_MAP_OK;
+
+failed:
+    if (converter != (iconv_t)-1) iconv_close(converter);
+    fclose(file);
+    cg_ship_free(table);
+    return result;
 }
 
 void cg_ship_free(cg_ship_table *table)

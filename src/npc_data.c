@@ -1,4 +1,5 @@
 #include "npc_data.h"
+#include "resource_text.h"
 
 #include <limits.h>
 #include <stdio.h>
@@ -100,20 +101,29 @@ static cg_map_result count_records(FILE *file, size_t *count)
     return CG_MAP_OK;
 }
 
-static cg_map_result read_records(FILE *file, cg_npc_table *table,
+static cg_map_result read_records(FILE *file, const char *path, iconv_t converter, cg_npc_table *table,
                                     cg_encounter_dungeon_lookup lookup, void *context)
 {
     char line[65536];
+    char converted[sizeof(line)];
     unsigned char value[16384];
+    size_t line_number = 0;
 
     while (fgets(line, sizeof(line), file) != NULL) {
         cg_npc_record record = {0};
-        char *field = line;
+        char *field;
         size_t column;
         size_t length;
 
+        ++line_number;
         if (line[0] == '#' || line[0] == '\n') continue;
-        line[strcspn(line, "\r\n")] = '\0';
+        if (converter != (iconv_t)-1 &&
+            !cg_resource_text_convert(converter, line, converted, sizeof(converted))) {
+            fprintf(stderr, "%s:%zu: NPC row cannot be converted to CP950\n", path, line_number);
+            return CG_MAP_INVALID_FORMAT;
+        }
+        field = converter == (iconv_t)-1 ? line : converted;
+        field[strcspn(field, "\r\n")] = '\0';
         for (column = 0; column < 25 && field != NULL; ++column) {
             char *next = strchr(field, '\t');
 
@@ -160,6 +170,7 @@ cg_map_result cg_npc_load(const char *path, const char *stored_path, size_t rese
     FILE *file;
     FILE *stored = NULL;
     cg_map_result result;
+    iconv_t converter = (iconv_t)-1;
 
     if (path == NULL || out == NULL ||
         reserve_count > SIZE_MAX / sizeof(cg_npc_record)) return CG_MAP_INVALID_ARGUMENT;
@@ -185,12 +196,15 @@ cg_map_result cg_npc_load(const char *path, const char *stored_path, size_t rese
             goto done;
         }
     }
-    result = read_records(file, table, lookup, context);
+    result = cg_resource_text_open(file, &converter);
+    if (result != CG_MAP_OK) goto done;
+    result = read_records(file, path, converter, table, lookup, context);
     if (result != CG_MAP_OK) goto done;
     table->base_count = table->count;
-    if (stored != NULL) result = read_records(stored, table, lookup, context);
+    if (stored != NULL) result = read_records(stored, stored_path, (iconv_t)-1, table, lookup, context);
 
 done:
+    if (converter != (iconv_t)-1) iconv_close(converter);
     fclose(file);
     if (stored != NULL) fclose(stored);
     if (result != CG_MAP_OK) {

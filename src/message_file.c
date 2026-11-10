@@ -1,4 +1,5 @@
 #include "message_file.h"
+#include "resource_text.h"
 
 #include <limits.h>
 #include <stdio.h>
@@ -21,7 +22,11 @@ static size_t delimited_length(const char *text, size_t length)
 cg_map_result cg_message_file_load(const char *path, cg_message_file **out)
 {
     char line[2048];
+    char converted[sizeof(line)];
     size_t capacity = 0;
+    size_t line_number = 0;
+    cg_map_result result;
+    iconv_t converter;
     cg_message_file *messages;
     FILE *file;
 
@@ -37,23 +42,34 @@ cg_map_result cg_message_file_load(const char *path, cg_message_file **out)
         fclose(file);
         return CG_MAP_NO_MEMORY;
     }
+    result = cg_resource_text_open(file, &converter);
+    if (result != CG_MAP_OK) goto failed;
     while (fgets(line, sizeof(line), file) != NULL) {
+        char *row;
         char *text;
         char *end;
         char *copy;
         size_t length;
         long long id;
 
+        ++line_number;
         if (line[0] == '#' || line[0] == '\n') {
             continue;
         }
-        line[strcspn(line, "\r\n")] = '\0';
-        text = strchr(line, '\t');
+        if (converter != (iconv_t)-1 &&
+            !cg_resource_text_convert(converter, line, converted, sizeof(converted))) {
+            fprintf(stderr, "%s:%zu: message row cannot be converted to CP950\n", path, line_number);
+            result = CG_MAP_INVALID_FORMAT;
+            goto failed;
+        }
+        row = converter == (iconv_t)-1 ? line : converted;
+        row[strcspn(row, "\r\n")] = '\0';
+        text = strchr(row, '\t');
         if (text == NULL) {
             continue;
         }
         *text++ = '\0';
-        id = strtoll(line, NULL, 10);
+        id = strtoll(row, NULL, 10);
         if (id >= INT_MAX) {
             continue;
         }
@@ -65,9 +81,8 @@ cg_map_result cg_message_file_load(const char *path, cg_message_file **out)
         if (end != NULL) length = delimited_length(text, length);
         copy = malloc(length + 1);
         if (copy == NULL) {
-            fclose(file);
-            cg_message_file_free(messages);
-            return CG_MAP_NO_MEMORY;
+            result = CG_MAP_NO_MEMORY;
+            goto failed;
         }
         memcpy(copy, text, length);
         copy[length] = '\0';
@@ -77,17 +92,15 @@ cg_map_result cg_message_file_load(const char *path, cg_message_file **out)
 
             if (capacity > SIZE_MAX / 2 / sizeof(*entries)) {
                 free(copy);
-                fclose(file);
-                cg_message_file_free(messages);
-                return CG_MAP_NO_MEMORY;
+                result = CG_MAP_NO_MEMORY;
+                goto failed;
             }
             new_capacity = capacity == 0 ? 64 : capacity * 2;
             entries = realloc(messages->entries, new_capacity * sizeof(*entries));
             if (entries == NULL) {
                 free(copy);
-                fclose(file);
-                cg_message_file_free(messages);
-                return CG_MAP_NO_MEMORY;
+                result = CG_MAP_NO_MEMORY;
+                goto failed;
             }
             messages->entries = entries;
             capacity = new_capacity;
@@ -97,13 +110,19 @@ cg_map_result cg_message_file_load(const char *path, cg_message_file **out)
         ++messages->count;
     }
     if (ferror(file)) {
-        fclose(file);
-        cg_message_file_free(messages);
-        return CG_MAP_IO_ERROR;
+        result = CG_MAP_IO_ERROR;
+        goto failed;
     }
+    if (converter != (iconv_t)-1) iconv_close(converter);
     fclose(file);
     *out = messages;
     return CG_MAP_OK;
+
+failed:
+    if (converter != (iconv_t)-1) iconv_close(converter);
+    fclose(file);
+    cg_message_file_free(messages);
+    return result;
 }
 
 cg_map_result cg_bad_message_file_load(const char *path, cg_message_file **out)
