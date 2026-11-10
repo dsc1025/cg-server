@@ -7,6 +7,7 @@
 #include "battle_settlement.h"
 
 #include <limits.h>
+#include <stdio.h>
 #include <string.h>
 
 int cg_battle_runtime_initialize_pool(cg_battle_runtime *battles, size_t count,
@@ -721,6 +722,7 @@ int cg_battle_runtime_poll(int number, int32_t now, const cg_battle_runtime_cont
     cg_battle_actor_state state;
     int side;
     int slot;
+    int status;
 
     if (!cg_battle_runtime_poll_ready(context) || number < 0 || (size_t)number >= context->count) return -1;
     battle = context->battles + number;
@@ -748,9 +750,17 @@ int cg_battle_runtime_poll(int number, int32_t now, const cg_battle_runtime_cont
         battle->last_poll = 0;
         battle->phase = 2;
         battle->round = 0;
-        if (level_averages(battle, now, context) != 1 ||
-            initialize(battle, context) != 1) return -1;
-        return commands(battle, now, context);
+        if (level_averages(battle, now, context) != 1) {
+            fprintf(stderr, "Battle %d: initial level calculation failed\n", number);
+            return -1;
+        }
+        if (initialize(battle, context) != 1) {
+            fprintf(stderr, "Battle %d: initialization failed\n", number);
+            return -1;
+        }
+        status = commands(battle, now, context);
+        if (status < 0) fprintf(stderr, "Battle %d: initial command cycle failed (%d)\n", number, status);
+        return status;
     case 2:
         if (battle->last_poll >= now) return 0;
         battle->last_poll = now;

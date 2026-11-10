@@ -1026,7 +1026,11 @@ int cg_battle_equipment_command_skill_masks(int number, const cg_battle_effects 
     state.skill_8_allowed = cg_battle_equipment_skill_8_allowed(number, context->equipment);
     state.category_4_allowed = cg_battle_turn_command_riding_allowed(context->equipment->characters,
         number, context->calculation, context->rides, pet_effects);
-    if (state.skill_8_allowed < 0 || state.category_4_allowed < 0) return -1;
+    if (state.skill_8_allowed < 0 || state.category_4_allowed < 0) {
+        fprintf(stderr, "Battle %d: skill prerequisites failed for character %d (shield=%d, riding=%d)\n",
+                context->weapons->battle->number, number, state.skill_8_allowed, state.category_4_allowed);
+        return -1;
+    }
     if (owner->skill_count != 0) {
         ids = malloc(owner->skill_count * sizeof(*ids));
         if (ids == NULL) return -1;
@@ -1133,16 +1137,26 @@ static int command_player(int side, int slot, const cg_battle_effects *player_ef
             weapons->characters, &flags) != 1) return -1;
     pet = cg_character_pool_pet(weapons->characters->characters, number, 0, owner->state.integers[64]);
     if (pet != NULL && pet->pet.fields[0] != 0 &&
-        context->pet_details(context->context, number, owner->state.integers[64]) != 1) return -1;
+        context->pet_details(context->context, number, owner->state.integers[64]) != 1) {
+        fprintf(stderr, "Battle %d: pet details failed for character %d (slot=%d)\n",
+                battle->number, number, owner->state.integers[64]);
+        return -1;
+    }
     if (cg_battle_turn_command_pet_flags(&battle->roster, side, slot, weapons->characters,
             pet_effects, flags, &flags, &pet_number) != 1) return -1;
     if (pet_number >= 0 && slot <= 5) {
         pet_force = battle->roster.entries[side][slot + 5].fields[43];
         if (pet_force > 0) --battle->roster.entries[side][slot + 5].fields[43];
     }
-    if (!cg_battle_ai_read_actor(number, weapons, &weapon) ||
-        cg_battle_equipment_command_skill_masks(number, player_effects, pet_effects, inventory_space,
-            player_force, pet_force, context->skills, &player_mask, &pet_mask) != 1) return -1;
+    if (!cg_battle_ai_read_actor(number, weapons, &weapon)) {
+        fprintf(stderr, "Battle %d: command actor read failed for character %d\n", battle->number, number);
+        return -1;
+    }
+    if (cg_battle_equipment_command_skill_masks(number, player_effects, pet_effects, inventory_space,
+            player_force, pet_force, context->skills, &player_mask, &pet_mask) != 1) {
+        fprintf(stderr, "Battle %d: command skill masks failed for character %d\n", battle->number, number);
+        return -1;
+    }
     /* The native command loop leaves its pet mask slot untouched when no pet is selected. */
     if (owner->state.integers[64] >= 0) *cycle_pet_mask = pet_mask;
     flags = cg_battle_command_player_weapon_flags(flags, battle->side_flags[side], owner->state.data_flags,
@@ -1287,7 +1301,10 @@ int cg_battle_equipment_command_cycle(int32_t now, const cg_battle_command_cycle
     if (battle->number < 0 || (size_t)battle->number >= context->battle_count ||
         battle != &context->battles[battle->number]) return -1;
     pool = context->scene->weapons->characters->characters;
-    if (pool == NULL || cg_battle_equipment_scene(0, context->scene) != 1) return -1;
+    if (pool == NULL || cg_battle_equipment_scene(0, context->scene) != 1) {
+        fprintf(stderr, "Battle %d: scene build failed\n", battle->number);
+        return -1;
+    }
     for (side = 0; side < 2; ++side) {
         for (slot = 0; slot < 10; ++slot) {
             owner = cg_character_pool_get(pool, battle->roster.entries[side][slot].character);
@@ -1307,9 +1324,21 @@ int cg_battle_equipment_command_cycle(int32_t now, const cg_battle_command_cycle
             text[0] = '\0';
             request.used = 0;
             if (command_player(side, slot, player_state, pet_state, space,
-                    context->player, &request, &pet_mask) != 1 ||
-                context->request(context->context, owner->number, text) != 1 ||
-                context->scene_packet(context->context, owner->number, context->scene->output->data) != 1) return -1;
+                    context->player, &request, &pet_mask) != 1) {
+                fprintf(stderr, "Battle %d: command build failed for character %d\n",
+                        battle->number, owner->number);
+                return -1;
+            }
+            if (context->request(context->context, owner->number, text) != 1) {
+                fprintf(stderr, "Battle %d: command enqueue failed for character %d\n",
+                        battle->number, owner->number);
+                return -1;
+            }
+            if (context->scene_packet(context->context, owner->number, context->scene->output->data) != 1) {
+                fprintf(stderr, "Battle %d: scene enqueue failed for character %d\n",
+                        battle->number, owner->number);
+                return -1;
+            }
         }
     }
     watcher = battle->watcher;
@@ -1319,7 +1348,9 @@ int cg_battle_equipment_command_cycle(int32_t now, const cg_battle_command_cycle
             context->battles[watcher].phase != 7) return -1;
         watcher = context->battles[watcher].watcher;
     }
-    return cg_battle_runtime_commands_finish(battle, now, context->finish);
+    status = cg_battle_runtime_commands_finish(battle, now, context->finish);
+    if (status < 0) fprintf(stderr, "Battle %d: command finalization failed\n", battle->number);
+    return status;
 }
 
 static int scene_character(int side, int slot, const cg_battle_scene_context *context)
