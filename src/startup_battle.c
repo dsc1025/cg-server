@@ -930,6 +930,7 @@ static int bind_slot(cg_startup_battle *storage, size_t index)
     slot->guild.characters = characters;
     slot->guild.guilds = resources->network.guilds;
     slot->guild.definitions = data->guild_monsters;
+    slot->entry.guild = &slot->guild;
     slot->guild_source.definitions = data->guild_monsters;
     slot->guild_source.ranks = data->guild_monster_ranks;
     slot->guild_source.enemies = data->enemies->enemies;
