@@ -3029,6 +3029,12 @@ int cg_game_resources_bind_battle(cg_game_resources *resources, const cg_game_se
                 execution->turn->step->dispatch->output != execution->turn->step->open->begin->action->output ||
                 execution->turn->step->dispatch->action_factor == NULL ||
                 execution->turn->step->dispatch->action_factor != execution->turn->step->open->begin->action_factor ||
+                execution->turn->step->dispatch->charge_actor == NULL ||
+                execution->turn->step->dispatch->close_action == NULL ||
+                (execution->turn->step->dispatch->physical != NULL &&
+                    (execution->turn->step->dispatch->physical->groups == NULL ||
+                     execution->turn->step->dispatch->physical->groups->started !=
+                        execution->turn->step->dispatch->close_action)) ||
                 execution->turn->step->finish == NULL || execution->fever == NULL ||
                 execution->turn->step->hit_counts == NULL ||
                 execution->turn->step->finish->hit_counts != execution->turn->step->hit_counts ||

@@ -30,6 +30,7 @@ typedef struct {
     cg_battle_target_context targets;
     cg_battle_status_context status;
     cg_battle_actor_speed_context speed;
+    cg_battle_enemy_speed_access enemy_speed;
     cg_battle_turn_context collection;
     cg_battle_turn_order order;
     cg_battle_turn_workspace workspace;
@@ -176,7 +177,6 @@ typedef struct {
     int weather;
     int animation;
     int charge_actor;
-    int close_action;
     uint32_t current_time;
 } startup_battle_slot;
 
@@ -899,7 +899,7 @@ static int bind_slot(cg_startup_battle *storage, size_t index)
     slot->dispatch.action_factor = &slot->action_factor;
     slot->dispatch.secondary_factor = &slot->secondary_factor;
     slot->dispatch.charge_actor = &slot->charge_actor;
-    slot->dispatch.close_action = &slot->close_action;
+    slot->dispatch.close_action = &slot->started;
     slot->dispatch.position = &slot->position;
     slot->dispatch.support = &slot->support;
     slot->dispatch.heal = &slot->heal;
@@ -916,6 +916,10 @@ static int bind_slot(cg_startup_battle *storage, size_t index)
     slot->speed.suits = data->suits;
     slot->speed.random = random;
     slot->speed.random_context = random_context;
+    slot->enemy_speed.store = &pools->battle_enemies;
+    slot->enemy_speed.speed = &slot->speed;
+    slot->speed.other = cg_battle_enemy_action_speed;
+    slot->speed.context = &slot->enemy_speed;
     slot->collection.characters = characters;
     slot->collection.actors = actors;
     slot->collection.speed = &slot->speed;

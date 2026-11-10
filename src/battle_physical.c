@@ -350,8 +350,9 @@ int cg_battle_physical_escape_execute(int position, const cg_battle_escape_execu
         if (owner == NULL || owner->state.integers[0] != 1) return -1;
     }
     if (result->code != 0) {
-        pet_number = actors->battle->roster.entries[side][slot + 5].character;
+        pet_number = actors->battle->roster.entries[side][(slot + 5) % 10].character;
         if (cg_battle_character_read(actors->targets->characters, pet_number, &companion) == 1 &&
+            companion.kind == 3 && companion.owner == owner->number &&
             cg_battle_exit_complete(pet_number, context->exit, &result->pet) < 0) return -1;
     }
     (void)context->message(context->context, actors->battle->number, number,

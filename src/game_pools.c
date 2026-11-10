@@ -138,6 +138,7 @@ int cg_game_pools_create_enemies(cg_game_pools *pools, size_t count,
         pools->enemy_access = (cg_battle_enemy_generation_access){0};
         return 0;
     }
+    pools->battle_ai.bases = pools->enemy_source.bases;
     return 1;
 }
 

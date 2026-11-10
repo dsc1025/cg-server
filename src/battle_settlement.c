@@ -246,7 +246,7 @@ int cg_battle_settlement_reward_credit(int number, const cg_battle_reward_credit
     volatile double rounded;
     int32_t amount;
     int32_t rate;
-    int32_t previous_experience;
+    int64_t total;
     int count;
     int i;
 
@@ -265,7 +265,6 @@ int cg_battle_settlement_reward_credit(int number, const cg_battle_reward_credit
         if (owner != NULL && owner->state.integers[0] != 1) owner = NULL;
     }
     result->owner = owner == NULL ? -1 : owner->number;
-    previous_experience = *experience;
     result->original = *credit;
     amount = *credit;
     if (owner != NULL && owner->work_82c != 0) {
@@ -292,8 +291,8 @@ int cg_battle_settlement_reward_credit(int number, const cg_battle_reward_credit
     }
     *credit = amount;
     result->credited = amount;
-    result->total = signed_value((uint32_t)previous_experience + (uint32_t)amount);
-    if (result->total > INT32_C(0x79d7747f)) result->total = INT32_C(0x79d7747f);
+    total = (int64_t)*experience + amount;
+    result->total = total > INT32_C(0x79d7747f) ? INT32_C(0x79d7747f) : signed_value((uint32_t)total);
     *experience = result->total;
     return 1;
 }
@@ -317,6 +316,7 @@ int cg_battle_settlement_reward_player(int number, const cg_battle_reward_player
                                           cg_battle_reward_player_result *result)
 {
     cg_character_runtime *owner;
+    int32_t previous_experience;
     int32_t value;
     int status;
 
@@ -327,8 +327,15 @@ int cg_battle_settlement_reward_player(int number, const cg_battle_reward_player
     owner = cg_character_pool_get(context->credit->characters, number);
     if (owner == NULL || owner->state.integers[0] != 1 || (owner->state.data_flags & UINT32_C(1)) != 0) return 0;
     memset(result, 0, sizeof(*result));
+    previous_experience = owner->state.integers[41];
     status = cg_battle_settlement_reward_credit(number, context->credit, &result->credit);
     if (status != 1) return status;
+    if (!cg_character_gain_levels(&owner->state, context->growth, &result->levels)) {
+        owner->state.integers[41] = previous_experience;
+        owner->work_778 = result->credit.original;
+        return -1;
+    }
+    owner->work_778 = 0;
     if (context->messages_enabled && (owner->state.data_flags & UINT32_C(2)) != 0 && result->credit.credited > 0)
         (void)context->message(context->context, number, 0, result->credit.credited);
     if ((owner->work_6bc & UINT32_C(0x10000)) != 0) {
@@ -336,9 +343,6 @@ int cg_battle_settlement_reward_player(int number, const cg_battle_reward_player
         owner->state.integers[60] = value > 100 ? 100 : value;
         owner->work_6bc &= ~UINT32_C(0x10000);
     }
-    status = cg_character_gain_levels(&owner->state, context->growth, &result->levels);
-    owner->work_778 = 0;
-    if (!status) return -1;
     if (result->levels == 0) {
         (void)context->primary(context->context, number, UINT32_C(0x2000));
         return 1;
@@ -374,6 +378,9 @@ int cg_battle_settlement_reward_pet(int number, int slot, const cg_battle_reward
     cg_character_pool *characters;
     cg_character_runtime *owner;
     cg_character_pet_slot *pet;
+    cg_character_pet previous_pet;
+    int32_t previous_credit;
+    int32_t previous_option;
     unsigned mode;
     int i;
 
@@ -394,20 +401,25 @@ int cg_battle_settlement_reward_pet(int number, int slot, const cg_battle_reward
         pet->work_778 = 0;
         return reward_pet_recalculate(number, slot, pet, context, result);
     }
-    if (pet->work_778 > 0 && cg_battle_skill_pet_experience_bonus(number, slot, context->skills) < 0) return -1;
-    if (cg_battle_settlement_reward_credit(pet->number, context->credit, &result->credit) != 1) return -1;
-    if (context->messages_enabled && (owner->state.data_flags & UINT32_C(2)) != 0 && result->credit.credited > 0)
-        (void)context->message(context->context, number, slot, 0, result->credit.credited);
-    if (!cg_character_pet_gain_levels(&pet->pet, context->growth, &result->levels)) goto credit_applied;
+    previous_pet = pet->pet;
+    previous_credit = pet->work_778;
+    previous_option = owner->work_a94;
+    if (pet->work_778 > 0 && cg_battle_skill_pet_experience_bonus(number, slot, context->skills) < 0) goto failed;
+    if (cg_battle_settlement_reward_credit(pet->number, context->credit, &result->credit) != 1 ||
+        !cg_character_pet_gain_levels(&pet->pet, context->growth, &result->levels)) goto failed;
     if (result->levels > 0) {
-        if (context->messages_enabled && (owner->state.data_flags & UINT32_C(2)) != 0)
-            (void)context->message(context->context, number, slot, 1, pet->pet.fields[8]);
         for (i = 0; i < result->levels; ++i) {
             if (!cg_character_pet_grow(&pet->pet, context->growth->maximum_allocation,
                 context->growth->pet_points, context->growth->random, context->growth->random_context) ||
-                !cg_character_pool_adjust_pet_loyalty(characters, pet->number, 500, context->loyalty)) goto credit_applied;
+                !cg_character_pool_adjust_pet_loyalty(characters, pet->number, 500, context->loyalty)) goto failed;
         }
         pet->work_7e8 = 1;
+    }
+    if (context->messages_enabled && (owner->state.data_flags & UINT32_C(2)) != 0) {
+        if (result->credit.credited > 0)
+            (void)context->message(context->context, number, slot, 0, result->credit.credited);
+        if (result->levels > 0)
+            (void)context->message(context->context, number, slot, 1, pet->pet.fields[8]);
     }
     result->processed = 1;
     (void)context->points_updated(context->context, number, slot);
@@ -415,8 +427,10 @@ int cg_battle_settlement_reward_pet(int number, int slot, const cg_battle_reward
     pet->work_778 = 0;
     return i;
 
-credit_applied:
-    pet->work_778 = 0;
+failed:
+    pet->pet = previous_pet;
+    pet->work_778 = previous_credit;
+    owner->work_a94 = previous_option;
     return -1;
 }
 

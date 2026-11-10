@@ -154,9 +154,14 @@ static int exit_character(int number, int complete, const cg_battle_exit_context
             result->sides[index] = side;
             result->slots[index] = slot;
             if (progress->stage == 0) {
-                result->companions[index] = slot <= 5 ? death->battle->roster.entries[side][slot + 5].character : -1;
+                int paired = death->battle->roster.entries[side][(slot + 5) % 10].character;
+                const cg_character_pet_slot *companion = cg_character_pool_pet_by_number(characters, paired);
+
+                result->companions[index] = owner != NULL && companion != NULL &&
+                    companion->owner_number == number ? paired : -1;
                 if (cg_battle_entry_leave(entry, context->items) != 1) return -1;
                 if (owner != NULL) {
+                    if (owner->work_820 == entry) owner->work_820 = NULL;
                     progress->character = number;
                     progress->companion = result->companions[index];
                     progress->complete = complete;
@@ -184,6 +189,7 @@ static int exit_character(int number, int complete, const cg_battle_exit_context
                 progress->stage = 0;
             }
             else {
+                if (pet->work_820 == entry) pet->work_820 = NULL;
                 pet->work_698 = 6;
                 pet->pet.data_flags &= ~UINT32_C(1);
             }
@@ -1088,7 +1094,6 @@ int cg_battle_exit_companion(const cg_battle_exit_context *context,
     const cg_battle_death_context *death;
     cg_character_pool *characters;
     cg_character_runtime *owner;
-    cg_character_runtime *character;
     cg_character_pet_slot *pet;
     cg_battle_actor_state actor;
     cg_battle_entry *entry;
@@ -1107,21 +1112,22 @@ int cg_battle_exit_companion(const cg_battle_exit_context *context,
     owner = cg_character_pool_get(characters, detached->character);
     if (owner == NULL || owner->state.integers[0] != 1) return 0;
     number = detached->companions[index];
-    character = cg_character_pool_get(characters, number);
-    pet = character == NULL ? cg_character_pool_pet_by_number(characters, number) : NULL;
-    if (character == NULL && pet == NULL) return 0;
-    if (cg_battle_actor_read(death->skills->actors, number, &actor) != 1) return -1;
+    pet = cg_character_pool_pet_by_number(characters, number);
+    if (pet == NULL || pet->owner_number != owner->number) return 0;
     side = detached->sides[index];
-    slot = detached->slots[index] + 5;
-    if (side < 0 || side > 1 || slot < 5 || slot > 10) return -1;
-    entry = &death->battle->roster.entries[side][slot];
-    for (field = 65; field < 72; ++field) entry->fields[field] = 0;
-    entry->character = -1;
-    if (character != NULL) character->state.data_flags &= ~UINT32_C(1);
-    else pet->pet.data_flags &= ~UINT32_C(1);
+    slot = detached->slots[index];
+    if (side < 0 || side > 1 || slot < 0 || slot >= 10) return -1;
+    entry = &death->battle->roster.entries[side][(slot + 5) % 10];
+    if (entry->character != number) return 0;
+    if (cg_battle_actor_read(death->skills->actors, number, &actor) != 1) return -1;
     actor.state = 0;
     actor.battle = -1;
-    return cg_battle_actor_write(death->skills->actors, number, &actor) == 1 ? 1 : -1;
+    if (cg_battle_actor_write(death->skills->actors, number, &actor) != 1) return -1;
+    for (field = 65; field < 72; ++field) entry->fields[field] = 0;
+    entry->character = -1;
+    if (pet->work_820 == entry) pet->work_820 = NULL;
+    pet->pet.data_flags &= ~UINT32_C(1);
+    return 1;
 }
 
 int cg_battle_exit_skill_updates(int number, const cg_battle_exit_context *context)

@@ -456,8 +456,10 @@ int cg_battle_loot_steal_transfer(cg_battle_enemy *enemy, int player,
                                     const cg_battle_loot_context *context, int *slot)
 {
     cg_character_runtime *owner;
+    const cg_character_inventory_entry *source;
     cg_character_inventory_entry item;
     int number;
+    int destination;
 
     if (enemy == NULL || !enemy->active || enemy->state.integers[0] != 2 || context == NULL ||
         context->characters == NULL || context->characters->characters == NULL || context->items == NULL ||
@@ -466,10 +468,15 @@ int cg_battle_loot_steal_transfer(cg_battle_enemy *enemy, int player,
     owner = cg_character_pool_get(context->characters->characters, player);
     if (owner == NULL || owner->state.integers[0] != 1) return -1;
     number = enemy->items[23];
-    if (cg_item_pool_get(context->items, number) == NULL) return 0;
+    source = cg_item_pool_get(context->items, number);
+    if (source == NULL) return 0;
     if (loot_holder_valid(context->characters->characters, cg_item_pool_owner(context->items, number))) return 0;
-    if (cg_item_pool_detach_inventory_entry(context->items, enemy->items, 28, 23, NULL, 0, &item) != 1) return -1;
-    *slot = cg_character_pool_add_inventory(context->characters->characters, player, context->maximum_items, &item);
+    item = *source;
+    destination = cg_character_pool_add_inventory(context->characters->characters, player, context->maximum_items, &item);
+    if (destination < 0) return -1;
+    if (destination >= context->maximum_items) return 0;
+    enemy->items[23] = -1;
+    *slot = destination;
     return 1;
 }
 
@@ -575,7 +582,11 @@ int cg_battle_loot_steal_attempt(cg_battle_enemy *enemy, int player,
         return 1;
     }
     transferred = cg_battle_loot_steal_transfer(enemy, player, context, &result->slot);
-    if (transferred != 1) return -1;
+    if (transferred < 0) return -1;
+    if (transferred == 0) {
+        result->outcome = CG_BATTLE_STEAL_FULL;
+        return 1;
+    }
     result->outcome = CG_BATTLE_STEAL_SUCCESS;
     return 1;
 }

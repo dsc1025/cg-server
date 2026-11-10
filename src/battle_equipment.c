@@ -1144,9 +1144,13 @@ static int command_player(int side, int slot, const cg_battle_effects *player_ef
     }
     if (cg_battle_turn_command_pet_flags(&battle->roster, side, slot, weapons->characters,
             pet_effects, flags, &flags, &pet_number) != 1) return -1;
-    if (pet_number >= 0 && slot <= 5) {
-        pet_force = battle->roster.entries[side][slot + 5].fields[43];
-        if (pet_force > 0) --battle->roster.entries[side][slot + 5].fields[43];
+    if (pet_number >= 0) {
+        cg_battle_entry *companion = &battle->roster.entries[side][(slot + 5) % 10];
+
+        if (companion->character == pet_number) {
+            pet_force = companion->fields[43];
+            if (pet_force > 0) --companion->fields[43];
+        }
     }
     if (!cg_battle_ai_read_actor(number, weapons, &weapon)) {
         fprintf(stderr, "Battle %d: command actor read failed for character %d\n", battle->number, number);
