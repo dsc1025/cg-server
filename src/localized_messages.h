@@ -9,7 +9,7 @@ typedef struct cg_localized_messages cg_localized_messages;
 /* File values retain encoding after YAML parsing; NULL leaves UTF-8 values unchanged. */
 cg_map_result cg_localized_messages_load(const char *path, const char *encoding,
                                             cg_localized_messages **out);
-/* Native startup retains defaults and earlier overrides after an overlay error. */
+/* Startup emits CP950, retaining defaults for unrepresentable overrides. */
 cg_map_result cg_localized_messages_load_startup(const char *path, const char *encoding,
                                                     cg_localized_messages **out);
 cg_map_result cg_localized_messages_export_defaults(const char *path);

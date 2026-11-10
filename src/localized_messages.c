@@ -116,8 +116,8 @@ static cg_map_result load_messages(const char *path, const char *encoding, int s
         result = CG_MAP_INVALID_FORMAT;
         goto failed;
     }
-    if (encoding != NULL) {
-        converter = iconv_open(encoding, "UTF-8");
+    if (startup || encoding != NULL) {
+        converter = iconv_open(startup ? "CP950" : encoding, "UTF-8");
         if (converter == (iconv_t)-1) {
             result = errno == ENOMEM ? CG_MAP_NO_MEMORY : CG_MAP_INVALID_ARGUMENT;
             goto failed;
@@ -136,6 +136,7 @@ static cg_map_result load_messages(const char *path, const char *encoding, int s
                 goto failed;
             }
             result = copy_message(value, converter, &copy);
+            if (startup && result == CG_MAP_INVALID_FORMAT) continue;
             if (result != CG_MAP_OK) goto failed;
             free(messages->texts[id]);
             messages->texts[id] = copy;

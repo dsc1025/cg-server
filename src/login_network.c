@@ -12378,7 +12378,7 @@ static int receive_own_title(cg_login_network *network, int slot, char *packet)
         return 0;
     }
     free(parts);
-    cg_character_login_set_own_title(&character->state, text, NULL);
+    cg_character_login_set_own_title(&character->state, text, "CP950");
     free(text);
     if (network->world != NULL && !broadcast_entry_object(network, character)) success = 0;
     if (!cg_login_network_send_status_mask(network, slot, 0x40000000, status)) success = 0;
