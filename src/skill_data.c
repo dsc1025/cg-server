@@ -39,7 +39,6 @@ cg_map_result cg_skill_load(const char *path, size_t job_capacity, cg_skill_tabl
     cg_map_result result;
     iconv_t converter;
     size_t capacity = 0;
-    size_t line_number = 0;
     FILE *file;
 
     if (path == NULL || out == NULL ||
@@ -59,11 +58,9 @@ cg_map_result cg_skill_load(const char *path, size_t job_capacity, cg_skill_tabl
         char *field;
         size_t i;
 
-        ++line_number;
         if (line[0] == '#' || line[0] == '\n') continue;
         if (converter != (iconv_t)-1 &&
             !cg_resource_text_convert(converter, line, converted, sizeof(converted))) {
-            fprintf(stderr, "%s:%zu: skill row cannot be converted to CP950\n", path, line_number);
             result = CG_MAP_INVALID_FORMAT;
             goto failed;
         }

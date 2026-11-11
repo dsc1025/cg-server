@@ -58,7 +58,6 @@ cg_map_result cg_ship_load(const char *path, cg_ship_table **out)
     cg_ship_table *table;
     char converted[sizeof(line)];
     size_t capacity = 0;
-    size_t line_number = 0;
     cg_map_result result;
     iconv_t converter;
     size_t max_group = 0;
@@ -85,13 +84,11 @@ cg_map_result cg_ship_load(const char *path, cg_ship_table **out)
         size_t group;
         int extra;
 
-        ++line_number;
         if (line[0] == '#' || line[0] == '\n') {
             continue;
         }
         if (converter != (iconv_t)-1 &&
             !cg_resource_text_convert(converter, line, converted, sizeof(converted))) {
-            fprintf(stderr, "%s:%zu: ship row cannot be converted to CP950\n", path, line_number);
             result = CG_MAP_INVALID_FORMAT;
             goto failed;
         }

@@ -836,7 +836,6 @@ static int bind_world(startup_runtime *runtime)
     cg_character_walk_queue_context queue = {0};
     cg_login_walk_action_context walk = {0};
     cg_game_generation_context generation = {0};
-    int32_t debug = 0;
 
     runtime->item_expiry_binding.network = &resources->network;
     runtime->item_expiry_binding.inventory = runtime->inventory.state->inventory;
@@ -853,8 +852,6 @@ static int bind_world(startup_runtime *runtime)
     if (pools->dungeon_count == 0 && pools->dungeon_queue_count == 0) return 1;
     generation.capacity = 1019;
     generation.base_name = (const unsigned char *)"";
-    cg_setup_config_integer(resources->setup, "debuglevel", &debug);
-    generation.debug = debug;
     for (unsigned i = 0; i < 2; ++i) {
         generation.floor_seeds[i] = random_full(runtime) % UINT32_C(2147483646) + 1;
         generation.shuffle_seeds[i] = random_full(runtime);
@@ -928,7 +925,6 @@ static void item_encounter(void *context, cg_character_runtime *leader, int kind
     cg_battle_encounter_create_context creation;
     cg_battle_encounter_request request = {0};
     int battle = -1;
-    int status;
 
     if (network->battle_encounter == NULL) return;
     creation = *network->battle_encounter;
@@ -936,9 +932,7 @@ static void item_encounter(void *context, cg_character_runtime *leader, int kind
                                 -1 - (int32_t)(UINT32_MAX - network->current_time);
     creation.current_microseconds = network->current_microseconds;
     request.kind = kind;
-    status = cg_battle_encounter_create(leader->number, &request, &creation, &battle);
-    if (status < 0) fprintf(stderr, "Item encounter failed: character=%d kind=%d battle=%d\n",
-        leader->number, kind, battle);
+    (void)cg_battle_encounter_create(leader->number, &request, &creation, &battle);
 }
 
 static int bind_incense(startup_runtime *runtime)

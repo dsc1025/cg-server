@@ -217,7 +217,6 @@ cg_map_result cg_item_template_load(const char *path, cg_item_template_table **o
     char line[512];
     char converted[sizeof(line)];
     size_t capacity = 0;
-    size_t line_number = 0;
     int max_id = 0;
     int scanned = 0;
     int threshold;
@@ -288,14 +287,12 @@ cg_map_result cg_item_template_load(const char *path, cg_item_template_table **o
         int raw_id;
         int valid;
 
-        ++line_number;
         if (line[0] == '#' || line[0] == '\n') {
             continue;
         }
         raw_id = 0;
         if (converter != (iconv_t)-1 &&
             !cg_resource_text_convert(converter, line, converted, sizeof(converted))) {
-            fprintf(stderr, "%s:%zu: item row cannot be converted to CP950\n", path, line_number);
             result = CG_MAP_INVALID_FORMAT;
             goto failed;
         }

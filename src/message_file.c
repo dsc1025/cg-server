@@ -24,7 +24,6 @@ cg_map_result cg_message_file_load(const char *path, cg_message_file **out)
     char line[2048];
     char converted[sizeof(line)];
     size_t capacity = 0;
-    size_t line_number = 0;
     cg_map_result result;
     iconv_t converter;
     cg_message_file *messages;
@@ -52,13 +51,11 @@ cg_map_result cg_message_file_load(const char *path, cg_message_file **out)
         size_t length;
         long long id;
 
-        ++line_number;
         if (line[0] == '#' || line[0] == '\n') {
             continue;
         }
         if (converter != (iconv_t)-1 &&
             !cg_resource_text_convert(converter, line, converted, sizeof(converted))) {
-            fprintf(stderr, "%s:%zu: message row cannot be converted to CP950\n", path, line_number);
             result = CG_MAP_INVALID_FORMAT;
             goto failed;
         }

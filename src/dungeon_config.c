@@ -205,7 +205,6 @@ cg_map_result cg_dungeon_config_load(const char *path, const cg_map_tiles *tiles
     cg_dungeon_config pending = {0};
     cg_dungeon_config_table *table;
     size_t capacity = 0;
-    size_t line_number = 0;
     cg_map_result result;
     iconv_t converter;
     FILE *file;
@@ -228,13 +227,11 @@ cg_map_result cg_dungeon_config_load(const char *path, const cg_map_tiles *tiles
         char *field;
         size_t i;
 
-        ++line_number;
         if (line[0] == '#' || line[0] == '\n') {
             continue;
         }
         if (converter != (iconv_t)-1 &&
             !cg_resource_text_convert(converter, line, converted, sizeof(converted))) {
-            fprintf(stderr, "%s:%zu: dungeon config row cannot be converted to CP950\n", path, line_number);
             result = CG_MAP_INVALID_FORMAT;
             goto failed;
         }

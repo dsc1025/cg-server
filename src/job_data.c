@@ -57,7 +57,6 @@ cg_map_result cg_job_load(const char *path, cg_job_table **out)
         if (*field == '#' || *field == '\n') continue;
         if (converter != (iconv_t)-1 &&
             !cg_resource_text_convert(converter, field, converted, sizeof(converted))) {
-            fprintf(stderr, "%s:%zu: job row cannot be converted to CP950\n", path, line_number);
             result = CG_MAP_INVALID_FORMAT;
             goto failed;
         }
@@ -78,8 +77,6 @@ cg_map_result cg_job_load(const char *path, cg_job_table **out)
         if (i != 39) continue;
         for (i = 0; i < 2; ++i) {
             if (converter != (iconv_t)-1 && strlen(names[i]) >= sizeof(pending.names[i])) {
-                fprintf(stderr, "%s:%zu: job %d name cannot fit in CP950\n",
-                        path, line_number, pending.fields[0]);
                 result = CG_MAP_INVALID_FORMAT;
                 goto failed;
             }
