@@ -20,7 +20,8 @@ typedef enum {
     CG_LOGIN_PACKET_DELETE_REQUEST = 7,
     CG_LOGIN_PACKET_DELETE_REPLY = 8,
     CG_LOGIN_PACKET_CLIENT_TIMING = 9,
-    CG_LOGIN_PACKET_ECHO_REPLY = 10
+    CG_LOGIN_PACKET_ECHO_REPLY = 10,
+    CG_LOGIN_PACKET_UPGRADE_REJECTED = 11
 } cg_login_packet_result;
 
 cg_login_packet_result cg_login_protocol_receive(cg_login_session *session,

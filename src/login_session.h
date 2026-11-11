@@ -40,6 +40,8 @@ typedef struct {
     const char *message;
 } cg_login_reply;
 
+enum { CG_LOGIN_AUTH_VERSION_ERROR = -2 };
+
 void cg_login_session_init(cg_login_session *session, int32_t serial);
 int cg_login_session_auth_begin(cg_login_session *session, const char *account,
                                 const char *password, const char *cdkey,

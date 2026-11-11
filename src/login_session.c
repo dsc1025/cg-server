@@ -80,7 +80,8 @@ int cg_login_session_auth_complete(cg_login_session *session, int32_t serial,
         session->block_code = block_code;
         reply->message = "block";
     }
-    if (result >= 1 && result <= 3) reply->code = 3;
+    if (result == CG_LOGIN_AUTH_VERSION_ERROR) reply->code = 1;
+    else if (result >= 1 && result <= 3) reply->code = 3;
     else if (result == 0 || result == 4 || result == 6) reply->code = result;
     else reply->code = 9;
     return 1;

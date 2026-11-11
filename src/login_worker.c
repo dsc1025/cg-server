@@ -116,6 +116,14 @@ int cg_login_worker_step(cg_login_worker *worker, cg_login_queue *queue)
         result = cg_account_authenticate(&store, job.cdkey, job.password, job.ip,
                                             worker->ip_limit, &bad_message);
         job.result = result != 0;
+        if (job.result == 0) {
+            int down;
+
+            if (!cg_character_sqlite_user_flags(worker->database, job.cdkey, &job.trial, &down))
+                job.result = 1;
+            else if (job.trial != 8)
+                job.result = CG_LOGIN_AUTH_VERSION_ERROR;
+        }
     } else if (job.kind == CG_LOGIN_JOB_LIST) {
         int count = 0;
 

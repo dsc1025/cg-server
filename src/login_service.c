@@ -67,6 +67,12 @@ int cg_login_service_receive_with_upstream(cg_login_session *session, int slot, 
     if (result == CG_LOGIN_PACKET_AUTH_REPLY || result == CG_LOGIN_PACKET_LIST_REPLY) {
         return send_reply(slot, result == CG_LOGIN_PACKET_AUTH_REPLY, &reply, emit, context);
     }
+    if (result == CG_LOGIN_PACKET_UPGRADE_REJECTED) {
+        /* Native result 5 indicates that the product key lookup did not yield a usable record. */
+        static const char response[] = "ed 5 \n";
+
+        return emit(context, slot, response, sizeof(response) - 1);
+    }
     if (result == CG_LOGIN_PACKET_IGNORED) return 1;
     if (result != CG_LOGIN_PACKET_AUTH_REQUEST && result != CG_LOGIN_PACKET_LIST_REQUEST &&
         result != CG_LOGIN_PACKET_SELECT_REQUEST && result != CG_LOGIN_PACKET_DELETE_REQUEST) return 0;

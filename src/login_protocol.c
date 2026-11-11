@@ -95,6 +95,9 @@ cg_login_packet_result cg_login_protocol_receive(cg_login_session *session,
         } else {
             result = reply->message == NULL ? CG_LOGIN_PACKET_IGNORED : CG_LOGIN_PACKET_DELETE_REPLY;
         }
+    } else if (strcmp(fields[0], "Xoee") == 0) {
+        result = session->authorized && session->connection_type == 2 && session->phase == 0 ?
+                 CG_LOGIN_PACKET_UPGRADE_REJECTED : CG_LOGIN_PACKET_IGNORED;
     } else if (strcmp(fields[0], "Gp") == 0) {
         if (cg_login_session_list_begin(session, reply)) result = CG_LOGIN_PACKET_LIST_REQUEST;
         else result = reply->message == NULL ? CG_LOGIN_PACKET_IGNORED : CG_LOGIN_PACKET_LIST_REPLY;
