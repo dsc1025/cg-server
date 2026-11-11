@@ -104,7 +104,6 @@ int cg_database_open_mysql(const cg_database_mysql_config *config, cg_database *
     cg_database *database;
     unsigned timeout = 10;
     unsigned io_timeout = 604800;
-    database_mysql_bool reconnect = 0;
 
     if (out == NULL) return CG_DATABASE_ERROR;
     *out = NULL;
@@ -119,7 +118,6 @@ int cg_database_open_mysql(const cg_database_mysql_config *config, cg_database *
         mysql_options(database->mysql, MYSQL_OPT_CONNECT_TIMEOUT, &timeout) != 0 ||
         mysql_options(database->mysql, MYSQL_OPT_READ_TIMEOUT, &io_timeout) != 0 ||
         mysql_options(database->mysql, MYSQL_OPT_WRITE_TIMEOUT, &io_timeout) != 0 ||
-        mysql_options(database->mysql, MYSQL_OPT_RECONNECT, &reconnect) != 0 ||
         mysql_options(database->mysql, MYSQL_SET_CHARSET_NAME, config->charset) != 0 ||
         mysql_real_connect(database->mysql, config->host, config->user, config->password,
             config->name, config->port == 0 ? 3306 : config->port, NULL, CLIENT_FOUND_ROWS) == NULL ||
