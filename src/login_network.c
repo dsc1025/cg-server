@@ -24635,14 +24635,19 @@ static int give_pet_by_enemy_index(cg_login_network *network, int slot, int inde
     const cg_character_pet_creation_context *creation = network->npc_pet_creation;
     cg_character_login_state state;
     cg_character_pet_source source;
+    int32_t serial;
+    int created;
 
     if (generation == NULL || creation == NULL || actions == NULL ||
         actions->selection == NULL || actions->selection->calculation == NULL) return 0;
     if (!cg_character_pet_generate_source(index, level, 0, generation, &state, &source)) return 0;
-    return cg_login_network_create_pet(network, slot, network->connections[slot].session.serial,
-                                       &source, creation, generation->stats,
-                                       actions->selection->calculation->suits,
-                                       actions->selection->calculation->limits, pet_slot);
+    serial = network->connections[slot].session.serial;
+    created = cg_login_network_create_pet(network, slot, serial, &source, creation, generation->stats,
+                                           actions->selection->calculation->suits,
+                                           actions->selection->calculation->limits, pet_slot);
+    if (created != 0 && actions->state != NULL &&
+        !cg_login_network_send_pet_skills(network, slot, serial, *pet_slot, actions->state->pet_skills)) return -1;
+    return created;
 }
 
 static int give_pet_by_enemy_id(cg_login_network *network, int slot, int id, int *pet_slot)
