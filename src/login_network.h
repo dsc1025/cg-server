@@ -34,8 +34,7 @@ typedef struct {
     cg_item_template_random random;
     void *random_context;
     const cg_localized_messages *messages;
-    const char *command_prefix;
-    int (*command)(void *context, cg_character_runtime *sender, const char *text, int privileged);
+
     /* Returns 1 found, 0 no guild, -1 failed; members remain borrowed for this request. */
     int (*guild)(void *context, const cg_character_runtime *sender, cg_login_guild_chat *out);
     void *context;
@@ -189,6 +188,8 @@ typedef struct {
     int32_t fcwait;
     int unfair_user_down;
     int macro_user_down;
+    char (*gm_accounts)[sizeof(((cg_login_session *)0)->cdkey)];
+    size_t gm_account_count;
     int anitcheatingflg;
     int highspeedblock;
     int32_t highspeedmovenum;
@@ -664,6 +665,7 @@ struct cg_login_entry_context {
 int cg_login_network_init(cg_login_network *network, size_t count,
                             size_t buffer_capacity, cg_login_queue *queue);
 void cg_login_network_free(cg_login_network *network);
+void cg_login_network_load_gm_accounts(cg_login_network *network);
 int cg_login_network_attach(cg_login_network *network, int socket_fd, const char *ip);
 void cg_login_network_detach(cg_login_network *network, size_t slot);
 int cg_login_network_bind_entry(cg_login_network *network,

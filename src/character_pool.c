@@ -173,9 +173,20 @@ size_t cg_character_pool_capacity(const cg_character_pool *pool)
     return pool == NULL ? 0 : pool->capacity;
 }
 
+void cg_character_pool_player_usage(const cg_character_pool *pool, size_t *used, size_t *capacity)
+{
+    *capacity = pool == NULL || !pool->partitioned ? 0 : pool->player_capacity;
+    *used = *capacity == 0 ? 0 : *capacity - pool->count;
+}
+
 size_t cg_character_pool_pet_capacity(const cg_character_pool *pool)
 {
     return pool == NULL ? 0 : pool->pet_capacity;
+}
+
+size_t cg_character_pool_pet_used(const cg_character_pool *pool)
+{
+    return pool == NULL ? 0 : pool->pet_capacity - pool->pet_count;
 }
 
 static cg_character_pet_slot *managed_pet(const cg_character_pool *pool, int number)
@@ -1591,6 +1602,11 @@ size_t cg_character_pool_pet_number_base(const cg_character_pool *pool)
 size_t cg_character_pool_other_capacity(const cg_character_pool *pool)
 {
     return pool == NULL || !pool->partitioned ? 0 : pool->npc_capacity;
+}
+
+size_t cg_character_pool_other_used(const cg_character_pool *pool)
+{
+    return pool == NULL || !pool->partitioned ? 0 : pool->npc_capacity - pool->npc_count;
 }
 
 size_t cg_character_pool_other_number_base(const cg_character_pool *pool)

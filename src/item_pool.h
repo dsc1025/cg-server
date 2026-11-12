@@ -40,6 +40,7 @@ int cg_item_pool_move_pet_equipment(cg_item_pool *pool, cg_item_equipment_owner 
                                     const cg_item_pet_equipment_context *context);
 
 int cg_item_pool_create(size_t capacity, cg_item_pool **out);
+void cg_item_pool_usage(const cg_item_pool *pool, size_t *used, size_t *capacity);
 void cg_item_pool_free(cg_item_pool *pool);
 int cg_item_pool_reserve(cg_item_pool *pool);
 int cg_item_pool_generate(cg_item_pool *pool, const cg_character_item_factory *factory,

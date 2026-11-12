@@ -1124,6 +1124,7 @@ int cg_game_resources_create_loaded(const cg_game_resources_context *context,
     if (!cg_login_network_init(&resources->network, connection_count,
                                  context->buffer_capacity, &resources->queue)) goto fail;
     resources->network_initialized = 1;
+    cg_login_network_load_gm_accounts(&resources->network);
     resources->network.compression = resources->data->compression;
     resources->selection_random = context->selection_random;
     resources->selection_random_context = context->selection_random_context;

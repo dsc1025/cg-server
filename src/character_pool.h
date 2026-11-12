@@ -1308,6 +1308,7 @@ int cg_character_pool_create_partitioned(size_t players, size_t pets, size_t npc
                                             cg_map_objects *objects, cg_character_pool **out);
 size_t cg_character_pool_pet_number_base(const cg_character_pool *pool);
 size_t cg_character_pool_other_capacity(const cg_character_pool *pool);
+size_t cg_character_pool_other_used(const cg_character_pool *pool);
 size_t cg_character_pool_other_number_base(const cg_character_pool *pool);
 /* Reserve an inactive slot from the NPC/monster queue; 1 reserved, 0 exhausted, -1 invalid. */
 int cg_character_pool_reserve_other(cg_character_pool *pool, int *number);
@@ -1344,8 +1345,10 @@ int cg_character_pool_export_ground_pets(cg_character_pool *pool, int guild,
                                             void *context);
 
 size_t cg_character_pool_capacity(const cg_character_pool *pool);
+void cg_character_pool_player_usage(const cg_character_pool *pool, size_t *used, size_t *capacity);
 int cg_character_pool_uses_objects(const cg_character_pool *pool, const cg_map_objects *objects);
 size_t cg_character_pool_pet_capacity(const cg_character_pool *pool);
+size_t cg_character_pool_pet_used(const cg_character_pool *pool);
 int cg_character_pool_pet_number(void *context, const cg_character_runtime *owner, int slot);
 /* Releases detached data and its managed number; carried pets must be detached first. */
 int cg_character_pool_free_detached_pet(cg_character_pool *pool, cg_character_pet_slot *pet);

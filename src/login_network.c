@@ -10,6 +10,7 @@
 #include "protocol_fields.h"
 #include "character_growth.h"
 
+#include <errno.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -243,6 +244,68 @@ void cg_login_network_detach(cg_login_network *network, size_t slot)
     release_connection(network, slot);
 }
 
+void cg_login_network_load_gm_accounts(cg_login_network *network)
+{
+    const char *path = "data/gmset.txt";
+    char (*accounts)[sizeof(((cg_login_session *)0)->cdkey)] = NULL;
+    char line[sizeof(*accounts) + 1];
+    size_t count = 0;
+    size_t capacity = 0;
+    size_t length = 0;
+    FILE *file;
+    int byte;
+
+    free(network->gm_accounts);
+    network->gm_accounts = NULL;
+    network->gm_account_count = 0;
+    file = fopen(path, "rb");
+    if (file == NULL) {
+        if (errno != ENOENT) fprintf(stderr, "Cannot read %s; GM authorization disabled.\n", path);
+        return;
+    }
+
+    for (;;) {
+        byte = fgetc(file);
+        if (byte != EOF && byte != '\n') {
+            if (length == sizeof(line) - 1 || byte == '\0') goto invalid;
+            line[length++] = (char)byte;
+            continue;
+        }
+        if (ferror(file)) goto invalid;
+        if (length > 0 && line[length - 1] == '\r') --length;
+        if (length != 0) {
+            if (length >= sizeof(*accounts)) goto invalid;
+            for (size_t i = 0; i < length; ++i) {
+                unsigned char character = (unsigned char)line[i];
+
+                if (character <= ' ' || character == 0x7f || character == ',') goto invalid;
+            }
+            if (count == capacity) {
+                if (capacity > SIZE_MAX / 2 / sizeof(*accounts)) goto invalid;
+                size_t next_capacity = capacity == 0 ? 16 : capacity * 2;
+                void *expanded = realloc(accounts, next_capacity * sizeof(*accounts));
+
+                if (expanded == NULL) goto invalid;
+                accounts = expanded;
+                capacity = next_capacity;
+            }
+            memcpy(accounts[count], line, length);
+            accounts[count++][length] = '\0';
+        }
+        if (byte == EOF) break;
+        length = 0;
+    }
+    fclose(file);
+    network->gm_accounts = accounts;
+    network->gm_account_count = count;
+    return;
+
+invalid:
+    fclose(file);
+    free(accounts);
+    fprintf(stderr, "Invalid or unreadable %s; GM authorization disabled.\n", path);
+}
+
 void cg_login_network_free(cg_login_network *network)
 {
     size_t i;
@@ -253,6 +316,7 @@ void cg_login_network_free(cg_login_network *network)
     for (i = 0; i < network->count; ++i) release_connection(network, i);
     free(network->connections);
     free(network->npc_event_pools);
+    free(network->gm_accounts);
     memset(network, 0, sizeof(*network));
 }
 
@@ -5746,19 +5810,14 @@ done:
     return result;
 }
 
-static void broadcast_remove_object(cg_login_network *network,
-                                    const cg_character_runtime *character)
+static void broadcast_remove_map_object(cg_login_network *network, const cg_map_object *object)
 {
     const cg_world_map_service *world = network->world;
-    const cg_map_object *object;
     char packet[32];
     size_t length;
     size_t i;
 
-    if (world == NULL || world->objects == NULL) return;
-    object = cg_map_objects_get(world->objects, character->map_object);
-    if (object == NULL || object->fields[0] != 1 || object->fields[1] != character->number ||
-        !cg_world_protocol_remove_object(object->number, packet, sizeof(packet), &length)) return;
+    if (!cg_world_protocol_remove_object(object->number, packet, sizeof(packet), &length)) return;
     for (i = 0; i < network->count; ++i) {
         cg_login_connection *connection = network->connections + i;
         const cg_character_runtime *recipient;
@@ -5783,6 +5842,24 @@ static void broadcast_remove_object(cg_login_network *network,
         cg_login_network_emit(network, (int)i, packet, length);
     }
 }
+static const cg_map_object *character_broadcast_object(const cg_login_network *network,
+                                                      const cg_character_runtime *character)
+{
+    const cg_world_map_service *world = network->world;
+    const cg_map_object *object;
+
+    if (world == NULL || world->objects == NULL) return NULL;
+    object = cg_map_objects_get(world->objects, character->map_object);
+    return object != NULL && object->fields[0] == 1 && object->fields[1] == character->number ? object : NULL;
+}
+
+static void broadcast_remove_object(cg_login_network *network, const cg_character_runtime *character)
+{
+    const cg_map_object *object = character_broadcast_object(network, character);
+
+    if (object != NULL) broadcast_remove_map_object(network, object);
+}
+
 
 int cg_login_network_submit_checkpoint(cg_login_network *network, int slot, int32_t serial)
 {
@@ -7545,6 +7622,8 @@ static void item_activation_warp_chain(void *context, cg_character_runtime *memb
     int count;
     int i;
     int same_map = 1;
+    const cg_map_object *object;
+    cg_map_object origin;
     warp_follow_path path = {member->number, previous};
     const warp_follow_path *visited;
 
@@ -7560,11 +7639,13 @@ static void item_activation_warp_chain(void *context, cg_character_runtime *memb
         binding->success = 0;
         return;
     }
-    broadcast_remove_object(network, member);
+    object = character_broadcast_object(network, member);
+    if (object != NULL) origin = *object;
     if (!cg_character_pool_relocate(pool, member->number, destination)) {
         binding->success = 0;
         return;
     }
+    if (object != NULL) broadcast_remove_map_object(network, &origin);
     for (slot = 0; slot < network->count && item_target_character(network, (int)slot) != member; ++slot) {}
     if (member->state.integers[0] == 1) {
         if (slot < network->count) {
@@ -7636,6 +7717,16 @@ static void item_activation_warp_move(void *context, cg_character_runtime *membe
     item_activation_warp_chain(context, member, destination, NULL, 1);
 }
 
+static int network_warp_character_at_slot(cg_login_network *network, int slot, cg_character_runtime *character,
+                                           const int32_t destination[4], int follow_linked)
+{
+    item_activation_notifications binding = {network, character, network->item_activation, slot,
+        network->connections[slot].session.serial, network->current_time, 1};
+
+    item_activation_warp_chain(&binding, character, destination, NULL, follow_linked);
+    return binding.success;
+}
+
 static int network_warp_character(cg_login_network *network, cg_character_runtime *character,
                                    const int32_t destination[4], int follow_linked)
 {
@@ -7646,11 +7737,7 @@ static int network_warp_character(cg_login_network *network, cg_character_runtim
 
         if (connection->socket_fd >= 0 &&
             cg_character_pool_get(connection->character_pool, character->number) == character) {
-            item_activation_notifications binding = {network, character, network->item_activation, (int)slot,
-                                                        connection->session.serial, network->current_time, 1};
-
-            item_activation_warp_chain(&binding, character, destination, NULL, follow_linked);
-            return binding.success;
+            return network_warp_character_at_slot(network, (int)slot, character, destination, follow_linked);
         }
     }
     return 0;
@@ -22570,7 +22657,7 @@ static int npc_send_physical_inventory(cg_login_network *network, int slot, int3
 }
 
 static int npc_event_reward_items(cg_login_network *network, int slot, int id, int quantity, int identified,
-                                    const int32_t *minutes, int32_t notice_id)
+                                    const int32_t *minutes, int32_t notice_id, int separate_items, int *granted)
 {
     const cg_login_inventory_action_context *actions = network->inventory_actions;
     cg_login_connection *connection = network->connections + slot;
@@ -22622,10 +22709,10 @@ static int npc_event_reward_items(cg_login_network *network, int slot, int id, i
                 }
             }
         }
-        if (destination < 0) return 0;
+        if (destination < 0) break;
         number = cg_item_pool_generate(items, factory, id, (uint32_t)network->current_time);
         entry = cg_item_pool_get(items, number);
-        if (entry == NULL) return 0;
+        if (entry == NULL) break;
         if (identified >= 0) entry->item.fields[63] = identified;
         if (minutes != NULL) {
             entry->item.fields[63] = 1;
@@ -22635,37 +22722,40 @@ static int npc_event_reward_items(cg_login_network *network, int slot, int id, i
         name = entry->item.strings[entry->item.fields[63] == 1 ? 1 : 0];
         if (memchr(name, '\0', sizeof(entry->item.strings[0])) == NULL) {
             cg_character_pool_release_item(pool, number);
-            return 0;
+            break;
         }
         written = snprintf(notice, sizeof(notice), format, name);
         if (written < 0 || (size_t)written >= sizeof(notice)) {
             cg_character_pool_release_item(pool, number);
-            return 0;
+            break;
         }
-        if (owner->work_4148 == 0 &&
-            (!cg_world_protocol_zd(notice, packet, sizeof(packet), &length) ||
-             !cg_login_network_emit(network, slot, packet, length))) result = 0;
-        if (entry->item.fields[63] == 1 && entry->item.fields[10] > 1) {
+        if (!separate_items && entry->item.fields[63] == 1 && entry->item.fields[10] > 1) {
             delivered = quantity < entry->item.fields[10] ? quantity : entry->item.fields[10];
             entry->item.fields[9] = delivered;
         }
         if (!cg_character_pool_attach_inventory(pool, owner->number, destination, number)) {
             cg_character_pool_release_item(pool, number);
-            return 0;
+            break;
         }
         quantity -= delivered;
+        if (granted != NULL) *granted += delivered;
+        if (owner->work_4148 == 0 &&
+            (!cg_world_protocol_zd(notice, packet, sizeof(packet), &length) ||
+             !cg_login_network_emit(network, slot, packet, length))) result = 0;
         if (!npc_send_physical_inventory(network, slot, connection->session.serial,
                                          &destination, 1, actions->state->inventory)) result = 0;
+        if (separate_items && !result) break;
     }
+    if (quantity > 0 && (granted == NULL || *granted == 0)) return 0;
     if (!cg_character_pool_recalculate_login(pool, owner->number, actions->selection->calculation) ||
         !cg_login_network_send_status_mask(network, slot, -1, actions->state->status)) result = 0;
     if (!broadcast_entry_object(network, owner)) result = 0;
-    return result;
+    return result && quantity <= 0;
 }
 
 static int npc_event_reward(cg_login_network *network, int slot, int id, int quantity, int identified)
 {
-    return npc_event_reward_items(network, slot, id, quantity, identified, NULL, -1);
+    return npc_event_reward_items(network, slot, id, quantity, identified, NULL, -1, 0, NULL);
 }
 
 static int npc_event_reward_option(const char **cursor, int *id, int *weight, int *quantity)
@@ -22751,7 +22841,7 @@ static int npc_event_give_item(cg_login_network *network, int slot, const char *
     }
     if (*text != '\0') return 0;
     return npc_event_reward_items(network, slot, id, quantity, timed ? 1 : identified,
-                                   timed ? &minutes : NULL, notice);
+                                   timed ? &minutes : NULL, notice, 0, NULL);
 }
 
 static int32_t npc_event_ship_seconds(const cg_login_network *network, int id, int target, int specified)
@@ -26658,6 +26748,413 @@ static int chat_channel(cg_login_network *network, int slot, cg_character_runtim
     return success;
 }
 
+static int gm_account_matches(const cg_login_network *network, const char *cdkey)
+{
+    for (size_t i = 0; i < network->gm_account_count; ++i) {
+        if (strcmp(network->gm_accounts[i], cdkey) == 0) return 1;
+    }
+    return 0;
+}
+
+static int gm_find_online_character(cg_login_network *network, const char *cdkey, size_t length, const char **result)
+{
+    int slot = -1;
+
+    if (length == 0) {
+        *result = "missing account";
+        return -1;
+    }
+    for (size_t i = 0; i < network->count; ++i) {
+        const cg_character_runtime *character = item_target_character(network, (int)i);
+
+        const char *session_cdkey = network->connections[i].session.cdkey;
+
+        if (character == NULL || strcmp(character->state.cdkey, session_cdkey) != 0 ||
+            strlen(session_cdkey) != length || memcmp(session_cdkey, cdkey, length) != 0) continue;
+        if (slot >= 0) {
+            *result = "multiple online characters for account";
+            return -1;
+        }
+        slot = (int)i;
+    }
+    if (slot < 0) *result = "account not online";
+    return slot;
+}
+
+static const char *gm_write_command(cg_login_network *network, int slot, cg_character_runtime *owner,
+                                    const char *command, const char *arguments, int allowed,
+                                    char *reply, size_t reply_capacity)
+{
+    const cg_login_session *session = &network->connections[slot].session;
+    const char *cdkey = session->cdkey;
+    int32_t actor_registration = owner->state.integers[49];
+    const char *result = "denied";
+    char target[192] = "online players";
+
+    reply[0] = '\0';
+
+    if (strcmp(command, "warp") == 0 || strcmp(command, "warpuser") == 0) {
+        int warp_other = strcmp(command, "warpuser") == 0;
+        int32_t destination[4];
+        int valid = 1;
+        int target_slot = slot;
+
+        if (allowed && warp_other) {
+            const char *target_cdkey = arguments + strspn(arguments, " ");
+            size_t length = strcspn(target_cdkey, " ");
+
+            target_slot = gm_find_online_character(network, target_cdkey, length, &result);
+            arguments = target_cdkey + length;
+            if (target_slot >= 0) owner = item_target_character(network, target_slot);
+        }
+        for (size_t i = 0; i < 4; ++i) {
+            if (*arguments != ' ') {
+                valid = 0;
+                break;
+            }
+            arguments += strspn(arguments, " ");
+            if (!npc_event_read_integer(&arguments, &destination[i])) {
+                valid = 0;
+                break;
+            }
+        }
+        if (warp_other) snprintf(target, sizeof(target), "character unresolved");
+        else snprintf(target, sizeof(target), "character=%d", owner->number);
+        if (allowed) {
+            if (target_slot >= 0) result = "invalid destination";
+            if (valid && target_slot >= 0 && owner != NULL && arguments[strspn(arguments, " ")] == '\0') {
+                const cg_login_session *target_session = &network->connections[target_slot].session;
+
+                snprintf(target, sizeof(target),
+                         "account=%.*s registration=%d serial=%d destination=%d/%d/%d/%d",
+                         (int)strcspn(target_session->cdkey, "\r\n"), target_session->cdkey,
+                         owner->state.integers[49], target_session->serial,
+                         destination[0], destination[1], destination[2], destination[3]);
+                if (owner->work_4148 != 0 || owner->work_784 != 1) {
+                    result = "character state prevents warp";
+                } else if (network->world != NULL && network->world->maps != NULL && network->world->objects != NULL &&
+                    network->inventory_actions != NULL && network->inventory_actions->state != NULL &&
+                    cg_character_pool_uses_objects(network->connections[target_slot].character_pool, network->world->objects) &&
+                    network->inventory_actions->selection != NULL &&
+                    network->inventory_actions->selection->position != NULL) {
+                    const cg_map_tiles *tiles = network->inventory_actions->selection->position->tiles;
+                    const cg_map_file *map = cg_map_registry_find(network->world->maps,
+                                                                   (unsigned)destination[0], destination[1]);
+
+                    if (tiles == NULL || !cg_map_cell_walkable(map, tiles, destination[2], destination[3], -1)) {
+                        result = "destination not walkable";
+                    } else if (memcmp(owner->state.integers + 3, destination, sizeof(destination)) == 0) {
+                        result = "already at destination";
+                    } else if (network_warp_character_at_slot(network, target_slot, owner, destination, 0)) {
+                        result = "ok";
+                    } else if (memcmp(owner->state.integers + 3, destination, sizeof(destination)) == 0) {
+                        result = "position updated with follow-up failure";
+                    } else {
+                        result = "warp failed";
+                    }
+                }
+            }
+        }
+    } else if (strcmp(command, "gold") == 0) {
+        const cg_login_inventory_action_context *actions = network->inventory_actions;
+        int32_t amount;
+
+        snprintf(target, sizeof(target), "character=%d", owner->number);
+        if (allowed) {
+            arguments += strspn(arguments, " ");
+            result = "invalid balance or character state";
+            if (npc_event_read_integer(&arguments, &amount) && network->npc_gold_limit >= 0 &&
+                arguments[strspn(arguments, " ")] == '\0' &&
+                owner->work_4148 == 0 && owner->work_784 == 1 &&
+                actions != NULL && actions->selection != NULL && actions->selection->calculation != NULL &&
+                actions->state != NULL && actions->state->status != NULL) {
+                int refreshed;
+
+                if (amount < 0) amount = 0;
+                if (amount > network->npc_gold_limit) amount = network->npc_gold_limit;
+                snprintf(target, sizeof(target), "character=%d gold=%d->%d",
+                         owner->number, owner->state.integers[54], amount);
+                owner->state.integers[54] = amount;
+                refreshed = cg_character_pool_recalculate_login(network->connections[slot].character_pool,
+                    owner->number, actions->selection->calculation);
+                if (!cg_login_network_send_status_mask(network, slot, INT32_C(0x08000000),
+                                                        actions->state->status)) refreshed = 0;
+                result = refreshed ? "ok" : "gold set with refresh failure";
+                snprintf(reply, reply_capacity, "Gold set to %d.%s", amount,
+                         refreshed ? "" : " Client refresh failed.");
+            }
+        }
+    } else if (strcmp(command, "additem") == 0) {
+        int32_t id;
+        int32_t quantity = 1;
+        int granted = 0;
+
+        snprintf(target, sizeof(target), "character=%d", owner->number);
+        if (allowed) {
+            arguments += strspn(arguments, " ");
+            result = "invalid item or character state";
+            if (npc_event_read_integer(&arguments, &id)) {
+                size_t separator = strspn(arguments, " ");
+                int valid = 1;
+
+                if (separator != 0 && arguments[separator] != '\0') {
+                    arguments += separator;
+                    quantity = id;
+                    valid = npc_event_read_integer(&arguments, &id);
+                }
+                if (valid && id >= 0 && quantity > 0 && arguments[strspn(arguments, " ")] == '\0' &&
+                    owner->work_4148 == 0 && owner->work_784 == 1) {
+                    int refreshed = npc_event_reward_items(network, slot, id, quantity, -1, NULL, -1, 1, &granted);
+
+                    snprintf(target, sizeof(target), "character=%d item=%d granted=%d/%d",
+                             owner->number, id, granted, quantity);
+                    if (granted == quantity) result = refreshed ? "ok" : "item granted with refresh failure";
+                    else result = granted == 0 ? "item not granted" : "partial item grant";
+                    snprintf(reply, reply_capacity, "Granted %d of %d items (ID %d).%s",
+                             granted, quantity, id,
+                             granted == quantity && !refreshed ? " Client refresh failed." : "");
+                }
+            }
+        }
+    } else if (strcmp(command, "killuser") == 0) {
+        int target_slot = -1;
+
+        snprintf(target, sizeof(target), "character unresolved");
+        if (allowed) {
+            arguments += strspn(arguments, " ");
+            size_t length = strcspn(arguments, " ");
+
+            if (arguments[length + strspn(arguments + length, " ")] == '\0') {
+                target_slot = gm_find_online_character(network, arguments, length, &result);
+            } else {
+                result = "invalid account argument";
+            }
+            if (target_slot >= 0) {
+                cg_login_connection *target_connection = network->connections + target_slot;
+
+                const cg_character_runtime *recipient = item_target_character(network, target_slot);
+                const cg_login_session *target_session = &target_connection->session;
+
+                snprintf(target, sizeof(target), "account=%.*s registration=%d serial=%d",
+                         (int)strcspn(target_session->cdkey, "\r\n"), target_session->cdkey,
+                         recipient->state.integers[49], target_session->serial);
+                if (target_slot == slot) {
+                    result = "self disconnect rejected";
+                } else {
+                    target_connection->session.closing = 1;
+                    result = "disconnect requested";
+                }
+            }
+        }
+    } else if (allowed) {
+        char packet[1024];
+        size_t length;
+        const unsigned char *cursor;
+
+        arguments += strspn(arguments, " ");
+        cursor = (const unsigned char *)arguments;
+        while (*cursor >= 0x20 && *cursor != 0x7f) ++cursor;
+        result = "invalid announcement";
+        if (*cursor == '\0' && cursor != (const unsigned char *)arguments &&
+            (size_t)(cursor - (const unsigned char *)arguments) <= 200 &&
+            cg_world_protocol_zd(arguments, packet, sizeof(packet), &length)) {
+            size_t delivered = 0;
+            size_t failed = 0;
+
+            for (size_t i = 0; i < network->count; ++i) {
+                const cg_character_runtime *recipient = item_target_character(network, (int)i);
+                cg_protocol_stream *output = &network->connections[i].output;
+
+                if (recipient == NULL || recipient->work_784 != 1 || recipient->work_4148 != 0) continue;
+                if (cg_protocol_stream_append(output, packet, length)) ++delivered;
+                else ++failed;
+            }
+            snprintf(target, sizeof(target), "online players queued=%zu failed=%zu", delivered, failed);
+            result = failed == 0 ? "ok" : delivered == 0 ? "failed" : "partial delivery";
+            snprintf(reply, reply_capacity, "Announcement queued for %zu players. Failed: %zu.",
+                     delivered, failed);
+        }
+    }
+    fprintf(stderr, "GM time=%lld account=%.*s registration=%d serial=%d command=%s target=%s result=%s\n",
+            (long long)network->current_time, (int)strcspn(cdkey, "\r\n"), cdkey,
+            actor_registration, session->serial, command, target, result);
+    if (*reply != '\0') return reply;
+    if (strcmp(result, "ok") == 0) return "GM command completed.";
+    if (!allowed) return "GM command denied.";
+    if (strcmp(result, "disconnect requested") == 0) return "GM disconnect requested.";
+    if (strcmp(result, "already at destination") == 0) return "Character is already at the destination.";
+    if (strcmp(result, "position updated with follow-up failure") == 0)
+        return "Character moved. A subsequent warp update failed.";
+
+    snprintf(reply, reply_capacity, "GM command failed: %s.", result);
+    return reply;
+}
+
+
+typedef enum {
+    GM_HELP,
+    GM_SYSINFO,
+    GM_WRITE,
+    GM_WATCH
+} gm_command_kind;
+
+static const struct {
+    const char *name;
+    gm_command_kind kind;
+    const char *usage;
+} gm_commands[] = {
+    {"help", GM_HELP, "[help] or [help command]"},
+    {"sysinfo", GM_SYSINFO, "[sysinfo]"},
+    {"announce", GM_WRITE, "[announce message]"},
+    {"warp", GM_WRITE, "[warp map-group floor x y]"},
+    {"warpuser", GM_WRITE, "[warpuser cdkey map-group floor x y]"},
+    {"killuser", GM_WRITE, "[killuser cdkey]"},
+    {"gold", GM_WRITE, "[gold amount]"},
+    {"additem", GM_WRITE, "[additem item-id] or [additem quantity item-id]"},
+    {"ringwatch", GM_WATCH, "[ringwatch]"},
+    {"battlewatch", GM_WATCH, "[battlewatch]"}
+};
+
+static int receive_gm_command(cg_login_network *network, int slot,
+                              cg_character_runtime *owner, const char *command)
+{
+    const char *cdkey = network->connections[slot].session.cdkey;
+    int operator = strcmp(owner->state.cdkey, cdkey) == 0 && gm_account_matches(network, cdkey);
+    char packet[1024];
+    char status[384] = "GM commands:";
+    size_t length;
+    size_t name_length = strcspn(command, " ");
+    size_t count = sizeof(gm_commands) / sizeof(gm_commands[0]);
+    size_t index;
+    const char *message = "GM command denied.";
+
+    for (index = 0; index < count; ++index) {
+        const char *name = gm_commands[index].name;
+
+        if (strlen(name) == name_length && strncmp(command, name, name_length) == 0) break;
+    }
+    if (index == count && !operator) return -1;
+    if (index < count && gm_commands[index].kind == GM_WRITE) {
+        message = gm_write_command(network, slot, owner, gm_commands[index].name, command + name_length,
+                                   operator, status, sizeof(status));
+    } else if (operator) {
+        message = "Unknown GM command or invalid arguments.";
+        if (index < count) {
+            const char *arguments = command + name_length;
+
+            if (gm_commands[index].kind == GM_HELP || arguments[strspn(arguments, " ")] == '\0') {
+                switch (gm_commands[index].kind) {
+                case GM_HELP: {
+                    const char *requested = arguments + strspn(arguments, " ");
+                    size_t requested_length = strcspn(requested, " ");
+                    size_t used = strlen(status);
+
+                    if (requested[requested_length + strspn(requested + requested_length, " ")] != '\0') break;
+
+                    for (size_t i = 0; i < count; ++i) {
+                        int written;
+
+
+                        if (gm_commands[i].kind == GM_WATCH && network->watch_command == NULL) continue;
+                        if (requested_length != 0) {
+                            if (strlen(gm_commands[i].name) == requested_length &&
+                                strncmp(requested, gm_commands[i].name, requested_length) == 0) {
+                                message = gm_commands[i].usage;
+                                break;
+                            }
+                            continue;
+                        }
+                        written = snprintf(status + used, sizeof(status) - used, " %s", gm_commands[i].name);
+                        if (written < 0 || (size_t)written >= sizeof(status) - used) break;
+                        used += (size_t)written;
+                    }
+                    if (requested_length == 0) message = status;
+                    break;
+                }
+                case GM_SYSINFO: {
+                    cg_character_pool *pool = network->connections[slot].character_pool;
+                    const cg_item_pool *items = cg_character_pool_items(pool);
+                    size_t online = 0;
+                    size_t connected = 0;
+                    size_t player_used;
+                    size_t player_capacity;
+
+                    for (size_t i = 0; i < network->count; ++i) {
+                        if ((int)i == network->upstream_slot || network->connections[i].socket_fd < 0) continue;
+                        ++connected;
+                        if (item_target_character(network, (int)i) != NULL) ++online;
+                    }
+                    if (network->world != NULL && network->world->objects != NULL) {
+                        const cg_map_objects *objects = network->world->objects;
+                        snprintf(status, sizeof(status), "Online characters: %zu. Client connections: %zu. Map objects: %zu/%zu.",
+                                 online, connected, cg_map_objects_used(objects), cg_map_objects_capacity(objects));
+                    } else {
+                        snprintf(status, sizeof(status), "Online characters: %zu. Client connections: %zu. Map objects unavailable.",
+                                 online, connected);
+                    }
+                    cg_character_pool_player_usage(pool, &player_used, &player_capacity);
+                    if (player_capacity != 0) {
+                        size_t used = strlen(status);
+
+                        snprintf(status + used, sizeof(status) - used, " Player slots: %zu/%zu.",
+                                 player_used, player_capacity);
+                    }
+                    if (items != NULL) {
+                        size_t item_used;
+                        size_t item_capacity;
+                        size_t used = strlen(status);
+
+                        cg_item_pool_usage(items, &item_used, &item_capacity);
+                        snprintf(status + used, sizeof(status) - used, " Item slots: %zu/%zu.",
+                                 item_used, item_capacity);
+                    }
+                    if (cg_character_pool_pet_capacity(pool) != 0) {
+                        size_t used = strlen(status);
+
+                        snprintf(status + used, sizeof(status) - used, " Pet slots: %zu/%zu.",
+                                 cg_character_pool_pet_used(pool), cg_character_pool_pet_capacity(pool));
+                    }
+                    if (cg_character_pool_other_capacity(pool) != 0) {
+                        size_t used = strlen(status);
+
+                        snprintf(status + used, sizeof(status) - used, " NPC slots: %zu/%zu.",
+                                 cg_character_pool_other_used(pool), cg_character_pool_other_capacity(pool));
+                    }
+                    if (network->battle_runtime != NULL && network->battle_runtime->battles != NULL) {
+                        const cg_battle_runtime_context *runtime = network->battle_runtime;
+                        size_t active = 0;
+                        size_t used = strlen(status);
+
+                        for (size_t i = 0; i < runtime->count; ++i) {
+                            if (runtime->battles[i].active) ++active;
+                        }
+                        snprintf(status + used, sizeof(status) - used, " Battles: %zu/%zu.",
+                                 active, runtime->count);
+                    }
+                    message = status;
+                    break;
+                }
+                case GM_WATCH:
+                    if (network->watch_command != NULL &&
+                        network->watch_command(network->watch_window_context, owner->number,
+                                               gm_commands[index].name, 1) > 0) return 1;
+                    message = "GM command failed.";
+                    break;
+                case GM_WRITE:
+                    break;
+                }
+            }
+        }
+    }
+    if (!cg_world_protocol_zd(message, packet, sizeof(packet), &length)) return 0;
+    if (!cg_protocol_stream_append(&network->connections[slot].output, packet, length)) {
+        fprintf(stderr, "GM reply queue unavailable: slot=%d serial=%d\n",
+                slot, network->connections[slot].session.serial);
+    }
+    return 1;
+}
+
+
 static int receive_chat(cg_login_network *network, int slot, char *packet, const int32_t current_time[2])
 {
     const cg_login_chat_context *configuration = network->chat;
@@ -26697,35 +27194,11 @@ static int receive_chat(cg_login_network *network, int slot, char *packet, const
         goto done;
     }
     text_length = strlen(request.text);
-    if (request.text[0] == '[' && request.text[text_length - 1] == ']') {
-        const char *command = request.text + 1;
-        size_t prefix_length;
-        int privileged = (owner->other_flags & 1u) != 0;
-
-        if (configuration == NULL || configuration->command_prefix == NULL) goto done;
+    if (text_length >= 2 && request.text[0] == '[' && request.text[text_length - 1] == ']') {
         request.text[text_length - 1] = '\0';
-        prefix_length = strlen(configuration->command_prefix);
-        if (strncmp(command, configuration->command_prefix, prefix_length) == 0) {
-            size_t command_length = strlen(command);
-
-            if (command_length <= prefix_length) {
-                result = 1;
-                goto done;
-            }
-            command += prefix_length + 1;
-            privileged = 1;
-        }
-        if (network->watch_command != NULL) {
-            int handled = network->watch_command(network->watch_window_context, owner->number, command, privileged);
-
-            if (handled >= 0) {
-                result = handled > 0;
-                goto done;
-            }
-        }
-        if (configuration->command == NULL) goto done;
-        result = configuration->command(configuration->context, owner, command, privileged) > 0;
-        goto done;
+        result = receive_gm_command(network, slot, owner, request.text + 1);
+        if (result >= 0) goto done;
+        request.text[text_length - 1] = ']';
     }
     if ((owner->other_flags & 1u) != 0 &&
         (strchr(request.text, '[') != NULL || strchr(request.text, ']') != NULL)) {

@@ -19,6 +19,7 @@ struct cg_map_objects {
     cg_map_object *entries;
     size_t capacity;
     size_t cursor;
+    size_t used;
     object_cell *cells;
 };
 
@@ -104,6 +105,7 @@ int cg_map_objects_add(cg_map_objects *objects, const int fields[12])
     if (cell->last == SIZE_MAX) cell->first = index;
     else objects->entries[cell->last].next = index;
     cell->last = index;
+    ++objects->used;
     return (int)index;
 }
 
@@ -130,6 +132,7 @@ int cg_map_objects_remove(cg_map_objects *objects, int number)
                 if (cell->last == current) cell->last = previous;
                 entry->next = SIZE_MAX;
                 entry->fields[0] = 0;
+                --objects->used;
                 if (cell->first == SIZE_MAX) {
                     *link = cell->next;
                     free(cell);
@@ -141,6 +144,7 @@ int cg_map_objects_remove(cg_map_objects *objects, int number)
         break;
     }
     entry->fields[0] = 0;
+    --objects->used;
     return 0;
 }
 
@@ -310,6 +314,11 @@ int cg_map_objects_visit_visible(const cg_map_objects *objects, unsigned group, 
         }
     }
     return 1;
+}
+
+size_t cg_map_objects_used(const cg_map_objects *objects)
+{
+    return objects == NULL ? 0 : objects->used;
 }
 
 size_t cg_map_objects_capacity(const cg_map_objects *objects)

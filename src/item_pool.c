@@ -61,6 +61,14 @@ void cg_item_pool_free(cg_item_pool *pool)
     free(pool);
 }
 
+void cg_item_pool_usage(const cg_item_pool *pool, size_t *used, size_t *capacity)
+{
+    size_t slots = pool == NULL ? 0 : pool->capacity - 1;
+
+    *capacity = slots;
+    *used = pool == NULL ? 0 : slots - pool->count;
+}
+
 int cg_item_pool_reserve(cg_item_pool *pool)
 {
     size_t number;

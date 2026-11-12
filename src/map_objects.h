@@ -14,6 +14,7 @@ typedef struct cg_map_objects cg_map_objects;
 int cg_map_objects_create(const cg_map_registry *maps, size_t capacity, cg_map_objects **out);
 void cg_map_objects_free(cg_map_objects *objects);
 size_t cg_map_objects_capacity(const cg_map_objects *objects);
+size_t cg_map_objects_used(const cg_map_objects *objects);
 int cg_map_objects_add(cg_map_objects *objects, const int fields[12]);
 int cg_map_objects_remove(cg_map_objects *objects, int number);
 /* Preserves the object number and appends it to the destination cell, including same-cell moves. */
