@@ -24628,24 +24628,36 @@ int cg_login_network_encounter_npc(cg_login_network *network, int slot,
     return result;
 }
 
-static int npc_event_give_pet(cg_login_network *network, int slot, int id)
+static int give_pet_by_enemy_index(cg_login_network *network, int slot, int index, int32_t level, int *pet_slot)
 {
     const cg_login_inventory_action_context *actions = network->inventory_actions;
     const cg_character_pet_source_context *generation = network->npc_pet_generation;
     const cg_character_pet_creation_context *creation = network->npc_pet_creation;
     cg_character_login_state state;
     cg_character_pet_source source;
-    int index;
-    int pet_slot;
 
     if (generation == NULL || creation == NULL || actions == NULL ||
         actions->selection == NULL || actions->selection->calculation == NULL) return 0;
-    index = cg_enemy_find_index((void *)generation->enemies, id);
-    if (!cg_character_pet_generate_source(index, 0, 0, generation, &state, &source)) return 0;
+    if (!cg_character_pet_generate_source(index, level, 0, generation, &state, &source)) return 0;
     return cg_login_network_create_pet(network, slot, network->connections[slot].session.serial,
                                        &source, creation, generation->stats,
                                        actions->selection->calculation->suits,
-                                       actions->selection->calculation->limits, &pet_slot) != 0;
+                                       actions->selection->calculation->limits, pet_slot);
+}
+
+static int give_pet_by_enemy_id(cg_login_network *network, int slot, int id, int *pet_slot)
+{
+    const cg_character_pet_source_context *generation = network->npc_pet_generation;
+
+    if (generation == NULL || generation->enemies == NULL || generation->enemies->entries == NULL) return 0;
+    return give_pet_by_enemy_index(network, slot, cg_enemy_find_index((void *)generation->enemies, id), 0, pet_slot);
+}
+
+static int npc_event_give_pet(cg_login_network *network, int slot, int id)
+{
+    int pet_slot;
+
+    return give_pet_by_enemy_id(network, slot, id, &pet_slot) != 0;
 }
 
 static int npc_event_weighted_pet(cg_login_network *network, int slot, const char *options)
@@ -26884,6 +26896,88 @@ static const char *gm_write_command(cg_login_network *network, int slot, cg_char
                          refreshed ? "" : " Client refresh failed.");
             }
         }
+    } else if (strcmp(command, "makerandpet") == 0) {
+        const cg_character_pet_source_context *generation = network->npc_pet_generation;
+        cg_character_pool *pool = network->connections[slot].character_pool;
+
+        snprintf(target, sizeof(target), "character=%d", owner->number);
+        if (allowed) {
+            result = "invalid arguments or pet generation unavailable";
+            if (arguments[strspn(arguments, " ")] == '\0' && owner->work_4148 == 0 && owner->work_784 == 1 &&
+                owner->pets_loaded && generation != NULL && generation->random != NULL &&
+                generation->enemies != NULL && generation->enemies->entries != NULL &&
+                generation->enemies->count > 0 && generation->enemies->count <= INT_MAX) {
+                const cg_enemy_table *enemies = generation->enemies;
+                int enemy_ids[5];
+                int vacant = cg_character_pool_carried_pet_free_slots(pool, owner->number);
+                int granted = 0;
+                int created = 0;
+
+                while (granted < vacant) {
+                    int32_t level = 0;
+                    int pet_slot;
+                    int index;
+
+                    if ((size_t)granted < enemies->count) {
+                        const cg_enemy *entry = enemies->entries + granted;
+                        int low = entry->fields[2];
+                        int high = entry->fields[3];
+
+                        if (low > high) {
+                            int swap = low;
+                            low = high;
+                            high = swap;
+                        }
+                        level = generation->random(generation->random_context, low, high);
+                    }
+                    index = generation->random(generation->random_context, 0, (int)enemies->count - 1);
+                    created = give_pet_by_enemy_index(network, slot, index, level, &pet_slot);
+                    if (created == 0) break;
+                    enemy_ids[granted++] = enemies->entries[index].fields[0];
+                    if (created < 0) break;
+                }
+                snprintf(target, sizeof(target), "character=%d pets=%d/%d", owner->number, granted, vacant);
+                for (int i = 0; i < granted; ++i) {
+                    size_t used = strlen(target);
+
+                    snprintf(target + used, sizeof(target) - used, " pet_id=%d", enemy_ids[i]);
+                }
+                if (vacant == 0) result = "pet slots full";
+                else if (created < 0) result = "pet created with refresh failure";
+                else if (granted == vacant) result = "ok";
+                else result = granted == 0 ? "pet not created" : "partial pet grant";
+                snprintf(reply, reply_capacity, "Added %d of %d pets. %s.", granted, vacant, result);
+            }
+        }
+    } else if (strcmp(command, "makepet") == 0) {
+        int32_t id;
+        int pet_slot;
+
+        snprintf(target, sizeof(target), "character=%d", owner->number);
+        if (allowed) {
+            arguments += strspn(arguments, " ");
+            result = "invalid pet ID or character state";
+            if (npc_event_read_integer(&arguments, &id) && id >= 0 &&
+                arguments[strspn(arguments, " ")] == '\0' &&
+                owner->work_4148 == 0 && owner->work_784 == 1 && owner->pets_loaded) {
+                int created = 0;
+
+                if (cg_character_pool_carried_pet_free_slots(network->connections[slot].character_pool,
+                                                             owner->number) == 0) {
+                    result = "pet slots full";
+                } else {
+                    created = give_pet_by_enemy_id(network, slot, id, &pet_slot);
+                    result = "pet not created";
+                }
+
+                snprintf(target, sizeof(target), "character=%d pet_id=%d", owner->number, id);
+                if (created != 0) {
+                    result = created > 0 ? "ok" : "pet created with refresh failure";
+                    snprintf(reply, reply_capacity, "Pet ID %d added to slot %d.%s", id, pet_slot + 1,
+                             created > 0 ? "" : " Client refresh failed.");
+                }
+            }
+        }
     } else if (strcmp(command, "additem") == 0) {
         int32_t id;
         int32_t quantity = 1;
@@ -27011,6 +27105,8 @@ static const struct {
     {"killuser", GM_WRITE, "[killuser cdkey]"},
     {"gold", GM_WRITE, "[gold amount]"},
     {"additem", GM_WRITE, "[additem item-id] or [additem quantity item-id]"},
+    {"makepet", GM_WRITE, "[makepet enemy-id]"},
+    {"makerandpet", GM_WRITE, "[makerandpet]"},
     {"ringwatch", GM_WATCH, "[ringwatch]"},
     {"battlewatch", GM_WATCH, "[battlewatch]"}
 };

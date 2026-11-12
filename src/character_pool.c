@@ -237,6 +237,16 @@ static int pet_slot_empty(const cg_character_pool *pool, int owner_number, int b
     return reference != NULL && !reference->present;
 }
 
+int cg_character_pool_carried_pet_free_slots(const cg_character_pool *pool, int number)
+{
+    int count = 0;
+
+    for (int slot = 0; slot < 5; ++slot) {
+        if (pet_slot_empty(pool, number, 0, slot)) ++count;
+    }
+    return count;
+}
+
 static cg_character_pet_slot *pet_reference_body(const cg_character_pool *pool, cg_character_pet_slot *reference)
 {
     if (reference == NULL || !reference->present) return NULL;

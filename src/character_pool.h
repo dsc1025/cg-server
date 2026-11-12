@@ -1349,6 +1349,7 @@ void cg_character_pool_player_usage(const cg_character_pool *pool, size_t *used,
 int cg_character_pool_uses_objects(const cg_character_pool *pool, const cg_map_objects *objects);
 size_t cg_character_pool_pet_capacity(const cg_character_pool *pool);
 size_t cg_character_pool_pet_used(const cg_character_pool *pool);
+int cg_character_pool_carried_pet_free_slots(const cg_character_pool *pool, int number);
 int cg_character_pool_pet_number(void *context, const cg_character_runtime *owner, int slot);
 /* Releases detached data and its managed number; carried pets must be detached first. */
 int cg_character_pool_free_detached_pet(cg_character_pool *pool, cg_character_pet_slot *pet);
