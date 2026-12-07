@@ -24,6 +24,8 @@ typedef struct {
 cg_map_result cg_skill_load(const char *path, size_t job_capacity, cg_skill_table **out);
 cg_map_result cg_skill_load_job_values(const char *path, cg_skill_table *table);
 int cg_skill_find_index(const cg_skill_table *table, int id);
+int cg_skill_job_limit_at(const cg_skill_table *table, const cg_job_table *jobs,
+                         size_t index, int job_id);
 int cg_skill_job_limit(const cg_skill_table *table, const cg_job_table *jobs,
                         int skill_id, int job_id);
 void cg_skill_free(cg_skill_table *table);

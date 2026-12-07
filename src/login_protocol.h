@@ -52,6 +52,8 @@ int cg_login_protocol_guild_event(const cg_guild *guild, int event, int32_t sequ
                                 char *output, size_t capacity, size_t *length);
 int cg_login_protocol_guild_info(const cg_guild *guild, int32_t server_number,
                                 char *output, size_t capacity, size_t *length);
+int cg_login_protocol_guild_organization(const cg_guild *guild, int32_t server_number,
+                                        char *output, size_t capacity, size_t *length);
 int cg_login_protocol_guild_member_event(const cg_guild *guild, const cg_guild_member *member,
                                         int added, uint32_t mask, int32_t sequence, int32_t server_number,
                                         char *output, size_t capacity, size_t *length);
@@ -74,6 +76,8 @@ int cg_login_protocol_duel_update(const char *cdkey, int32_t registration, int32
                                     int32_t level, const char *name, int32_t serial, int32_t object,
                                     char *output, size_t capacity, size_t *length);
 int cg_login_protocol_delete_notifications(const char *cdkey, int32_t registration, int32_t serial,
+                                            char *output, size_t capacity, size_t *length);
+int cg_login_protocol_move_notifications(const char *cdkey, int32_t registration, int32_t serial,
                                             char *output, size_t capacity, size_t *length);
 int cg_login_protocol_message(const char *sender, int32_t sender_registration,
                                 const char *destination, int32_t destination_registration,

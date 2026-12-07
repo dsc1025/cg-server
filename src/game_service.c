@@ -46,8 +46,11 @@ int cg_game_service_configure(cg_game_service_context *context, const cg_setup_c
         if (cg_setup_config_integer(config, "fccount", &value)) context->network->fccount = (uint32_t)value;
         if (cg_setup_config_integer(config, "fcwait", &value)) context->network->fcwait = value;
         if (cg_setup_config_integer(config, "unfairuserdown", &value)) context->network->unfair_user_down = value;
+        context->network->checksys_log_path = cg_setup_config_string(config, "checksyslogfile");
+        if (cg_setup_config_integer(config, "nocompress", &value)) context->network->no_compress = value;
         if (cg_setup_config_integer(config, "macrouserdown", &value)) context->network->macro_user_down = value;
         if (cg_setup_config_integer(config, "mailcharge", &value)) context->network->profile_search_cost = value;
+        if (cg_setup_config_integer(config, "guildnum", &value)) context->network->guild_limit = value;
         if (context->network->house_contract_directory == NULL) {
             context->network->house_contract_directory = "house";
         }
@@ -105,6 +108,9 @@ int cg_game_service_bind_inventory(cg_game_service_context *context, cg_game_poo
     gold_limit = (uint32_t)value * UINT32_C(10000);
     context->network->npc_gold_limit = gold_limit <= INT32_MAX ?
         (int32_t)gold_limit : -1 - (int32_t)(UINT32_MAX - gold_limit);
+    value = cg_primary_config_integer(primary, "maxpoolgoldhave", 100);
+    if (value < 1) value = 1;
+    context->network->bank_gold_limit = value > INT32_MAX / 10000 ? INT32_MAX : value * 10000;
     value = cg_primary_config_integer(primary, "maxskillnum", 15);
     selection->skill_limit = value < 0 ? 15 : value > 30 ? 30 : value;
     value = cg_primary_config_integer(primary, "maxtechlevel", 11);
@@ -120,6 +126,7 @@ int cg_game_service_bind_inventory(cg_game_service_context *context, cg_game_poo
     if (cg_setup_config_integer(config, "betaserver", &value)) selection->beta_server = value;
     selection->skill_experience = data->skills->experience;
     selection->techs = data->skills->techs;
+    context->network->selection_head_covers = &selection->head_covers;
     selection->head_covers = data->head_covers;
     selection->head_gear = data->head_gear;
     selection->debuggers = data->debuggers;
@@ -465,6 +472,26 @@ static int cleanup_dungeon(void *context, const cg_dungeon_runtime_entry *entry)
     return cg_login_network_cleanup_dungeon_npcs(binding->npcs, entry);
 }
 
+static int close_gm_dungeon(void *context, int config, int sequence)
+{
+    cg_game_service *service = context;
+    cg_game_dungeon_context *d = &service->dungeons;
+    cg_game_pools *pools = d->pools;
+    dungeon_cleanup_binding binding = {0};
+    cg_dungeon_lifecycle_hooks hooks = d->lifecycle;
+    binding.npcs = d->npcs;
+    binding.hooks = &d->lifecycle;
+    binding.user = d->user;
+    binding.boxes = &pools->boxes;
+    binding.cleanup = hooks.cleanup;
+    binding.context = hooks.cleanup_context;
+    hooks.evacuate = evacuate_dungeon;
+    hooks.cleanup = cleanup_dungeon;
+    hooks.cleanup_context = &binding;
+    return cg_map_data_close_dungeon(service->data->maps, pools->dungeon_slots, pools->dungeon_count,
+        &pools->boxes, pools->dungeons, pools->dungeon_count, config, sequence, &hooks, &binding) == CG_MAP_OK;
+}
+
 cg_map_result cg_game_service_tick_dungeons(const cg_game_service_context *context, cg_game_pools *pools,
                                              cg_login_dungeon_npc_context *npcs,
                                              const cg_dungeon_lifecycle_hooks *hooks, void *user,
@@ -623,6 +650,11 @@ int cg_game_service_start(const cg_game_service_context *context, size_t *spawne
             dungeons.queue_mutex, dungeons.queue_changed, &service->dungeon_workers)) goto fail;
     if (!cg_login_workers_start(context->workers, context->worker_count, context->network->queue,
                                 context->idle_milliseconds, &service->workers)) goto fail;
+    if (context->dungeons != NULL) {
+        context->network->close_gm_dungeon = close_gm_dungeon;
+        context->network->gm_dungeon_context = service;
+    }
+    context->network->dungeon_workers = service->dungeon_workers;
     *out = service;
     return 1;
 
@@ -671,6 +703,20 @@ static int step_dungeons(cg_game_service *service)
     }
     if (dungeons->queue_mutex != NULL) pthread_mutex_unlock(dungeons->queue_mutex);
     if (scheduled != CG_MAP_OK) return 0;
+    if (service->network->dungeon_expire_count != 0) {
+        if (!cg_map_registry_lock(dungeons->pools->world.maps)) return 0;
+        for (size_t i = 0; i < service->network->dungeon_expire_count; ++i) {
+            for (size_t j = 0; j < dungeons->pools->dungeon_count; ++j) {
+                cg_dungeon_runtime_entry *entry = &dungeons->pools->dungeons[j];
+                if (entry->active && entry->second == service->network->dungeon_expire_sequences[i]) {
+                    entry->fields[0] = 1;
+                    break;
+                }
+            }
+        }
+        service->network->dungeon_expire_count = 0;
+        cg_map_registry_unlock(dungeons->pools->world.maps);
+    }
     return cg_game_service_tick_dungeons(&service->context, dungeons->pools, dungeons->npcs,
         &dungeons->lifecycle, dungeons->user, service->network->current_time, &released) == CG_MAP_OK;
 }
@@ -734,6 +780,10 @@ int cg_game_service_close(cg_game_service **service)
         running->listener = -1;
         running->draining = 1;
     }
+    running->network->close_gm_dungeon = NULL;
+    running->network->dungeon_expire_count = 0;
+    running->network->gm_dungeon_context = NULL;
+    running->network->dungeon_workers = NULL;
     if (!cg_dungeon_workers_stop(&running->dungeon_workers)) return -1;
     result = cg_login_network_drain(running->network);
     if (result != 1) return result;

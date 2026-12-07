@@ -2,6 +2,7 @@
 #define CG_ITEM_POOL_H
 
 #include "character_items.h"
+#include "item_auto.h"
 
 typedef struct cg_item_pool cg_item_pool;
 
@@ -43,6 +44,8 @@ int cg_item_pool_create(size_t capacity, cg_item_pool **out);
 void cg_item_pool_usage(const cg_item_pool *pool, size_t *used, size_t *capacity);
 void cg_item_pool_free(cg_item_pool *pool);
 int cg_item_pool_reserve(cg_item_pool *pool);
+int cg_item_pool_generate_auto(cg_item_pool *pool, const cg_item_auto_record *record, int32_t level,
+                               cg_item_template_random random, void *context);
 int cg_item_pool_generate(cg_item_pool *pool, const cg_character_item_factory *factory,
                             int id, uint32_t current_time);
 int cg_item_pool_read(cg_item_pool *pool, const cg_character_snapshot *row);
@@ -67,6 +70,8 @@ int cg_item_pool_move_inventory(cg_item_pool *pool, int *slots, size_t count,
                                 cg_character_inventory_move_result *result);
 int cg_item_pool_move_backpack(cg_item_pool *pool, int *slots, size_t count,
                                 int source, int destination, int32_t quantity);
+/* Native random grants sample the retained ID even after a slot is released. */
+int cg_item_pool_sample_id(const cg_item_pool *pool, int index, int *id);
 cg_character_inventory_entry *cg_item_pool_entry(cg_item_pool *pool, int number);
 cg_character_inventory_entry *cg_item_pool_get(cg_item_pool *pool, int number);
 int cg_item_pool_object(cg_item_pool *pool, int number);

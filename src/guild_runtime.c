@@ -268,6 +268,23 @@ cg_guild_member *cg_guild_member_create(cg_guild *guild, cg_character_login_stat
     return member;
 }
 
+cg_guild *cg_guild_find_member(cg_guild_registry *registry, const char *cdkey, int32_t registration,
+                              cg_guild_member **out)
+{
+    if (out == NULL) return NULL;
+    *out = NULL;
+    if (registry == NULL || (registry->count != 0 && registry->entries == NULL)) return NULL;
+    for (size_t i = 0; i < registry->count; ++i) {
+        *out = cg_guild_member_identity(registry->entries + i, cdkey, registration);
+        if (*out != NULL) return registry->entries + i;
+    }
+    for (cg_guild_registry_node *node = registry->created; node != NULL; node = node->next) {
+        *out = cg_guild_member_identity(&node->guild, cdkey, registration);
+        if (*out != NULL) return &node->guild;
+    }
+    return NULL;
+}
+
 cg_guild *cg_guild_find(cg_guild_registry *registry, int32_t id)
 {
     cg_guild_registry_node *node;
@@ -281,6 +298,24 @@ cg_guild *cg_guild_find(cg_guild_registry *registry, int32_t id)
         if (node->guild.id == id) return &node->guild;
     }
     return NULL;
+}
+
+cg_guild *cg_guild_register_created(cg_guild_registry *registry, const cg_guild *created)
+{
+    if (registry == NULL || created == NULL || created->id < 0 ||
+        (registry->count != 0 && registry->entries == NULL)) return NULL;
+    cg_guild *guild = cg_guild_find(registry, created->id);
+    if (guild != NULL) {
+        if (guild->state != 2 || guild->dissolution_pending) return NULL;
+        *guild = *created;
+        return guild;
+    }
+    cg_guild_registry_node *node = malloc(sizeof(*node));
+    if (node == NULL) return NULL;
+    node->guild = *created;
+    node->next = registry->created;
+    registry->created = node;
+    return &node->guild;
 }
 
 cg_guild_member *cg_guild_member_sequence(cg_guild *guild, int32_t sequence)
@@ -320,6 +355,33 @@ static void update_field(const char **cursor, char output[128])
     *cursor = end == NULL ? NULL : end + 1;
 }
 
+void cg_guild_initialize_titles(cg_guild *guild, const char *leader_title, const char *member_title)
+{
+    char field[128];
+    if (leader_title == NULL) leader_title = "";
+    if (member_title == NULL) member_title = "";
+    copy_text(guild->titles[0], sizeof(guild->titles[0]), (const unsigned char *)leader_title, strlen(leader_title));
+    guild->permissions[0] = 0x1f;
+    for (int i = 1; i < 32; ++i) {
+        snprintf(field, sizeof(field), "%s%2d", member_title, i);
+        copy_text(guild->titles[i], sizeof(guild->titles[i]), (const unsigned char *)field, strlen(field));
+        guild->permissions[i] = 0x40;
+    }
+}
+
+static int guild_organization_integer(const char **cursor, int32_t *value)
+{
+    const char *start = *cursor;
+    char *end;
+    if (start == NULL) return 0;
+    long long parsed = strtoll(start, &end, 10);
+    if (end == start || (*end != '|' && *end != '\0') ||
+        parsed < INT32_MIN || parsed > INT32_MAX) return 0;
+    *value = (int32_t)parsed;
+    *cursor = *end == '|' ? end + 1 : NULL;
+    return 1;
+}
+
 cg_guild *cg_guild_organize(cg_guild_registry *registry, int32_t id, const char *record,
                             const char *leader_title, const char *member_title)
 {
@@ -331,34 +393,36 @@ cg_guild *cg_guild_organize(cg_guild_registry *registry, int32_t id, const char 
 
     if (registry == NULL || id < 0 || record == NULL ||
         (registry->count != 0 && registry->entries == NULL)) return NULL;
-    guild = cg_guild_find(registry, id);
-    if (guild != NULL) return guild;
+    cg_guild *previous = cg_guild_find(registry, id);
+    if (previous != NULL && (previous->state != 2 || previous->dissolution_pending)) return previous;
     node = calloc(1, sizeof(*node));
     if (node == NULL) return NULL;
     guild = &node->guild;
     guild->id = id;
     guild->room_type = -1;
+    int valid_access = guild_organization_integer(&cursor, &guild->last_access);
     update_field(&cursor, field);
-    update_field(&cursor, field);
-    copy_text(guild->cdkey, sizeof(guild->cdkey), (const unsigned char *)field, strlen(field));
-    update_field(&cursor, field);
-    guild->registration = atoi(field);
-    update_field(&cursor, field);
-    guild->server_number = atoi(field);
-    update_field(&cursor, field);
-    guild->create_time = atoi(field);
-    update_field(&cursor, field);
-    guild->floor = atoi(field);
-    if (leader_title == NULL) leader_title = "";
-    if (member_title == NULL) member_title = "";
-    copy_text(guild->titles[0], sizeof(guild->titles[0]), (const unsigned char *)leader_title, strlen(leader_title));
-    guild->permissions[0] = 0x1f;
-    for (i = 1; i < 32; ++i) {
-        snprintf(field, sizeof(field), "%s%2d", member_title, (int)i);
-        copy_text(guild->titles[i], sizeof(guild->titles[i]), (const unsigned char *)field, strlen(field));
-        guild->permissions[i] = 0x40;
+    if (!valid_access || field[0] == '\0' || strlen(field) >= sizeof(guild->cdkey) ||
+        !guild_organization_integer(&cursor, &guild->registration) ||
+        !guild_organization_integer(&cursor, &guild->server_number) ||
+        !guild_organization_integer(&cursor, &guild->create_time) ||
+        !guild_organization_integer(&cursor, &guild->floor)) {
+        free(node);
+        return NULL;
     }
+    copy_text(guild->cdkey, sizeof(guild->cdkey), (const unsigned char *)field, strlen(field));
+    if (previous != NULL && (guild->server_number != previous->server_number ||
+        guild->create_time <= previous->create_time)) {
+        free(node);
+        return previous;
+    }
+    cg_guild_initialize_titles(guild, leader_title, member_title);
     for (i = 0; i < 110; ++i) guild->members[i].character_number = -1;
+    if (previous != NULL) {
+        *previous = *guild;
+        free(node);
+        return previous;
+    }
     node->next = registry->created;
     registry->created = node;
     return guild;

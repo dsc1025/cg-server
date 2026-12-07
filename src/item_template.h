@@ -16,6 +16,8 @@ typedef struct {
     int id_limit;
 } cg_item_template_table;
 
+extern const int cg_item_default_fields[79];
+
 typedef int (*cg_item_template_random)(void *context, int minimum, int maximum);
 
 cg_map_result cg_item_template_load(const char *path, cg_item_template_table **out);

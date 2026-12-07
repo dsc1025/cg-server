@@ -127,6 +127,7 @@ int cg_character_pet_recalculate(cg_character_pet_slot *pet,
     if (!cg_character_pet_calculate_base(&pet->pet, stats, attributes, result.values) ||
         !cg_character_pet_loyalty(&pet->pet, owner, charm,
                                     loyalty, &result.loyalty)) return 0;
+    result.base_recovery = result.values[6];
     memcpy(result.attributes, attributes, sizeof(result.attributes));
     for (j = 0; j < 10; ++j) result.combat[j] = pet->pet.fields[columns[j]];
     for (j = 0; j < 4; ++j) result.elements[j] = pet->pet.fields[18 + j];
@@ -1169,12 +1170,16 @@ int cg_character_pet_status_view(const cg_character_pet *pet,
     return 1;
 }
 
-int cg_character_pet_mail_delay(const cg_character_pet *pet)
+int cg_character_pet_mail_effect_delay(int effect)
 {
     static const int delays[4] = {5, 30, 120, 240};
 
-    if (pet == NULL) return -1;
-    return (uint32_t)pet->fields[63] < 4u ? delays[pet->fields[63]] : 600;
+    return (uint32_t)effect < 4u ? delays[effect] : 600;
+}
+
+int cg_character_pet_mail_delay(const cg_character_pet *pet)
+{
+    return pet == NULL ? -1 : cg_character_pet_mail_effect_delay(pet->fields[63]);
 }
 
 int cg_character_pet_mail_route(const cg_character_pet *pet, int maximum_bp, uint32_t roll)

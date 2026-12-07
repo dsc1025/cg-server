@@ -3774,7 +3774,7 @@ int cg_character_pool_walk_area(cg_character_pool *pool, int number, unsigned gr
     if (roll < 0 || roll > 9999) return 0;
     threshold = walk_signed_coordinate((uint32_t)owner->area.previous * 100u);
     if (owner->area.values[1] > 0 && eligible && owner->work_82c != 2 &&
-        owner->work_698 == 0 && threshold > roll) {
+        owner->work_698 == 0 && (owner->other_flags & UINT32_C(8)) == 0 && threshold > roll) {
         owner->area.transition = 0;
         owner->area.previous = owner->area.values[0];
         if (!walk_connection(context, owner, &type, &phase)) {
@@ -6382,6 +6382,43 @@ static int bank_pet_clear_state(cg_character_pool *pool, cg_character_runtime *o
     return 1;
 }
 
+int cg_character_pool_exchange_bank_pets(cg_character_pool *pool, int number, int carried, int bank)
+{
+    cg_character_pet_slot *held = pet_storage_slot(pool, number, 0, carried);
+    cg_character_pet_slot *stored = pet_storage_slot(pool, number, 1, bank);
+    if (held == NULL || stored == NULL) return 0;
+    cg_character_pet_slot *held_body = cg_character_pool_pet(pool, number, 0, carried);
+    cg_character_pet_slot *stored_body = cg_character_pool_pet(pool, number, 1, bank);
+    if ((held->present && held_body == NULL) || (stored->present && stored_body == NULL) ||
+        (held_body != NULL && held_body == stored_body)) return 0;
+    int32_t bank_sequence = stored->sequence;
+    int32_t carried_sequence = held->sequence;
+    if (stored_body != NULL) {
+        int32_t highest = 0;
+        for (int i = 0; i < 5; ++i) {
+            const cg_character_pet_slot *other = pet_storage_slot(pool, number, 0, i);
+            if (i != carried && other->present && other->sequence > highest) highest = other->sequence;
+        }
+        carried_sequence = highest == INT32_MAX ? INT32_MIN : highest + 1;
+    }
+    cg_character_pet_slot outgoing = held_body != NULL ? *held_body : *held;
+    *held = stored_body != NULL ? *stored_body : *stored;
+    *stored = outgoing;
+    held->sequence = carried_sequence;
+    stored->sequence = bank_sequence;
+    if (held->present) {
+        held->pet.pool = 0;
+        held->pet.place = carried;
+        publish_pet(pool, held);
+    }
+    if (stored->present) {
+        stored->pet.pool = 1;
+        stored->pet.place = bank;
+        publish_pet(pool, stored);
+    }
+    return 1;
+}
+
 int cg_character_pool_move_bank_pet(cg_character_pool *pool, int number, int source_bank, int source,
                                     int destination_bank, int destination, const cg_character_bank_pet_context *context)
 {
@@ -6436,6 +6473,44 @@ int cg_character_pool_move_bank_pet(cg_character_pool *pool, int number, int sou
     if (!destination_bank) context->pet_updated(context->context, owner, destination);
     else bank_slots[bank_count++] = destination;
     context->bank_updated(context->context, owner, bank_slots, bank_count);
+    return 1;
+}
+
+int cg_character_pool_exchange_bank_slots(cg_character_pool *pool, int number, int carried, int bank)
+{
+    cg_character_runtime *owner = cg_character_pool_get(pool, number);
+    cg_character_inventory_entry *from, *to;
+
+    if (owner == NULL || owner->state.integers[0] != 1 || carried < 0 || bank < 0 ||
+        carried >= owner->state.integers[32] || bank >= owner->state.integers[244] ||
+        (size_t)carried >= owner->inventory_count || (size_t)bank >= owner->bank_inventory_count) return 0;
+    if (pool->item_access.items != NULL) {
+        int *inventory = pool->item_access.inventory(pool->item_access.context, owner, 0);
+        int *storage = pool->item_access.inventory(pool->item_access.context, owner, 1);
+        if (inventory == NULL || storage == NULL) return 0;
+        from = cg_item_pool_get(pool->item_access.items, inventory[carried]);
+        to = cg_item_pool_get(pool->item_access.items, storage[bank]);
+        if ((inventory[carried] != -1 && from == NULL) || (storage[bank] != -1 && to == NULL) ||
+            (from != NULL && from == to)) return 0;
+        int saved = inventory[carried];
+        inventory[carried] = storage[bank];
+        storage[bank] = saved;
+    } else {
+        if (owner->inventory == NULL || owner->bank_inventory == NULL) return 0;
+        cg_character_inventory_entry saved = owner->inventory[carried];
+        owner->inventory[carried] = owner->bank_inventory[bank];
+        owner->bank_inventory[bank] = saved;
+        from = owner->bank_inventory[bank].present ? owner->bank_inventory + bank : NULL;
+        to = owner->inventory[carried].present ? owner->inventory + carried : NULL;
+    }
+    if (from != NULL) {
+        from->item.pool = 1;
+        from->item.place = bank;
+    }
+    if (to != NULL) {
+        to->item.pool = 0;
+        to->item.place = carried;
+    }
     return 1;
 }
 
@@ -6512,6 +6587,92 @@ int cg_character_pool_move_bank_item(cg_character_pool *pool, int number, int so
     if (!destination_bank) context->inventory_updated(context->context, owner, destination);
     else bank_slots[bank_count++] = destination;
     context->bank_updated(context->context, owner, bank_slots, bank_count);
+    return 1;
+}
+
+static int backpack_sort_group(const cg_character_item *item)
+{
+    const int32_t *f = item->fields;
+    if (f[63] == 0) return 13;
+    if (f[3] == 43) return 0;
+    if (f[3] == 40) return 1;
+    if (f[3] == 23) return 2;
+    if (f[0] >= 16000 && f[0] <= 16002) return 3 + f[0] - 16000;
+    if (f[53] == 1) return 6;
+    if (f[0] >= 18310 && f[0] <= 18313) return 8 + f[0] - 18310;
+    if (strncmp(item->strings[1], "\xc4\xa7\xca\xaf", 4) == 0) return 12;
+    return 7;
+}
+
+int cg_character_pool_pack_backpack(cg_character_pool *pool, int number, int limit)
+{
+    cg_character_runtime *owner = cg_character_pool_get(pool, number);
+    if (owner == NULL || limit < 0 || (size_t)limit > owner->inventory_count) return 0;
+    int *slots = NULL;
+    if (pool->item_access.items != NULL) {
+        slots = pool->item_access.inventory(pool->item_access.context, owner, 0);
+        if (slots == NULL) return 0;
+    } else if (owner->inventory == NULL) return 0;
+    int next = 8;
+    for (int i = 8; i < limit; ++i) {
+        cg_character_inventory_entry *entry = cg_character_pool_inventory_item(pool, number, 0, i);
+        if (entry == NULL) continue;
+        int32_t *f = entry->item.fields;
+        for (int j = i + 1; f[10] > 1 && f[9] > 0 && f[9] < f[10] && j < limit; ++j) {
+            cg_character_inventory_entry *other = cg_character_pool_inventory_item(pool, number, 0, j);
+            if (other == NULL || other->item.fields[0] != f[0] || other->item.fields[65] != f[65]) continue;
+            int quantity = other->item.fields[9];
+            if (quantity <= 0) continue;
+            int space = f[10] - f[9];
+            if (quantity > space) {
+                other->item.fields[9] -= space;
+                f[9] += space;
+            } else {
+                if (slots != NULL) {
+                    cg_item_pool_set_owner(pool->item_access.items, slots[j], -1);
+                    if (!cg_item_pool_release(pool->item_access.items, slots[j])) return 0;
+                    slots[j] = -1;
+                } else memset(other, 0, sizeof(*other));
+                f[9] += quantity;
+            }
+        }
+        if (i != next) {
+            entry->item.place = next;
+            if (slots != NULL) {
+                slots[next] = slots[i];
+                slots[i] = -1;
+            } else {
+                owner->inventory[next] = *entry;
+                memset(entry, 0, sizeof(*entry));
+            }
+        }
+        ++next;
+    }
+    for (int i = 9; i < next; ++i) {
+        cg_character_inventory_entry *entry = cg_character_pool_inventory_item(pool, number, 0, i);
+        int group = backpack_sort_group(&entry->item);
+        int position = i;
+        while (position > 8) {
+            cg_character_inventory_entry *previous = cg_character_pool_inventory_item(pool, number, 0, position - 1);
+            int previous_group = backpack_sort_group(&previous->item);
+            if (previous_group < group || (previous_group == group &&
+                (group == 13 || previous->item.fields[0] <= entry->item.fields[0]))) break;
+            --position;
+        }
+        if (position == i) continue;
+        if (slots != NULL) {
+            int handle = slots[i];
+            memmove(slots + position + 1, slots + position, (size_t)(i - position) * sizeof(*slots));
+            slots[position] = handle;
+        } else {
+            cg_character_inventory_entry saved = *entry;
+            memmove(owner->inventory + position + 1, owner->inventory + position,
+                    (size_t)(i - position) * sizeof(saved));
+            owner->inventory[position] = saved;
+        }
+        for (int j = position; j <= i; ++j)
+            cg_character_pool_inventory_item(pool, number, 0, j)->item.place = j;
+    }
     return 1;
 }
 
@@ -10692,6 +10853,7 @@ int cg_character_pool_queue_pet_mail(cg_character_pool *pool, int number,
     if (i == pool->pet_mail_capacity) return 0;
     message = pool->pet_mail + cursor;
     message->active = 1;
+    message->pet_number = request->pet_number;
     message->created = current_time;
     message->flags = request->flags;
     if (text == NULL) text = "";
@@ -10732,6 +10894,20 @@ int cg_character_pool_release_pet_mail(cg_character_pool *pool, int index)
     if (cg_character_pool_get_pet_mail(pool, index) == NULL) return 0;
     pool->pet_mail[index].active = 0;
     return 1;
+}
+
+static const cg_character_pet_mail_message *owned_pet_mail(const cg_character_pool *pool,
+                                                           const cg_character_pet_slot *pet)
+{
+    const cg_character_pet_mail_message *message = cg_character_pool_get_pet_mail(pool, pet->pet.fields[57]);
+
+    return message != NULL && message->pet_number == pet->number ? message : NULL;
+}
+
+static void release_owned_pet_mail(cg_character_pool *pool, const cg_character_pet_slot *pet)
+{
+    if (owned_pet_mail(pool, pet) != NULL)
+        cg_character_pool_release_pet_mail(pool, pet->pet.fields[57]);
 }
 
 int cg_character_pool_send_pet_mail(cg_character_pool *pool, int number, uint32_t recipient,
@@ -10814,7 +10990,7 @@ int cg_character_pool_send_pet_mail(cg_character_pool *pool, int number, uint32_
             cg_character_pool_set_pet_mail_attachment(pool, request.pet_number, -1);
             context->inventory_updated(context->context, owner, destination);
             context->item_audit(context->context, owner, request.attachment_number, "PetMailErr");
-            cg_character_pool_release_pet_mail(pool, pet->pet.fields[57]);
+            release_owned_pet_mail(pool, pet);
             pet->pet.fields[57] = -1;
         }
         return 0;
@@ -10852,10 +11028,7 @@ int cg_character_pool_wait_pet_mail(cg_character_pool *pool, int pet_number,
     int group;
     int floor;
 
-    if (pet == NULL || context == NULL || context->map_blocked == NULL ||
-        (context->move_to_wait == NULL && context->move_config == NULL) ||
-        (context->deliver == NULL && context->arrival == NULL) ||
-        (context->center == NULL && context->center_config == NULL)) return -1;
+    if (pet == NULL || context == NULL) return -1;
     if (pet->pet.fields[56] < 1 || pet->pet.fields[56] > 3) return 0;
     now = context->current_time;
     if (pet->pet.fields[56] == 3) {
@@ -10867,7 +11040,11 @@ int cg_character_pool_wait_pet_mail(cg_character_pool *pool, int pet_number,
         }
         return 1;
     }
-    message = cg_character_pool_get_pet_mail(pool, pet->pet.fields[57]);
+    if (context->map_blocked == NULL ||
+        (context->move_to_wait == NULL && context->move_config == NULL) ||
+        (context->deliver == NULL && context->arrival == NULL) ||
+        (context->center == NULL && context->center_config == NULL)) return -1;
+    message = owned_pet_mail(pool, pet);
     if (recipient != NULL && (message == NULL ||
         cg_character_pool_get(pool, recipient->number) != recipient ||
         recipient->state.integers[0] != 1 ||
@@ -10915,7 +11092,7 @@ int cg_character_pool_wait_pet_mail(cg_character_pool *pool, int pet_number,
         }
         if (now <= deadline + 30u) return 1;
     }
-    cg_character_pool_release_pet_mail(pool, pet->pet.fields[57]);
+    release_owned_pet_mail(pool, pet);
     pet->pet.fields[56] = 4;
     pet->pet.fields[58] = walk_signed_coordinate(now);
     pet->pet.fields[40] = 500;
@@ -11092,7 +11269,7 @@ int cg_character_pool_return_pet_mail(cg_character_pool *pool, int pet_number,
         pet->pet.fields[56] = 6;
         pet->pet.fields[40] = 5000;
         pet->pet.fields[58] = walk_signed_coordinate(now);
-        if (now != UINT32_MAX) cg_character_pool_release_pet_mail(pool, pet->pet.fields[57]);
+        if (now != UINT32_MAX) release_owned_pet_mail(pool, pet);
         if (timeout_pet_mail_attachment(pool, pet, context) < 0) return -1;
         break;
     case 6:
@@ -11187,7 +11364,7 @@ int cg_character_pool_return_mail_attachment(cg_character_pool *pool, int pet_nu
     }
     if (pet->pet.fields[57] != -1) {
         context->message(context->context, owner, 1302, name);
-        cg_character_pool_release_pet_mail(pool, pet->pet.fields[57]);
+        release_owned_pet_mail(pool, pet);
         if (pet->pet.fields[65] == 1) context->message(context->context, owner, 1311, NULL);
         if (pet->pet.fields[65] != 2) {
             pet->pet.fields[65] = 1;
@@ -11392,7 +11569,7 @@ int cg_character_pool_center_mail_pet(cg_character_pool *pool, int pet_number, i
     pet->pet.fields[56] = 7;
     pet->pet.fields[40] = 3000;
     pet->pet.fields[58] = walk_signed_coordinate(context->current_time);
-    if (context->current_time != UINT32_MAX) cg_character_pool_release_pet_mail(pool, pet->pet.fields[57]);
+    if (context->current_time != UINT32_MAX) release_owned_pet_mail(pool, pet);
     attachment = cg_character_pool_pet_mail_attachment(pool, pet_number);
     if (attachment != NULL) {
         item_number = pet->mail_attachment_number;
@@ -11459,7 +11636,7 @@ int cg_character_pool_deliver_pet_mail(cg_character_pool *pool, int pet_number, 
         context->history == NULL || context->message == NULL || context->completed == NULL ||
         !pool->item_slots_owned || !pet->equipment_numbered) return -1;
     notifications = context->notification_context == NULL ? context->context : context->notification_context;
-    message = cg_character_pool_get_pet_mail(pool, pet->pet.fields[57]);
+    message = owned_pet_mail(pool, pet);
     if (message == NULL) return -1;
     if (recipient->state.integers[49] != message->recipient_registration ||
         strncmp(recipient->state.cdkey, message->recipient_cdkey, 32) != 0 ||
@@ -11530,7 +11707,7 @@ int cg_character_pool_deliver_pet_mail(cg_character_pool *pool, int pet_number, 
     }
     context->history(notifications, recipient, sender_index, message, pet, item_image);
     if (result_message != -1) context->message(notifications, recipient, result_message, pet, item_number);
-    cg_character_pool_release_pet_mail(pool, pet->pet.fields[57]);
+    release_owned_pet_mail(pool, pet);
     pet->pet.fields[64] = walk_signed_coordinate((uint32_t)pet->pet.fields[64] + 1u);
     pet->pet.fields[57] = -1;
     context->completed(context->context, pet, message);
@@ -11612,42 +11789,59 @@ int cg_character_pool_arrive_pet_mail(cg_character_pool *pool, int pet_number, i
     return cg_character_pool_deliver_pet_mail(pool, pet_number, recipient_number, context->delivery);
 }
 
+int cg_character_pool_step_pet_mail(cg_character_pool *pool, int number, uint32_t now,
+                                    const cg_character_pet_mail_tick_context *context)
+{
+    cg_character_pet_slot *pet = cg_character_pool_pet_by_number(pool, number);
+    cg_character_runtime *player;
+    const cg_character_pet_mail_message *message;
+    if (pet != NULL && pet->pet.fields[56] == 3) {
+        cg_character_pet_mail_wait_context waiting = {0};
+        waiting.current_time = now;
+        return cg_character_pool_wait_pet_mail(pool, number, NULL, &waiting);
+    }
+    if (pet == NULL || context == NULL || context->player == NULL) return -1;
+    player = NULL;
+    if (pet->pet.fields[56] >= 1 && pet->pet.fields[56] <= 2) {
+        if (context->waiting == NULL) return -1;
+        cg_character_pet_mail_wait_context waiting = *context->waiting;
+        waiting.current_time = now;
+        message = owned_pet_mail(pool, pet);
+        if (message != NULL) {
+            player = context->player(context->context, pool, message->recipient_cdkey,
+                                        message->recipient_registration);
+        }
+        return cg_character_pool_wait_pet_mail(pool, number, player, &waiting);
+    } else if (pet->pet.fields[56] >= 4 && pet->pet.fields[56] <= 7) {
+        if (context->returning == NULL) return -1;
+        cg_character_pet_mail_return_context returning = *context->returning;
+        returning.current_time = now;
+        player = context->player(context->context, pool, pet->pet.strings[3], pet->pet.fields[48]);
+        return cg_character_pool_return_pet_mail(pool, number, player, &returning);
+    }
+    return 0;
+}
+
 int cg_character_pool_tick_pet_mail(cg_character_pool *pool, const int32_t current_time[2],
                                         const cg_character_pet_mail_tick_context *context)
 {
-    cg_character_pet_mail_wait_context waiting;
-    cg_character_pet_mail_return_context returning;
     cg_character_pet_slot *pet;
-    cg_character_runtime *player;
-    const cg_character_pet_mail_message *message;
     size_t i;
     int number;
     int result;
 
-    if (pool == NULL || current_time == NULL || context == NULL ||
-        context->waiting == NULL || context->returning == NULL || context->player == NULL) return -1;
-    waiting = *context->waiting;
-    waiting.current_time = (uint32_t)current_time[0];
-    returning = *context->returning;
-    returning.current_time = (uint32_t)current_time[0];
+    if (pool == NULL || current_time == NULL) return -1;
     for (i = 0; i < pool->pet_capacity; ++i) {
         if (!pool->pet_used[i]) continue;
         number = (int)(pool->pet_base + i);
         pet = cg_character_pool_pet_by_number(pool, number);
-        if (pet == NULL || !pet->mail_watch ||
-            !character_handler_due(pet->pet.fields[40], pet->work_770, current_time)) continue;
-        player = NULL;
-        if (pet->pet.fields[56] >= 1 && pet->pet.fields[56] <= 3) {
-            message = cg_character_pool_get_pet_mail(pool, pet->pet.fields[57]);
-            if (message != NULL) {
-                player = context->player(context->context, pool, message->recipient_cdkey,
-                                            message->recipient_registration);
-            }
-            result = cg_character_pool_wait_pet_mail(pool, number, player, &waiting);
-        } else if (pet->pet.fields[56] >= 4 && pet->pet.fields[56] <= 7) {
-            player = context->player(context->context, pool, pet->pet.strings[3], pet->pet.fields[48]);
-            result = cg_character_pool_return_pet_mail(pool, number, player, &returning);
-        } else result = 0;
+        if (pet == NULL || !pet->mail_watch) continue;
+        int mode = pet->pet.fields[56];
+        if (mode != 3 && (context == NULL || context->player == NULL ||
+            (mode >= 1 && mode <= 2 && context->waiting == NULL) ||
+            (mode >= 4 && mode <= 7 && context->returning == NULL))) continue;
+        if (!character_handler_due(pet->pet.fields[40], pet->work_770, current_time)) continue;
+        result = cg_character_pool_step_pet_mail(pool, number, (uint32_t)current_time[0], context);
         if (result < 0) return -1;
         pet = cg_character_pool_pet_by_number(pool, number);
         if (pet != NULL && pet->mail_watch) {
@@ -12079,6 +12273,27 @@ static int addressbook_find(const cg_character_runtime *owner, const cg_characte
     return -1;
 }
 
+static int addressbook_has_space(const cg_character_runtime *character)
+{
+    for (size_t i = 0; i < 60; ++i) {
+        if (!character->addressbook[i].present) return 1;
+    }
+    return 0;
+}
+
+int cg_character_pool_addressbook_candidate(cg_character_pool *pool, int number)
+{
+    const cg_character_runtime *owner = cg_character_pool_get(pool, number);
+    if (owner == NULL || owner->work_784 != 1 || !addressbook_has_space(owner)) return -1;
+    for (size_t i = 0; i < pool->player_capacity; ++i) {
+        const cg_character_runtime *target = cg_character_pool_get(pool, (int)i);
+        if (target != NULL && target != owner && target->state.integers[0] == 1 && target->work_784 == 1 &&
+            addressbook_has_space(target) && addressbook_find(owner, target) < 0 && addressbook_find(target, owner) < 0)
+            return (int)i;
+    }
+    return -1;
+}
+
 static int addressbook_create(const cg_character_runtime *owner, const cg_character_runtime *target,
                                 int32_t server, cg_character_addressbook_entry *out)
 {
@@ -12113,6 +12328,24 @@ static int addressbook_create(const cg_character_runtime *owner, const cg_charac
     pending.guild_title_id = target->state.guild_title_id;
     *out = pending;
     return 1;
+}
+
+int cg_character_pool_fill_addressbook(cg_character_pool *pool, int number, int32_t server, uint64_t *registration_order)
+{
+    cg_character_runtime *owner = cg_character_pool_get(pool, number);
+    int written = 0;
+
+    if (owner == NULL || owner->state.integers[0] != 1 || registration_order == NULL) return -1;
+    for (size_t i = 0; i < pool->player_capacity && written < 60; ++i) {
+        const cg_character_runtime *target = pool->entries + i;
+        cg_character_addressbook_entry card;
+        if (!target->active || target == owner || target->work_784 != 1 || target->state.integers[0] != 1) continue;
+        if (!addressbook_create(owner, target, server, &card)) continue;
+        if (*registration_order == UINT64_MAX) return -1;
+        card.registration_order = ++*registration_order;
+        owner->addressbook[written++] = card;
+    }
+    return written;
 }
 
 int cg_character_pool_exchange_addressbook(cg_character_pool *pool, int number, int target_number,

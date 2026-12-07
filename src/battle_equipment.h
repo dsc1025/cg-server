@@ -386,6 +386,7 @@ int cg_battle_equipment_wear_defaults(cg_battle_equipment_wear_context *context)
 /* One-item state phase of 0x1402908b0, without ItemDurabilityChangedEvent Lua.
    reason is native 0 ordinary, 1 SUPER, 2 HARD. Returns 1 processed, 0 skipped,
    -1 invalid. Messages, item updates and recalculation follow the equipment scan. */
+int cg_battle_equipment_configure_wear(int chances, const int32_t values[4], cg_battle_equipment_wear_context *out);
 int cg_battle_equipment_wear_item(cg_character_inventory_entry *item,
                                     const cg_battle_equipment_wear_context *context, int *reason);
 /* 0x1402908b0 slot scan, on canonical item bindings when present. Message and

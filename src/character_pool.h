@@ -344,6 +344,7 @@ typedef struct {
     char sender_cdkey[32];
     char sender_name[32];
     int32_t sender_registration;
+    int pet_number;
 } cg_character_pet_mail_message;
 
 int cg_character_pool_configure_pet_mail(cg_character_pool *pool, size_t capacity);
@@ -527,6 +528,8 @@ typedef struct {
     void *context;
 } cg_character_pet_mail_tick_context;
 
+int cg_character_pool_step_pet_mail(cg_character_pool *pool, int number, uint32_t now,
+                                    const cg_character_pet_mail_tick_context *context);
 int cg_character_pool_tick_pet_mail(cg_character_pool *pool, const int32_t current_time[2],
                                         const cg_character_pet_mail_tick_context *context);
 
@@ -1470,6 +1473,8 @@ int cg_character_pool_set_profile_contact(cg_character_pool *pool, int number, i
                                             int slot, int32_t server_number);
 int cg_character_pool_addressbook_candidates(cg_character_pool *pool, int number, size_t *count, int *found);
 int cg_character_pool_addressbook_selection(cg_character_pool *pool, int number, int index, int *target);
+int cg_character_pool_fill_addressbook(cg_character_pool *pool, int number, int32_t server, uint64_t *registration_order);
+int cg_character_pool_addressbook_candidate(cg_character_pool *pool, int number);
 int cg_character_pool_exchange_addressbook(cg_character_pool *pool, int number, int target,
                                             const cg_character_addressbook_exchange_context *context);
 
@@ -1646,12 +1651,15 @@ int cg_character_pool_recalculate_bank_pets(cg_character_pool *pool, int number,
                                             const cg_character_stat_tables *stats,
                                             const cg_suit_table *suits, const cg_character_suit_limits *limits,
                                             const cg_character_pet_loyalty_context *loyalty);
+int cg_character_pool_exchange_bank_pets(cg_character_pool *pool, int number, int carried, int bank);
 int cg_character_pool_move_bank_pet(cg_character_pool *pool, int number, int source_bank, int source,
                                     int destination_bank, int destination, const cg_character_bank_pet_context *context);
+int cg_character_pool_exchange_bank_slots(cg_character_pool *pool, int number, int carried, int bank);
 int cg_character_pool_move_bank_item(cg_character_pool *pool, int number, int source_bank, int source,
                                         int destination_bank, int destination, int32_t quantity,
                                         const cg_character_bank_item_context *context);
 /* Negative means empty or unavailable; zero is an occupied unmanaged slot. */
+int cg_character_pool_pack_backpack(cg_character_pool *pool, int number, int limit);
 int cg_character_pool_inventory_number(cg_character_pool *pool, int number, int bank, int slot);
 cg_character_inventory_entry *cg_character_pool_inventory_item(cg_character_pool *pool, int number,
                                                                 int bank, int slot);

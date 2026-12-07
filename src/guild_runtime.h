@@ -50,6 +50,7 @@ typedef struct {
     int32_t updated_time;
     int32_t member_count;
     int32_t state;
+    int dissolution_pending;
     cg_guild_member members[110];
     cg_guild_guardian guardians[3];
 } cg_guild;
@@ -77,7 +78,11 @@ const char *cg_guild_guardian_name(const cg_guild *guild, int display_slot);
 cg_guild_member *cg_guild_member_add(cg_guild *guild, const char *cdkey, int32_t registration, const char *record);
 cg_guild_member *cg_guild_member_create(cg_guild *guild, cg_character_login_state *owner,
                                         int character_number, int32_t server_number);
+cg_guild *cg_guild_find_member(cg_guild_registry *registry, const char *cdkey, int32_t registration,
+                              cg_guild_member **out);
 cg_guild *cg_guild_find(cg_guild_registry *registry, int32_t id);
+void cg_guild_initialize_titles(cg_guild *guild, const char *leader_title, const char *member_title);
+cg_guild *cg_guild_register_created(cg_guild_registry *registry, const cg_guild *created);
 cg_guild *cg_guild_organize(cg_guild_registry *registry, int32_t id, const char *record,
                             const char *leader_title, const char *member_title);
 void cg_guild_registry_clear(cg_guild_registry *registry);

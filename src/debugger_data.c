@@ -1,6 +1,7 @@
 #include "debugger_data.h"
 
 #include <stdio.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -76,15 +77,52 @@ no_memory:
     return CG_MAP_NO_MEMORY;
 }
 
-int cg_debugger_contains(const cg_debugger_table *table, const char *name)
+static pthread_mutex_t names_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static size_t find_name(const cg_debugger_table *table, const char *name)
 {
     size_t i;
 
-    if (table == NULL || name == NULL) return 0;
     for (i = 0; i < table->count; ++i) {
-        if (strcmp(table->names[i], name) == 0) return 1;
+        if (strcmp(table->names[i], name) == 0) break;
     }
-    return 0;
+    return i;
+}
+
+int cg_debugger_contains(const cg_debugger_table *table, const char *name)
+{
+    if (table == NULL || name == NULL) return 0;
+    pthread_mutex_lock(&names_lock);
+    int found = find_name(table, name) < table->count;
+    pthread_mutex_unlock(&names_lock);
+    return found;
+}
+
+int cg_debugger_update(cg_debugger_table *table, const char *name, int add)
+{
+    if (table == NULL || name == NULL || !*name || strlen(name) > 23) return 0;
+    int updated = 0;
+    pthread_mutex_lock(&names_lock);
+    if (add && table->count < 100) {
+        char (*names)[32] = realloc(table->names, (table->count + 1) * sizeof(*names));
+        if (names != NULL) {
+            table->names = names;
+            copy_name(table->names[table->count++], name);
+            updated = 1;
+        }
+    } else if (!add && strcmp(name, "all") == 0) {
+        table->count = 0;
+        updated = 1;
+    } else if (!add) {
+        size_t i = find_name(table, name);
+        if (i < table->count) {
+            --table->count;
+            memmove(table->names + i, table->names + i + 1, (table->count - i) * sizeof(*table->names));
+            updated = 1;
+        }
+    }
+    pthread_mutex_unlock(&names_lock);
+    return updated;
 }
 
 void cg_debugger_free(cg_debugger_table *table)

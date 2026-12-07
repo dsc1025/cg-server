@@ -31,6 +31,7 @@ typedef struct {
     int32_t charm;
     int32_t fame;
     int32_t luck;
+    int32_t base_recovery;
 } cg_character_status_values;
 
 void cg_character_stat_tables_init(cg_character_stat_tables *tables);

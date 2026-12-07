@@ -2118,6 +2118,33 @@ CREATE TABLE `tbl_skill_bak` (
   PRIMARY KEY (`CdKey`,`RegistNumber`,`SkillId`),
   KEY `SkillId_bak` (`SkillId`,`CdKey`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS `tbl_product` (
+  `ProductKey` varchar(63) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL DEFAULT '',
+  `Kind` int NOT NULL DEFAULT '0',
+  `UseFlg` int NOT NULL DEFAULT '0',
+  `EnableFlg` int NOT NULL DEFAULT '0',
+  `VerUpdate` int NOT NULL DEFAULT '0',
+  `LinkCdKey` char(32) DEFAULT NULL,
+  PRIMARY KEY (`ProductKey`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS `tbl_puk2` (
+  `Puk2Key` varchar(63) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL DEFAULT '',
+  `Kind` int NOT NULL DEFAULT '0',
+  `UseFlg` int NOT NULL DEFAULT '0',
+  `EnableFlg` int NOT NULL DEFAULT '0',
+  `VerUpdate` int NOT NULL DEFAULT '0',
+  `LinkCdKey` char(32) DEFAULT NULL,
+  PRIMARY KEY (`Puk2Key`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS `tbl_puk3` (
+  `Puk3Key` varchar(63) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL DEFAULT '',
+  `Kind` int NOT NULL DEFAULT '0',
+  `UseFlg` int NOT NULL DEFAULT '0',
+  `EnableFlg` int NOT NULL DEFAULT '0',
+  `VerUpdate` int NOT NULL DEFAULT '0',
+  `LinkCdKey` char(32) DEFAULT NULL,
+  PRIMARY KEY (`Puk3Key`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE TABLE `tbl_user` (
   `CdKey` char(32) NOT NULL DEFAULT '',
   `SequenceNumber` int NOT NULL DEFAULT '0',

@@ -23,5 +23,6 @@ int cg_character_bundle_replace(cg_database *database, const char *cdkey, int re
 int cg_character_bundle_create(cg_database *database, const char *cdkey, cg_character_bundle *bundle,
                                 uint32_t current_time, const char **message);
 void cg_character_bundle_free(cg_character_bundle *bundle);
+int cg_character_bundle_set_guild_leader(cg_character_bundle *bundle, int id, int sequence);
 
 #endif

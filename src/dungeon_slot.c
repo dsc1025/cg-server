@@ -163,7 +163,7 @@ static cg_map_result destroy_slots(int *slots, size_t count,
 
         if (map == NULL || map->dungeon_config_id != config_id ||
             map->sequence != sequence) continue;
-        cg_map_registry_remove_dungeon(registry, i);
+        if (!cg_map_registry_remove_dungeon(registry, i)) return CG_MAP_INVALID_FORMAT;
         slots[i] = -1;
         ++released;
     }

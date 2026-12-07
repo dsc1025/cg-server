@@ -553,6 +553,28 @@ cg_map_result cg_map_data_release_dungeon(cg_map_data *data, int *slots, size_t 
     return result;
 }
 
+cg_map_result cg_map_data_close_dungeon(cg_map_data *data, int *slots, size_t slot_count,
+                                        cg_item_box_runtime *boxes, cg_dungeon_runtime_entry *entries,
+                                        size_t count, int config, int sequence,
+                                        const cg_dungeon_lifecycle_hooks *hooks, void *user)
+{
+    cg_map_result result = CG_MAP_INVALID_ARGUMENT;
+    if (entries == NULL || slots == NULL || boxes == NULL || hooks == NULL ||
+        hooks->evacuate == NULL || hooks->cleanup == NULL || !lock_dungeon_state(data)) return result;
+    for (size_t i = 0; i < count; ++i) {
+        cg_dungeon_runtime_entry *entry = entries + i;
+        if (!entry->active || entry->first != config || entry->second != sequence) continue;
+        hooks->evacuate(user, entry);
+        if (hooks->cleanup(hooks->cleanup_context, entry)) {
+            size_t removed;
+            result = release_dungeon(data, slots, slot_count, boxes, entry, &removed);
+        } else result = CG_MAP_INVALID_FORMAT;
+        break;
+    }
+    unlock_dungeon_state(data);
+    return result;
+}
+
 cg_map_result cg_map_data_tick_dungeons(cg_map_data *data, int *slots, size_t slot_count,
                                          cg_item_box_runtime *boxes,
                                          cg_dungeon_runtime_entry *entries, size_t count,

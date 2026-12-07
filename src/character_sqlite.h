@@ -17,6 +17,9 @@ typedef struct {
     int (*guild_available)(void *context, int guild_id);
 } cg_character_data_lookup;
 
+int cg_character_sqlite_transfer(cg_database *database, const char *source, int registration,
+                                 const char *destination, int *new_registration);
+
 typedef struct {
     void *context;
     /* Called by the worker before backups; name is borrowed for this call. */

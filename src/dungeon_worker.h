@@ -29,6 +29,12 @@ int cg_dungeon_workers_start(cg_dungeon_generation_job jobs[2], int *queue, size
                                size_t cursors[2], int current_config_ids[2],
                                pthread_mutex_t *queue_mutex, pthread_cond_t *queue_changed,
                                cg_dungeon_workers **out);
+/* Hold off new claims while replacing data shared with both idle workers. */
+int cg_dungeon_workers_lock_idle(cg_dungeon_workers *workers);
+void cg_dungeon_workers_unlock(cg_dungeon_workers *workers);
+int cg_dungeon_workers_disable_generation(cg_dungeon_workers *workers);
+/* Returns 1 queued, 0 full, -1 unavailable. */
+int cg_dungeon_workers_enqueue(cg_dungeon_workers *workers, int config_id);
 /* Returns 1 running, 0 stopping, -1 worker failure/invalid. Do not race handle destruction.
    Read individual job results only after stopping and joining both workers. */
 int cg_dungeon_workers_status(const cg_dungeon_workers *workers);

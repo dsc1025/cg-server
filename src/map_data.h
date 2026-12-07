@@ -183,6 +183,11 @@ cg_map_result cg_map_data_release_dungeon(cg_map_data *data, int *slots, size_t 
                                            cg_item_box_runtime *boxes,
                                            cg_dungeon_runtime_entry *entry, size_t *removed);
 /* Hooks run under map and encounter locks and leave map tables/runtime entries unchanged. */
+/* Close one active group-1 dungeon by config and sequence under the generation lock. */
+cg_map_result cg_map_data_close_dungeon(cg_map_data *data, int *slots, size_t slot_count,
+                                        cg_item_box_runtime *boxes, cg_dungeon_runtime_entry *entries,
+                                        size_t count, int config, int sequence,
+                                        const cg_dungeon_lifecycle_hooks *hooks, void *user);
 /* released counts runtime entries; an error may follow earlier completed entries. */
 cg_map_result cg_map_data_tick_dungeons(cg_map_data *data, int *slots, size_t slot_count,
                                          cg_item_box_runtime *boxes,

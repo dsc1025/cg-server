@@ -244,6 +244,15 @@ static int request_window(void *context, int character, int sequence, int button
     return storage->window_callback(&storage->watch_window, character, sequence, button, selection);
 }
 
+static int request_companion_watch(void *context, int character, int target_state, int battle)
+{
+    cg_startup_battle *storage = context;
+    int watcher;
+
+    set_request_time(storage);
+    return cg_battle_watch_create(character, target_state, battle, &storage->watch, &watcher);
+}
+
 static int request_nearby(void *context, int character)
 {
     cg_startup_battle *storage = context;
@@ -531,6 +540,7 @@ static void bind_physical(cg_startup_battle *storage, startup_battle_slot *slot)
     slot->strike.damage.random_context = pools->item_factory.random_context;
     slot->strike.damage.treatments = &resources->data->battle_treatments;
     slot->strike.damage.unarmed_bonus = -1;
+    slot->strike.damage.live_unarmed_bonus = &resources->network.rescue_percent;
     slot->strike.damage_factor = slot->strike.secondary_factor = 1.0f;
     slot->strike.treatments = resources->data->battle_treatment_rows;
     slot->strike.treatment_count = 30;
@@ -1280,6 +1290,7 @@ static int bind_watch(cg_startup_battle *storage)
     storage->watch_callback = network->watch_command;
     network->watch_window = request_window;
     network->nearby_watch = request_nearby;
+    network->companion_watch = request_companion_watch;
     network->duel_request = request_duel;
     network->watch_command = request_watch;
     network->watch_window_context = storage;

@@ -91,7 +91,7 @@ static const item_descriptor descriptors[76] = {
     {78, 2},
 };
 
-static const int defaults[79] = {
+const int cg_item_default_fields[79] = {
     0, 0, 0, 26, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -1, 0, 0,
@@ -166,7 +166,7 @@ static int parse_template(char *line, cg_item_template *item, int *raw_id)
     }
     *raw_id = atoi(columns[11]);
     memset(item, 0, sizeof(*item));
-    memcpy(item->fields, defaults, sizeof(defaults));
+    memcpy(item->fields, cg_item_default_fields, sizeof(cg_item_default_fields));
     copy_text(item->strings[6], "ITEM_DeleteTimeWatched", 0);
     for (i = 0; i < 76; ++i) {
         unsigned int slot = descriptors[i].slot;

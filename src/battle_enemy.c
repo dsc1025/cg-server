@@ -466,6 +466,7 @@ int cg_battle_enemy_initialize(cg_battle_enemy *enemy, int number, int32_t defau
     if (enemy == NULL || number < 0) return 0;
     pending.active = 1;
     pending.number = number;
+    pending.map_object = -1;
     pending.state.integers[0] = 2;
     pending.state.integers[7] = 5;
     pending.state.integers[8] = 1;

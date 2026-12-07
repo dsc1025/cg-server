@@ -37,6 +37,7 @@ typedef struct {
     /* Native 750,754,758,75c,738,73c,740,744,748,74c after recalculation. */
     int32_t combat[10];
     int32_t attributes[5];
+    int32_t base_recovery;
 } cg_character_pet_status_values;
 
 typedef struct {
@@ -276,6 +277,7 @@ int cg_character_pet_details_view(const cg_character_pet *pet, const int32_t com
                                     int32_t sequence, int32_t equipment_weight,
                                     cg_world_pet_details *out);
 
+int cg_character_pet_mail_effect_delay(int effect);
 int cg_character_pet_mail_delay(const cg_character_pet *pet);
 
 /* Returns native route 0..3; roll is 0..99. Invalid input returns -1. */

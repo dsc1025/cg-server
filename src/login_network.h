@@ -187,9 +187,39 @@ typedef struct {
     uint32_t fccount;
     int32_t fcwait;
     int unfair_user_down;
+    int32_t game_time_offset;
+    const char *checksys_log_path;
+    int no_compress;
     int macro_user_down;
+    int32_t macro_tq_values[2];
+    _Atomic int32_t rescue_percent;
     char (*gm_accounts)[sizeof(((cg_login_session *)0)->cdkey)];
     size_t gm_account_count;
+    const char *tech_area_path;
+    const char *stored_tech_area_path;
+    size_t tech_area_reserve;
+    cg_tech_area_table *tech_areas;
+    const char *messages_path;
+    cg_message_file *gm_messages;
+    const char *bad_messages_path;
+    cg_message_file **bad_messages;
+    const char *suit_path;
+    const char *head_cover_path;
+    const cg_head_cover_table **selection_head_covers;
+    cg_game_data *gm_game_data;
+    const char *experience_path;
+    const char *enemy_experience_path;
+    const char *party_experience_path;
+    const char *enemy_ai_path;
+    cg_enemy_ai_table *enemy_ai;
+    const char *rss_path;
+    cg_rss_table *rss;
+    const char *gene_box_rate_path;
+    cg_gene_box_rate_table **gene_box_rates;
+    const cg_item_catalog *gm_item_catalog;
+    cg_debugger_table *gm_debuggers;
+    const cg_guild_monster_favorite_table *gm_guild_monster_favorites;
+    int64_t fame_get_limit;
     int anitcheatingflg;
     int highspeedblock;
     int32_t highspeedmovenum;
@@ -249,6 +279,7 @@ typedef struct {
     void *upstream_result_context;
     const cg_login_mail_context *mail;
     cg_guild_registry *guilds;
+    int guild_limit;
     const char *guild_default_leader_title;
     const char *guild_default_member_title;
     void (*selection_ready)(void *context, int slot, const cg_login_job *job);
@@ -281,6 +312,8 @@ typedef struct {
     const cg_login_stall_purchase_context *stall_purchase;
     const cg_character_pet_mail_send_context *pet_mail;
     const cg_character_pet_mail_tick_context *pet_mail_tick;
+    int pet_log_enabled;
+    int64_t pet_log_last_scan;
     cg_character_pool *pet_mail_pool;
     int profile_request_mode;
     /* Native mailcharge, the third profile-options field. */
@@ -301,6 +334,7 @@ typedef struct {
     const cg_character_item_use_context *item_use;
     const char *pet_name_locked_message;
     int guild_monster_time_active;
+    int morph_mode;
     /* Borrowed configuration; the factory returns an instantiated template 9200 value. */
     const cg_character_creation_options *creation_options;
     int (*create_water_crystal)(void *context, uint32_t current_time, cg_character_item *out);
@@ -318,6 +352,11 @@ typedef struct {
     const cg_job_ancestry_table *npc_job_ancestry;
     const cg_harbor_table *npc_harbors;
     const cg_ship_table *npc_ships;
+    int (*close_gm_dungeon)(void *context, int config, int sequence);
+    int dungeon_expire_sequences[256];
+    size_t dungeon_expire_count;
+    void *gm_dungeon_context;
+    struct cg_dungeon_workers *dungeon_workers;
     cg_dungeon_runtime_entry *npc_dungeons;
     size_t npc_dungeon_count;
     int npc_mine_repeat_limit;
@@ -332,8 +371,10 @@ typedef struct {
     const cg_house_rooms *house_rooms;
     uint64_t shop_stock_revision;
     int32_t npc_gold_limit; /* Carried gold cap for NPC sales. */
+    int32_t bank_gold_limit;
     int (*watch_window)(void *context, int character, int sequence, int button, const char *selection);
     int (*nearby_watch)(void *context, int character);
+    int (*companion_watch)(void *context, int character, int target_state, int battle);
     int (*duel_request)(void *context, int character);
     int (*watch_command)(void *context, int character, const char *command, int privileged);
     void *watch_window_context;

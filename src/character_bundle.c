@@ -53,6 +53,16 @@ static int set_integer(cg_character_snapshot *snapshot, size_t index, int value)
     return 1;
 }
 
+int cg_character_bundle_set_guild_leader(cg_character_bundle *bundle, int id, int sequence)
+{
+    cg_character_snapshot *row = bundle == NULL ? NULL : bundle->character;
+    if (row == NULL || row->count <= 326 || row->values == NULL || row->lengths == NULL) return 0;
+    int fields[] = {id, 0, sequence, 0, 0, 0, 0};
+    for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); ++i)
+        if (!set_integer(row, 320 + i, fields[i])) return 0;
+    return 1;
+}
+
 int cg_character_bundle_create(cg_database *database, const char *cdkey, cg_character_bundle *bundle,
                                 uint32_t current_time, const char **message)
 {

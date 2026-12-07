@@ -286,10 +286,11 @@ int cg_battle_physical_base(const cg_battle_damage_actor *attacker,
             if (!integer(value * 0.01f * 120.0f, &damage)) return 0;
             value = (float)damage;
         }
-        if (context->unarmed_bonus >= 0 &&
+        int32_t bonus = context->live_unarmed_bonus == NULL ? context->unarmed_bonus : *context->live_unarmed_bonus;
+        if (bonus >= 0 &&
             (attacker->job == 140 || (attacker->weapon_type != -1 && !attacker->weapon_mask_80)) &&
             attacker->action != 18 && attacker->action != 4000) {
-            if (!integer((double)context->unarmed_bonus * damage * 0.01 + damage, &damage) ||
+            if (!integer((double)bonus * damage * 0.01 + damage, &damage) ||
                 !integer((double)damage * 100.0 * 0.01, &damage)) return 0;
             value = (float)damage;
         }

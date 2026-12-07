@@ -4,6 +4,7 @@
 #include "startup_options.h"
 #include "startup_battle.h"
 #include "character_identity.h"
+#include "guild_sqlite.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -16,6 +17,10 @@
 
 typedef struct {
     cg_game_resources *resources;
+    struct {
+        cg_ship_route route;
+        cg_ship_runtime state;
+    } *ships;
     cg_game_service_context service;
     cg_game_service *running;
     cg_startup_battle *battle;
@@ -828,6 +833,44 @@ static void inventory_expiry_audit(void *context, const cg_character_runtime *ow
         owner->number, item->fields[0], message);
 }
 
+static const cg_ship_runtime *ship_state(void *context, int id)
+{
+    startup_runtime *runtime = context;
+    const cg_ship_table *table = runtime->resources->data->ships;
+    const cg_ship *ship = cg_ship_find(table, id);
+
+    if (ship == NULL) return NULL;
+    size_t index = (size_t)(ship - table->entries);
+    return runtime->ships[index].route.count ? &runtime->ships[index].state : NULL;
+}
+
+static const cg_ship_route *ship_route(void *context, int id)
+{
+    startup_runtime *runtime = context;
+    const cg_ship_table *table = runtime->resources->data->ships;
+    const cg_ship *ship = cg_ship_find(table, id);
+
+    return ship == NULL ? NULL : &runtime->ships[ship - table->entries].route;
+}
+
+static int bind_ships(startup_runtime *runtime)
+{
+    const cg_ship_table *table = runtime->resources->data->ships;
+    cg_world_map_service *world = &runtime->resources->pools->world;
+
+    if (table == NULL || table->count == 0) return 1;
+    runtime->ships = calloc(table->count, sizeof(*runtime->ships));
+    if (runtime->ships == NULL) return 0;
+    for (size_t i = 0; i < table->count; ++i) {
+        cg_ship_route_init(&table->entries[i], &runtime->ships[i].route);
+        cg_ship_runtime_start(&table->entries[i], &runtime->ships[i].state);
+    }
+    world->ship_context = runtime;
+    world->ship_runtime = ship_state;
+    world->ship_route = ship_route;
+    return 1;
+}
+
 static int bind_world(startup_runtime *runtime)
 {
     cg_game_resources *resources = runtime->resources;
@@ -966,6 +1009,12 @@ static int bind_game(startup_runtime *runtime)
     cg_game_pools *pools = resources->pools;
     cg_battle_enemy_generation_context enemies = {0};
 
+    cg_character_login_daily_context daily;
+    if (!cg_primary_config_daily(resources->primary, &daily)) return 0;
+    resources->network.gm_item_catalog = resources->data->items;
+    resources->network.gm_debuggers = resources->data->debuggers;
+    resources->network.gm_guild_monster_favorites = resources->data->guild_monster_favorites;
+    resources->network.fame_get_limit = (int64_t)daily.daily_fame_value * daily.maximum_fame_days;
     resources->network.extra_ip = cg_setup_config_string(resources->setup, "extraipaddress");
     resources->network.macro_messages = resources->data->localized_messages;
     resources->network.guilds = &runtime->guilds;
@@ -1146,6 +1195,11 @@ int cg_startup_run(int argc, char *const argv[])
     stage = "MySQL worker connections";
     ip_limit = cg_primary_config_integer(runtime->resources->primary, "loginnum", 5);
     if (!cg_game_resources_open_mysql_workers(runtime->resources, 4, NULL, ip_limit)) goto done;
+    stage = "guild registry";
+    if (!cg_guild_sqlite_load_registry(runtime->resources->workers[0].database, &runtime->guilds,
+                                      runtime->resources->data->guild_monsters)) goto done;
+    stage = "ship schedules";
+    if (!bind_ships(runtime)) goto done;
     stage = "game bindings";
     if (!bind_game(runtime)) {
         stage = runtime->binding_stage;
@@ -1162,6 +1216,17 @@ int cg_startup_run(int argc, char *const argv[])
     fflush(stdout);
     stage = "service step";
     while (!stop_requested) {
+        if (runtime->ships != NULL) {
+            time_t now = time(NULL);
+
+            if (now == (time_t)-1) goto done;
+            uint32_t seconds = (uint32_t)now + (uint32_t)runtime->resources->network.game_time_offset;
+            int32_t game_time = seconds <= INT32_MAX ? (int32_t)seconds : -1 - (int32_t)(UINT32_MAX - seconds);
+            for (size_t i = 0; i < runtime->resources->data->ships->count; ++i) {
+                if (runtime->ships[i].route.count != 0)
+                    cg_ship_advance(&runtime->ships[i].route, &runtime->ships[i].state, game_time);
+            }
+        }
         if (!cg_game_service_step(runtime->running)) goto done;
         stage = "ground box generation";
         if (!step_boxes(runtime)) goto done;
@@ -1198,6 +1263,7 @@ done:
         cg_startup_battle_free(runtime->battle);
         cg_guild_registry_clear(&runtime->guilds);
         if (runtime->random_mutex_initialized) pthread_mutex_destroy(&runtime->random_mutex);
+        free(runtime->ships);
         free(runtime);
     }
     while (installed != 0) {

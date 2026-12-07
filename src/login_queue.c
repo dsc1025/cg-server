@@ -7,6 +7,8 @@ void cg_login_job_clear(cg_login_job *job)
 {
     if (job == NULL) return;
     cg_character_bundle_free(job->bundle);
+    free(job->new_guild);
+    free(job->account_lookup_text);
     memset(job, 0, sizeof(*job));
 }
 
@@ -70,11 +72,23 @@ int cg_login_queue_idle(cg_login_queue *queue)
     return idle;
 }
 
+static void preserve_created_guild(cg_login_job *save, const cg_login_job *creation)
+{
+    if ((save->kind != CG_LOGIN_JOB_SAVE && save->kind != CG_LOGIN_JOB_CHECKPOINT) ||
+        creation->kind != CG_LOGIN_JOB_CREATE_GUILD || !creation->result ||
+        save->selection.registration != creation->selection.registration ||
+        strncmp(save->cdkey, creation->cdkey, sizeof(save->cdkey)) != 0) return;
+    save->save_created_guild = 1;
+    save->guild_id = creation->guild_id;
+    save->leader_sequence = creation->new_guild->members[0].sequence;
+}
+
 int cg_login_queue_submit(cg_login_queue *queue, const cg_login_job *job)
 {
     size_t i;
 
     if (queue == NULL || queue->jobs == NULL || job == NULL ||
+        ((job->kind == CG_LOGIN_JOB_CREATE_GUILD) != (job->new_guild != NULL)) ||
         ((job->kind == CG_LOGIN_JOB_SAVE || job->kind == CG_LOGIN_JOB_CHECKPOINT ||
           job->kind == CG_LOGIN_JOB_CREATE) ?
             job->bundle == NULL : job->bundle != NULL)) return 0;
@@ -87,6 +101,10 @@ int cg_login_queue_submit(cg_login_queue *queue, const cg_login_job *job)
         return 0;
     }
     queue->jobs[i] = *job;
+    if (job->kind == CG_LOGIN_JOB_SAVE || job->kind == CG_LOGIN_JOB_CHECKPOINT) {
+        for (size_t j = 0; j < queue->capacity; ++j)
+            if (queue->states[j] == 3) preserve_created_guild(queue->jobs + i, queue->jobs + j);
+    }
     queue->states[i] = 1;
     if (job->kind == CG_LOGIN_JOB_UNLOCK_SELECTION) {
         queue->pending_head = (queue->pending_head + queue->capacity - 1) % queue->capacity;
@@ -106,11 +124,34 @@ static int is_character_save(cg_login_job_kind kind)
 
 static int is_character_write(cg_login_job_kind kind)
 {
-    return is_character_save(kind) || kind == CG_LOGIN_JOB_DELETE;
+    return is_character_save(kind) || kind == CG_LOGIN_JOB_DELETE || kind == CG_LOGIN_JOB_CREATE_GUILD;
+}
+
+static int is_version_write(cg_login_job_kind kind)
+{
+    return kind == CG_LOGIN_JOB_SET_TRIAL || kind == CG_LOGIN_JOB_VERUP || kind == CG_LOGIN_JOB_RESET_VERUP_KEY;
 }
 
 static int character_job_waits(const cg_login_queue *queue, const cg_login_job *pending)
 {
+    if (pending->kind == CG_LOGIN_JOB_CREATE_GUILD) {
+        for (size_t i = 0; i < queue->capacity; ++i) {
+            if (queue->states[i] == 2 && queue->jobs[i].kind == CG_LOGIN_JOB_CREATE_GUILD &&
+                queue->jobs[i].guild_server == pending->guild_server) return 1;
+        }
+    }
+    if (pending->kind == CG_LOGIN_JOB_CHANGE_ISAO_ID) {
+        for (size_t i = 0; i < queue->capacity; ++i) {
+            if (queue->states[i] == 2 && queue->jobs[i].kind == CG_LOGIN_JOB_CHANGE_ISAO_ID) return 1;
+        }
+        return 0;
+    }
+    if (is_version_write(pending->kind)) {
+        for (size_t i = 0; i < queue->capacity; ++i) {
+            if (queue->states[i] == 2 && is_version_write(queue->jobs[i].kind)) return 1;
+        }
+        return 0;
+    }
     if (!is_character_write(pending->kind) && pending->kind != CG_LOGIN_JOB_SELECT) return 0;
     for (size_t i = 0; i < queue->capacity; ++i) {
         const cg_login_job *running = queue->jobs + i;
@@ -141,7 +182,19 @@ int cg_login_queue_take(cg_login_queue *queue, cg_login_job *job, size_t *ticket
     if (pthread_mutex_lock(&queue->mutex) != 0) return 0;
     for (position = 0; position < queue->pending_count; ++position) {
         index = queue->pending[(queue->pending_head + position) % queue->capacity];
-        if (!character_job_waits(queue, queue->jobs + index)) break;
+        const cg_login_job *candidate = queue->jobs + index;
+        if (character_job_waits(queue, candidate)) continue;
+        if (is_character_save(candidate->kind)) {
+            size_t earlier;
+            for (earlier = 0; earlier < position; ++earlier) {
+                const cg_login_job *prior = queue->jobs + queue->pending[(queue->pending_head + earlier) % queue->capacity];
+                if (prior->kind == CG_LOGIN_JOB_CREATE_GUILD &&
+                    prior->selection.registration == candidate->selection.registration &&
+                    strcmp(prior->cdkey, candidate->cdkey) == 0) break;
+            }
+            if (earlier < position) continue;
+        }
+        break;
     }
     if (position == queue->pending_count) {
         pthread_mutex_unlock(&queue->mutex);
@@ -170,6 +223,10 @@ int cg_login_queue_complete(cg_login_queue *queue, size_t ticket, const cg_login
         return 0;
     }
     queue->jobs[ticket] = *job;
+    if (job->kind == CG_LOGIN_JOB_CREATE_GUILD && job->result) {
+        for (size_t i = 0; i < queue->capacity; ++i)
+            if (queue->states[i] == 1) preserve_created_guild(queue->jobs + i, job);
+    }
     queue->states[ticket] = 3;
     queue->completed[(queue->completed_head + queue->completed_count) % queue->capacity] = ticket;
     ++queue->completed_count;

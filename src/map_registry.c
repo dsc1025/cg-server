@@ -221,6 +221,20 @@ cg_map_result cg_map_registry_add_house(cg_map_registry *registry, cg_map_file *
     return result;
 }
 
+int cg_map_registry_first_dungeon_floor(const cg_map_registry *registry, int sequence)
+{
+    int first = -1;
+    if (!cg_map_registry_lock(registry)) return -1;
+    const cg_map_group *group = &registry->groups[1];
+    for (size_t i = 0; i < group->count; ++i) {
+        const cg_map_file *map = group->maps[i];
+        if (map->sequence == sequence && map->id <= INT_MAX && (first < 0 || map->id < (unsigned)first))
+            first = (int)map->id;
+    }
+    cg_map_registry_unlock(registry);
+    return first;
+}
+
 static int choose_dungeon(const cg_map_registry *registry, int sequence,
                                      cg_dungeon_random *random, const cg_map_file **out)
 {

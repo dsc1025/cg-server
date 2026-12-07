@@ -104,6 +104,7 @@ struct cg_dungeon_workers {
     pthread_mutex_t *mutex;
     pthread_cond_t *changed;
     int stopping;
+    int claims_disabled;
     int failed;
 };
 
@@ -112,6 +113,7 @@ static void fail_dungeon_workers(cg_dungeon_workers *pool)
     if (pthread_mutex_lock(pool->mutex) != 0) return;
     pool->failed = 1;
     pool->stopping = 1;
+    pool->claims_disabled = 1;
     pthread_cond_broadcast(pool->changed);
     pthread_mutex_unlock(pool->mutex);
 }
@@ -124,7 +126,7 @@ static void *dungeon_worker_main(void *argument)
     for (;;) {
         int result = cg_dungeon_worker_wait(pool->queue, pool->count,
                          pool->cursors[thread->index], pool->current_config_ids, thread->index,
-                         pool->mutex, pool->changed, &pool->stopping);
+                         pool->mutex, pool->changed, &pool->claims_disabled);
 
         if (result <= 0) {
             if (result < 0) fail_dungeon_workers(pool);
@@ -133,13 +135,50 @@ static void *dungeon_worker_main(void *argument)
         thread->job->now = (int32_t)(uint32_t)time(NULL);
         result = cg_dungeon_worker_step(thread->job, pool->queue, pool->count,
                      pool->cursors + thread->index, pool->current_config_ids, thread->index,
-                     pool->mutex, pool->changed, &pool->stopping);
+                     pool->mutex, pool->changed, &pool->claims_disabled);
         if (result < 0) {
             fail_dungeon_workers(pool);
             break;
         }
     }
     return NULL;
+}
+
+int cg_dungeon_workers_lock_idle(cg_dungeon_workers *workers)
+{
+    if (workers == NULL || pthread_mutex_lock(workers->mutex) != 0) return 0;
+    if (workers->current_config_ids[0] == -1 && workers->current_config_ids[1] == -1) return 1;
+    pthread_mutex_unlock(workers->mutex);
+    return 0;
+}
+
+void cg_dungeon_workers_unlock(cg_dungeon_workers *workers)
+{
+    pthread_mutex_unlock(workers->mutex);
+}
+
+int cg_dungeon_workers_disable_generation(cg_dungeon_workers *workers)
+{
+    if (workers == NULL || pthread_mutex_lock(workers->mutex) != 0) return 0;
+    int available = !workers->stopping && !workers->failed;
+    if (available) {
+        workers->claims_disabled = 1;
+        pthread_cond_broadcast(workers->changed);
+    }
+    pthread_mutex_unlock(workers->mutex);
+    return available;
+}
+
+int cg_dungeon_workers_enqueue(cg_dungeon_workers *workers, int config_id)
+{
+    int queued = -1;
+    if (workers == NULL || config_id < 0 || pthread_mutex_lock(workers->mutex) != 0) return -1;
+    if (!workers->failed && !workers->stopping) {
+        queued = cg_dungeon_queue_enqueue(workers->queue, workers->count, config_id);
+        if (queued) pthread_cond_broadcast(workers->changed);
+    }
+    pthread_mutex_unlock(workers->mutex);
+    return queued;
 }
 
 int cg_dungeon_workers_status(const cg_dungeon_workers *workers)
@@ -163,6 +202,7 @@ int cg_dungeon_workers_stop(cg_dungeon_workers **workers)
     if (pool == NULL) return 1;
     if (pthread_mutex_lock(pool->mutex) != 0) return 0;
     pool->stopping = 1;
+    pool->claims_disabled = 1;
     pthread_cond_broadcast(pool->changed);
     pthread_mutex_unlock(pool->mutex);
     for (i = 0; i < 2; ++i) {

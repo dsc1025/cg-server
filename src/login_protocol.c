@@ -396,6 +396,15 @@ int cg_login_protocol_broadcast_query(const char *cdkey, int32_t registration, i
     return 1;
 }
 
+static int guild_global_id(int32_t server_number, int32_t guild_id, int32_t *result)
+{
+    if (server_number < 0 || guild_id < 0 || guild_id >= 1000000) return 0;
+    int64_t value = (int64_t)server_number * 1000000 + guild_id;
+    if (value > INT32_MAX) return 0;
+    *result = (int32_t)value;
+    return 1;
+}
+
 int cg_login_protocol_guild_title(const cg_guild *guild, int title, int32_t server_number,
                                 char *output, size_t capacity, size_t *length)
 {
@@ -406,7 +415,6 @@ int cg_login_protocol_guild_title(const cg_guild *guild, int title, int32_t serv
     char encoded[513];
     char number[8];
     char packet[4096];
-    uint32_t global_bits;
     int32_t global_id;
     size_t input = 0;
     size_t used = 0;
@@ -414,8 +422,7 @@ int cg_login_protocol_guild_title(const cg_guild *guild, int title, int32_t serv
 
     if (guild == NULL || title < 0 || title >= 32 || output == NULL || length == NULL ||
         memchr(guild->titles[title], '\0', sizeof(guild->titles[title])) == NULL) return 0;
-    global_bits = (uint32_t)server_number * 1000000u + (uint32_t)guild->id;
-    global_id = global_bits <= INT32_MAX ? (int32_t)global_bits : -1 - (int32_t)(UINT32_MAX - global_bits);
+    if (!guild_global_id(server_number, guild->id, &global_id)) return 0;
     written = snprintf(command, sizeof(command), "GuildTitleName_%d", title);
     if (written < 0 || (size_t)written >= sizeof(command) ||
         !encode_database_key(command, global_id, key, sizeof(key)) ||
@@ -455,7 +462,6 @@ int cg_login_protocol_guild_event(const cg_guild *guild, int event, int32_t sequ
     char encoded[129];
     char number[8];
     char packet[2304];
-    uint32_t global_bits;
     int32_t global_id;
     int written;
 
@@ -464,8 +470,7 @@ int cg_login_protocol_guild_event(const cg_guild *guild, int event, int32_t sequ
     else if (event == 9) name = "GuildGetOutMember";
     else if (event == 10) name = "GuildDeleteMember";
     else return 0;
-    global_bits = (uint32_t)server_number * 1000000u + (uint32_t)guild->id;
-    global_id = global_bits <= INT32_MAX ? (int32_t)global_bits : -1 - (int32_t)(UINT32_MAX - global_bits);
+    if (!guild_global_id(server_number, guild->id, &global_id)) return 0;
     written = snprintf(command, sizeof(command), "%s_%d", name, (int)sequence);
     if (written < 0 || (size_t)written >= sizeof(command) ||
         !encode_database_key(command, global_id, key, sizeof(key)) ||
@@ -482,7 +487,7 @@ int cg_login_protocol_guild_event(const cg_guild *guild, int event, int32_t sequ
     return 1;
 }
 
-int cg_login_protocol_guild_info(const cg_guild *guild, int32_t server_number,
+static int guild_info_record(const cg_guild *guild, int32_t server_number, int organization,
                                 char *output, size_t capacity, size_t *length)
 {
     char key[2049];
@@ -491,7 +496,6 @@ int cg_login_protocol_guild_info(const cg_guild *guild, int32_t server_number,
     char encoded[513];
     char number[8];
     char packet[4096];
-    uint32_t global_bits;
     int32_t global_id;
     size_t input = 0;
     size_t used = 0;
@@ -500,11 +504,15 @@ int cg_login_protocol_guild_info(const cg_guild *guild, int32_t server_number,
     if (guild == NULL || output == NULL || length == NULL ||
         memchr(guild->name, '\0', sizeof(guild->name)) == NULL ||
         memchr(guild->room_name, '\0', sizeof(guild->room_name)) == NULL) return 0;
-    global_bits = (uint32_t)server_number * 1000000u + (uint32_t)guild->id;
-    global_id = global_bits <= INT32_MAX ? (int32_t)global_bits : -1 - (int32_t)(UINT32_MAX - global_bits);
-    if (!encode_database_key("GuildInfo_0", global_id, key, sizeof(key)) ||
+    if (!guild_global_id(server_number, guild->id, &global_id)) return 0;
+    const char *command = organization ? "GuildOrganization_0" : "GuildInfo_0";
+    if (!encode_database_key(command, global_id, key, sizeof(key)) ||
         !cg_protocol_integer_encode(global_id, number, sizeof(number))) return 0;
-    written = snprintf(record, sizeof(record), "%d|%s|%s|%d", (int)guild->last_access,
+    if (organization)
+        written = snprintf(record, sizeof(record), "%d|%.32s|%d|%d|%d|%d", (int)guild->last_access,
+                           guild->cdkey, (int)guild->registration, (int)guild->server_number,
+                           (int)guild->create_time, (int)guild->floor);
+    else written = snprintf(record, sizeof(record), "%d|%s|%s|%d", (int)guild->last_access,
                         guild->name, guild->room_name, (int)guild->floor);
     if (written < 0 || (size_t)written >= sizeof(record)) return 0;
     while (record[input] != '\0') {
@@ -522,11 +530,23 @@ int cg_login_protocol_guild_info(const cg_guild *guild, int32_t server_number,
     escaped[used] = '\0';
     if (!cg_protocol_string_encode(escaped, encoded, sizeof(encoded))) return 0;
     written = snprintf(packet, sizeof(packet),
-        "DBUpdateEntryString db_guild %s %s 0 0 \nBroadcast GuildInfo_0 %s guild 1 \n", key, encoded, number);
+        "DBUpdateEntryString db_guild %s %s 0 0 \nBroadcast %s %s guild 1 \n", key, encoded, command, number);
     if (written < 0 || (size_t)written >= sizeof(packet) || (size_t)written >= capacity) return 0;
     memcpy(output, packet, (size_t)written + 1);
     *length = (size_t)written;
     return 1;
+}
+
+int cg_login_protocol_guild_info(const cg_guild *guild, int32_t server_number,
+                                char *output, size_t capacity, size_t *length)
+{
+    return guild_info_record(guild, server_number, 0, output, capacity, length);
+}
+
+int cg_login_protocol_guild_organization(const cg_guild *guild, int32_t server_number,
+                                        char *output, size_t capacity, size_t *length)
+{
+    return guild_info_record(guild, server_number, 1, output, capacity, length);
 }
 
 int cg_login_protocol_guild_member_addressbook(const cg_guild_member *member,
@@ -573,7 +593,6 @@ static int guild_member_event(const cg_guild *guild, const cg_guild_member *memb
     char changes[512];
     char number[8];
     char packet[8192];
-    uint32_t global_bits;
     int32_t global_id;
     size_t position = 0;
     size_t used = 0;
@@ -582,8 +601,7 @@ static int guild_member_event(const cg_guild *guild, const cg_guild_member *memb
     if (guild == NULL || member == NULL || output == NULL || length == NULL ||
         memchr(member->cdkey, '\0', sizeof(member->cdkey)) == NULL ||
         memchr(member->own_title, '\0', sizeof(member->own_title)) == NULL) return 0;
-    global_bits = (uint32_t)server_number * 1000000u + (uint32_t)guild->id;
-    global_id = global_bits <= INT32_MAX ? (int32_t)global_bits : -1 - (int32_t)(UINT32_MAX - global_bits);
+    if (!guild_global_id(server_number, guild->id, &global_id)) return 0;
     written = snprintf(command, sizeof(command), "%s_%d", added ? "GuildAddMember" : "GuildUpdateMember", (int)sequence);
     if (written < 0 || (size_t)written >= sizeof(command) ||
         !encode_database_key(command, global_id, guild_key, sizeof(guild_key)) ||
@@ -712,7 +730,7 @@ int cg_login_protocol_addressbook_update(const char *cdkey, int32_t registration
     return 1;
 }
 
-int cg_login_protocol_delete_notifications(const char *cdkey, int32_t registration, int32_t serial,
+static int character_cleanup_notifications(const char *cdkey, int32_t registration, int32_t serial, int deleted,
                                             char *output, size_t capacity, size_t *length)
 {
     char key[2049];
@@ -730,13 +748,30 @@ int cg_login_protocol_delete_notifications(const char *cdkey, int32_t registrati
     written = snprintf(packet, sizeof(packet),
         "DBDeleteEntryString db_addressbook %s %s 0 \n"
         "DBDeleteEntryInt db_duel %s %s 0 \n"
-        "DBDeleteEntryInt db_gold %s %s 0 \n"
-        "Broadcast %s %s chardelete 1 \n",
-        key, serial_text, key, serial_text, key, serial_text, account, registration_text);
+        "DBDeleteEntryInt db_gold %s %s 0 \n",
+        key, serial_text, key, serial_text, key, serial_text);
+    if (deleted && written >= 0 && (size_t)written < sizeof(packet)) {
+        int extra = snprintf(packet + written, sizeof(packet) - (size_t)written,
+                             "Broadcast %s %s chardelete 1 \n", account, registration_text);
+        if (extra < 0) return 0;
+        written += extra;
+    }
     if (written < 0 || (size_t)written >= sizeof(packet) || (size_t)written >= capacity) return 0;
     memcpy(output, packet, (size_t)written + 1);
     *length = (size_t)written;
     return 1;
+}
+
+int cg_login_protocol_delete_notifications(const char *cdkey, int32_t registration, int32_t serial,
+                                            char *output, size_t capacity, size_t *length)
+{
+    return character_cleanup_notifications(cdkey, registration, serial, 1, output, capacity, length);
+}
+
+int cg_login_protocol_move_notifications(const char *cdkey, int32_t registration, int32_t serial,
+                                            char *output, size_t capacity, size_t *length)
+{
+    return character_cleanup_notifications(cdkey, registration, serial, 0, output, capacity, length);
 }
 
 int cg_login_protocol_message(const char *sender, int32_t sender_registration,

@@ -60,6 +60,7 @@ typedef struct {
     cg_enemy_ai_random random;
     void *random_context;
     const cg_battle_element_treatments *treatments;
+    const _Atomic int32_t *live_unarmed_bonus;
 } cg_battle_damage_context;
 
 /* Resolve anew at each native element/field calculation; NULL table retains supplied rates. */

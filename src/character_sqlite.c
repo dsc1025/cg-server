@@ -4,6 +4,34 @@
 #include <stdio.h>
 #include <string.h>
 
+static int transfer_rows(cg_database *database, const char *source, int registration,
+                                      const char *destination, int new_registration, int new_place)
+{
+    static const char *const updates[] = {
+        "UPDATE tbl_character SET CdKey=?1,RegistNumber=?2,DataPlaceNumber=?5 WHERE CdKey=?3 AND RegistNumber=?4",
+        "UPDATE tbl_item SET CdKey=?1,RegistNumber=?2 WHERE CdKey=?3 AND RegistNumber=?4",
+        "UPDATE tbl_pet SET CdKey=?1,RegistNumber=?2,NamedCdKey=?1,OwnerCdKey=?1 WHERE CdKey=?3 AND RegistNumber=?4",
+        "UPDATE tbl_skill SET CdKey=?1,RegistNumber=?2 WHERE CdKey=?3 AND RegistNumber=?4",
+        "UPDATE tbl_addressbook SET CdKey=?1,RegistNumber=?2 WHERE CdKey=?3 AND RegistNumber=?4"
+    };
+    if (database == NULL || source == NULL || destination == NULL || !*source || !*destination ||
+        strcmp(source, destination) == 0 || new_place < 0 || new_place > 1 ||
+        cg_database_get_autocommit(database)) return 0;
+    for (size_t i = 0; i < sizeof(updates) / sizeof(updates[0]); ++i) {
+        cg_database_statement *query = NULL;
+        int ok = cg_database_prepare(database, updates[i], &query) == CG_DATABASE_OK &&
+            cg_database_bind_text(query, 1, destination, -1) == CG_DATABASE_OK &&
+            cg_database_bind_int(query, 2, new_registration) == CG_DATABASE_OK &&
+            cg_database_bind_text(query, 3, source, -1) == CG_DATABASE_OK &&
+            cg_database_bind_int(query, 4, registration) == CG_DATABASE_OK &&
+            (i != 0 || cg_database_bind_int(query, 5, new_place) == CG_DATABASE_OK) &&
+            cg_database_step(query) == CG_DATABASE_DONE && (i != 0 || cg_database_changes(database) == 1);
+        cg_database_finalize(query);
+        if (!ok) return 0;
+    }
+    return 1;
+}
+
 static const char *lookup_job(void *context, int id)
 {
     cg_character_data_lookup *data = context;
@@ -35,6 +63,60 @@ static int prepare(cg_database *database, const char *sql, const char *cdkey,
     if (cg_database_bind_text(*query, 1, cdkey, -1) == CG_DATABASE_OK) return 1;
     cg_database_finalize(*query);
     *query = NULL;
+    return 0;
+}
+
+static int transfer_lock(cg_database *database, const char *key, int acquire)
+{
+    const char *sql = acquire ?
+        "INSERT INTO tbl_lock (CdKey,ServerName,RegistNumber,LoginTime) VALUES (?,'movechar',-1,0)" :
+        "DELETE FROM tbl_lock WHERE CdKey=? AND ServerName='movechar' AND RegistNumber=-1 AND LoginTime=0";
+    cg_database_statement *query = NULL;
+    int ok = prepare(database, sql, key, &query) && cg_database_step(query) == CG_DATABASE_DONE &&
+             cg_database_changes(database) == 1;
+    cg_database_finalize(query);
+    return ok;
+}
+
+int cg_character_sqlite_transfer(cg_database *database, const char *source, int registration,
+                                 const char *destination, int *new_registration)
+{
+    if (database == NULL || source == NULL || destination == NULL || new_registration == NULL ||
+        !*source || !*destination || strcmp(source, destination) == 0 || !cg_database_get_autocommit(database) ||
+        cg_database_exec(database, "BEGIN") != CG_DATABASE_OK) return 0;
+    int source_first = strcmp(source, destination) < 0;
+    if (!transfer_lock(database, source_first ? source : destination, 1) ||
+        !transfer_lock(database, source_first ? destination : source, 1)) goto failed;
+
+    cg_database_statement *query = NULL;
+    int ok = prepare(database, "UPDATE tbl_user SET SequenceNumber=SequenceNumber+1 "
+        "WHERE CdKey=? AND SequenceNumber<2147483647", destination, &query) &&
+        cg_database_step(query) == CG_DATABASE_DONE && cg_database_changes(database) == 1;
+    cg_database_finalize(query);
+    if (!ok) goto failed;
+    query = NULL;
+    if (!prepare(database, "SELECT u.SequenceNumber,c.DataPlaceNumber FROM tbl_user u "
+        "LEFT JOIN tbl_character c ON c.CdKey=u.CdKey WHERE u.CdKey=?", destination, &query)) goto failed;
+    int step = cg_database_step(query);
+    int next = -1;
+    int place = 0;
+    if (step == CG_DATABASE_ROW) {
+        next = cg_database_column_int(query, 0);
+        if (cg_database_column_type(query, 1) != CG_DATABASE_NULL) {
+            int occupied = cg_database_column_int(query, 1);
+            place = occupied == 0 ? 1 : occupied == 1 ? 0 : -1;
+        }
+        step = cg_database_step(query);
+    }
+    cg_database_finalize(query);
+    if (step != CG_DATABASE_DONE || next < 0 || place < 0 ||
+        !transfer_rows(database, source, registration, destination, next, place) ||
+        !transfer_lock(database, source, 0) || !transfer_lock(database, destination, 0) ||
+        cg_database_exec(database, "COMMIT") != CG_DATABASE_OK) goto failed;
+    *new_registration = next;
+    return 1;
+failed:
+    cg_database_exec(database, "ROLLBACK");
     return 0;
 }
 

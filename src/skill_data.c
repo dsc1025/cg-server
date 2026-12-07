@@ -187,16 +187,13 @@ void cg_skill_free(cg_skill_table *table)
     }
 }
 
-int cg_skill_job_limit(const cg_skill_table *table, const cg_job_table *jobs,
-                        int skill_id, int job_id)
+int cg_skill_job_limit_at(const cg_skill_table *table, const cg_job_table *jobs,
+                         size_t index, int job_id)
 {
     const cg_skill_record *skill;
-    int index;
     size_t i;
 
-    if (cg_job_find_index(jobs, job_id) < 0) return 0;
-    index = cg_skill_find_index(table, skill_id);
-    if (index < 0) return 0;
+    if (table == NULL || index >= table->count || cg_job_find_index(jobs, job_id) < 0) return 0;
     skill = table->entries + index;
     if (skill->jobs != NULL) {
         for (i = 0; i < table->job_capacity; ++i) {
@@ -204,4 +201,11 @@ int cg_skill_job_limit(const cg_skill_table *table, const cg_job_table *jobs,
         }
     }
     return skill->fields[3];
+}
+
+int cg_skill_job_limit(const cg_skill_table *table, const cg_job_table *jobs,
+                       int skill_id, int job_id)
+{
+    int index = cg_skill_find_index(table, skill_id);
+    return index < 0 ? 0 : cg_skill_job_limit_at(table, jobs, (size_t)index, job_id);
 }

@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "character_bundle.h"
+#include "guild_runtime.h"
 #include "login_session.h"
 
 typedef enum {
@@ -17,7 +18,16 @@ typedef enum {
     CG_LOGIN_JOB_CREATE = 7,
     CG_LOGIN_JOB_CHECKPOINT = 8,
     CG_LOGIN_JOB_GUILD_DISSOLVE = 9,
-    CG_LOGIN_JOB_UNLOCK_SELECTION = 10
+    CG_LOGIN_JOB_UNLOCK_SELECTION = 10,
+    CG_LOGIN_JOB_SET_TRIAL = 11,
+    CG_LOGIN_JOB_RESET_VERUP_KEY = 12,
+    CG_LOGIN_JOB_CDKEY_SEARCH = 13,
+    CG_LOGIN_JOB_ISAO_SEARCH = 14,
+    CG_LOGIN_JOB_CHANGE_ISAO_ID = 15,
+    CG_LOGIN_JOB_VERUP = 16,
+    CG_LOGIN_JOB_GET_GUILD = 17,
+    CG_LOGIN_JOB_CREATE_GUILD = 18,
+    CG_LOGIN_JOB_MOVE_CHARACTER = 19
 } cg_login_job_kind;
 
 typedef struct {
@@ -26,15 +36,30 @@ typedef struct {
     int32_t serial;
     char cdkey[32];
     char password[128];
+    int upgrade_mode;
+    int32_t upgrade_time;
+    char product_key[64];
+    char search_account[43];
+    char target_cdkey[33];
+    char source_cdkey[33];
+    int reverse_registration;
+    int forward_moved;
     char client_info[128];
     char ip[72];
     int result;
     int trial;
     int32_t guild_id;
+    int guild_server;
+    int guild_limit;
+    cg_guild *new_guild;
+    int report_dissolution;
+    int save_created_guild;
+    int leader_sequence;
     int32_t lock_time;
     int selection_unlock_pending;
     uint32_t failed_queries;
     char message[2048];
+    char *account_lookup_text;
     cg_login_selection selection;
     cg_character_bundle *bundle;
 } cg_login_job;
@@ -56,6 +81,7 @@ int cg_login_queue_init(cg_login_queue *queue, size_t capacity);
 void cg_login_queue_free(cg_login_queue *queue);
 int cg_login_queue_idle(cg_login_queue *queue);
 /* Successful SAVE, CHECKPOINT and CREATE submissions transfer bundle ownership to the queue. */
+/* A successful CREATE_GUILD submission transfers ownership of new_guild. */
 int cg_login_queue_submit(cg_login_queue *queue, const cg_login_job *job);
 int cg_login_queue_take(cg_login_queue *queue, cg_login_job *job, size_t *ticket);
 int cg_login_queue_complete(cg_login_queue *queue, size_t ticket, const cg_login_job *job);

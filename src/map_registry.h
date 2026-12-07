@@ -34,6 +34,7 @@ int cg_map_registry_dungeon_slots_valid(const cg_map_registry *registry,
 cg_map_result cg_map_registry_reserve_dungeons(cg_map_registry *registry, size_t capacity);
 int cg_map_registry_init_dungeon_slots(const cg_map_registry *registry, int *slots, size_t count);
 /* Returns 1 with a borrowed map, 0 absent, -1 invalid; caller synchronizes the registry. */
+int cg_map_registry_first_dungeon_floor(const cg_map_registry *registry, int sequence);
 int cg_map_registry_choose_dungeon(const cg_map_registry *registry, int sequence,
                                      cg_dungeon_random *random, const cg_map_file **out);
 cg_map_result cg_map_registry_load_directory(cg_map_registry *registry, unsigned int group,

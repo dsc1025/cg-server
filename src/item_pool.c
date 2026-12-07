@@ -82,6 +82,54 @@ int cg_item_pool_reserve(cg_item_pool *pool)
     return (int)number;
 }
 
+int cg_item_pool_generate_auto(cg_item_pool *pool, const cg_item_auto_record *record, int32_t level,
+                               cg_item_template_random random, void *context)
+{
+    static const int slots[5] = {18, 19, 20, 21, 13};
+    cg_character_inventory_entry pending = {0};
+    cg_character_item *item = &pending.item;
+    if (pool == NULL || record == NULL || random == NULL || level < 1) return -1;
+    memcpy(item->fields, cg_item_default_fields, sizeof(item->fields));
+    for (size_t i = 0; i < 5; ++i) {
+        int base = record->fields[6 + i];
+        int whole = base / 10;
+        double growth = (base - whole) / 100.0;
+        double scale = record->fields[1 + i] / 100.0;
+        float value = (float)((float)((whole + growth) * scale) + growth * scale * (level - 1));
+        double low = value * 0.9, high = value * 1.1;
+        if (low < INT_MIN || low > INT_MAX || high < INT_MIN || high > INT_MAX) return -1;
+        int minimum = (int)low;
+        int maximum = (int)high + ((int)high < high);
+        if (minimum > maximum) {
+            int swap = minimum;
+            minimum = maximum;
+            maximum = swap;
+        }
+        int roll = random(context, minimum, maximum);
+        if (roll < minimum || roll > maximum) return -1;
+        item->fields[slots[i]] = roll;
+    }
+    item->fields[0] = 99;
+    item->fields[1] = record->fields[13];
+    item->fields[3] = record->fields[12];
+    item->fields[5] = record->fields[14];
+    item->fields[6] = 1;
+    item->fields[7] = item->fields[5] == 1 ? 10 : 6;
+    item->fields[70] = level;
+    memcpy(item->strings[0], record->name, sizeof(record->name));
+    memcpy(item->strings[1], record->name, sizeof(record->name));
+    strcpy(item->strings[6], "ITEM_DeleteTimeWatched");
+    int number = cg_item_pool_reserve(pool);
+    if (number < 0) return -1;
+    pending.number = number;
+    pending.present = 1;
+    pending.runtime_enabled = -1;
+    pool->entries[number] = pending;
+    pool->owners[number] = -1;
+    pool->objects[number] = -1;
+    return number;
+}
+
 int cg_item_pool_generate(cg_item_pool *pool, const cg_character_item_factory *factory,
                             int id, uint32_t current_time)
 {
@@ -391,6 +439,13 @@ int cg_item_pool_move_backpack(cg_item_pool *pool, int *slots, size_t count,
         to->item.place = destination;
     }
     return result;
+}
+
+int cg_item_pool_sample_id(const cg_item_pool *pool, int index, int *id)
+{
+    if (pool == NULL || id == NULL || index < 0 || (size_t)index >= pool->capacity) return 0;
+    *id = pool->entries[index].item.fields[0];
+    return 1;
 }
 
 cg_character_inventory_entry *cg_item_pool_entry(cg_item_pool *pool, int number)

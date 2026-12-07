@@ -21,6 +21,7 @@ int cg_character_base_status(cg_character_login_state *state, const cg_character
     if (!cg_character_login_calculate_base(&pending_state, source == state ? &pending_state : source,
                                             level_limit, source_limit,
                                             tables, pending.attributes, pending.values)) return 0;
+    pending.base_recovery = pending.values[6];
     pending.power = state->integers[57];
     pending.dex = state->integers[58];
     pending.intelligence = state->integers[59];

@@ -4,6 +4,7 @@
 
 #include <limits.h>
 #include <math.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -564,6 +565,42 @@ int cg_battle_equipment_wear_defaults(cg_battle_equipment_wear_context *context)
     return 1;
 }
 
+static pthread_mutex_t wear_mutex = PTHREAD_MUTEX_INITIALIZER;
+static cg_battle_equipment_wear_context configured_wear;
+static int chances_set;
+static int changes_set;
+
+int cg_battle_equipment_configure_wear(int chances, const int32_t values[4], cg_battle_equipment_wear_context *out)
+{
+    if (values == NULL || out == NULL) return 0;
+    if (chances) {
+        int total = 0;
+        for (int i = 0; i < 4; ++i) {
+            if (values[i] < 0 || values[i] > 100000) return 0;
+            total += values[i];
+        }
+        if (total > 100000) return 0;
+    } else if (values[2] < 0 || values[2] > 100 || values[3] < 0 || values[3] > 100) return 0;
+    if (pthread_mutex_lock(&wear_mutex) != 0) return 0;
+    if (!changes_set && !chances_set) cg_battle_equipment_wear_defaults(&configured_wear);
+    if (chances) {
+        configured_wear.light_chance = values[0];
+        configured_wear.normal_chance = values[1];
+        configured_wear.hard_chance = values[2];
+        configured_wear.super_chance = values[3];
+        chances_set = 1;
+    } else {
+        configured_wear.light_change = values[0] > 0 ? -values[0] : values[0];
+        configured_wear.normal_change = values[1] > 0 ? -values[1] : values[1];
+        configured_wear.hard_percent = values[2];
+        configured_wear.super_percent = values[3];
+        changes_set = 1;
+    }
+    *out = configured_wear;
+    pthread_mutex_unlock(&wear_mutex);
+    return 1;
+}
+
 int cg_battle_equipment_wear_item(cg_character_inventory_entry *item,
                                     const cg_battle_equipment_wear_context *context, int *reason)
 {
@@ -576,6 +613,22 @@ int cg_battle_equipment_wear_item(cg_character_inventory_entry *item,
     *reason = 0;
     if (!item->present || item->runtime_enabled == 0 || ((uint32_t)item->item.fields[4] & UINT32_C(0x10)) != 0)
         return 0;
+    cg_battle_equipment_wear_context effective = *context;
+    if (pthread_mutex_lock(&wear_mutex) != 0) return -1;
+    if (chances_set) {
+        effective.light_chance = configured_wear.light_chance;
+        effective.normal_chance = configured_wear.normal_chance;
+        effective.hard_chance = configured_wear.hard_chance;
+        effective.super_chance = configured_wear.super_chance;
+    }
+    if (changes_set) {
+        effective.light_change = configured_wear.light_change;
+        effective.normal_change = configured_wear.normal_change;
+        effective.hard_percent = configured_wear.hard_percent;
+        effective.super_percent = configured_wear.super_percent;
+    }
+    pthread_mutex_unlock(&wear_mutex);
+    context = &effective;
     draw = context->random(context->context, 0, 99999);
     if (draw < 0 || draw > 99999) return -1;
     current = item->item.fields[65];
