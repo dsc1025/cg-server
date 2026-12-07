@@ -28291,7 +28291,7 @@ static const char *gm_write_command(cg_login_network *network, int slot, cg_char
 
                 result = "ok";
                 for (int bit = 0; bit <= limit; ++bit) {
-                    if (bit < limit && (album ? ((uint32_t)owner->state.integers[211 + bit / 32] >> (bit % 32)) & 1u :
+                    if (bit < limit && (album ? (((uint32_t)owner->state.integers[211 + bit / 32] >> (bit % 32)) & 1u) != 0 :
                             cg_character_login_has_recipe(&owner->state, bit))) {
                         used += (size_t)snprintf(row + used, sizeof(row) - used, "%d ", album ? bit + 1 : bit);
                         ++count;
