@@ -906,6 +906,17 @@ CREATE TABLE `tbl_character_bak` (
   KEY `INDEX_JOBRANK_bak` (`Debugger`,`JobRank`,`LastSaveTime`),
   KEY `INDEX_MAINJOB_bak` (`Debugger`,`MainJob`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS `tbl_guild_dissolution` (
+  `operationID` int NOT NULL AUTO_INCREMENT,
+  `guildID` int NOT NULL,
+  `globalID` int NOT NULL,
+  `lastAccess` int NOT NULL,
+  `reviewStatus` tinyint NOT NULL DEFAULT 0 COMMENT '0 pending, 1 matched, 2 conflict',
+  PRIMARY KEY (`operationID`),
+  KEY `idx_guild_status` (`guildID`,`reviewStatus`),
+  KEY `idx_global_access` (`globalID`,`lastAccess`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE `tbl_guild` (
   `guildID` int NOT NULL DEFAULT '-1',
   `CdKey` char(32) NOT NULL DEFAULT '',

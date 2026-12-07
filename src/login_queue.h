@@ -27,7 +27,8 @@ typedef enum {
     CG_LOGIN_JOB_VERUP = 16,
     CG_LOGIN_JOB_GET_GUILD = 17,
     CG_LOGIN_JOB_CREATE_GUILD = 18,
-    CG_LOGIN_JOB_MOVE_CHARACTER = 19
+    CG_LOGIN_JOB_MOVE_CHARACTER = 19,
+    CG_LOGIN_JOB_GUILD_REVIEW = 20
 } cg_login_job_kind;
 
 typedef struct {
@@ -52,6 +53,7 @@ typedef struct {
     int guild_server;
     int guild_limit;
     cg_guild *new_guild;
+    cg_guild_review guild_review;
     int report_dissolution;
     int save_created_guild;
     int leader_sequence;

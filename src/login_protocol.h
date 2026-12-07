@@ -48,6 +48,7 @@ int cg_login_protocol_broadcast_query(const char *cdkey, int32_t registration, i
                                         char *output, size_t capacity, size_t *length);
 int cg_login_protocol_guild_title(const cg_guild *guild, int title, int32_t server_number,
                                 char *output, size_t capacity, size_t *length);
+int cg_login_protocol_guild_global_id(int32_t server_number, int32_t guild_id, int32_t *result);
 int cg_login_protocol_guild_event(const cg_guild *guild, int event, int32_t sequence, int32_t server_number,
                                 char *output, size_t capacity, size_t *length);
 int cg_login_protocol_guild_info(const cg_guild *guild, int32_t server_number,

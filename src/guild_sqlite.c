@@ -2,6 +2,7 @@
 
 #include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int bind_guild_text(cg_database_statement *query, int index, const char *value, size_t capacity)
@@ -11,11 +12,71 @@ static int bind_guild_text(cg_database_statement *query, int index, const char *
     return cg_database_bind_text(query, index, value, length);
 }
 
+int cg_guild_sqlite_load_reviews(cg_database *database, int server, cg_guild_review **head)
+{
+    cg_database_statement *query = NULL;
+    int step;
+    if (server < 0 || head == NULL || *head != NULL || cg_database_prepare(database,
+        "SELECT operationID,globalID,lastAccess,reviewStatus FROM tbl_guild_dissolution "
+        "WHERE operationID IN (SELECT MAX(operationID) FROM tbl_guild_dissolution "
+        "WHERE globalID>=1000000*? AND globalID<1000000*(?+1) GROUP BY globalID)",
+        &query) != CG_DATABASE_OK) return 0;
+    if (cg_database_bind_int(query, 1, server) != CG_DATABASE_OK ||
+        cg_database_bind_int(query, 2, server) != CG_DATABASE_OK) {
+        cg_database_finalize(query);
+        return 0;
+    }
+    while ((step = cg_database_step(query)) == CG_DATABASE_ROW) {
+        cg_guild_review *review = calloc(1, sizeof(*review));
+        if (review == NULL) break;
+        review->operation = cg_database_column_int(query, 0);
+        review->global_id = cg_database_column_int(query, 1);
+        review->last_access = cg_database_column_int(query, 2);
+        review->status = cg_database_column_int(query, 3);
+        review->next = *head;
+        *head = review;
+    }
+    cg_database_finalize(query);
+    return step == CG_DATABASE_DONE;
+}
+
+int cg_guild_sqlite_finish_review(cg_database *database, cg_guild_review *review)
+{
+    cg_database_statement *query = NULL;
+    if (review == NULL || review->operation <= 0 ||
+        (review->status != CG_GUILD_REVIEW_MATCHED && review->status != CG_GUILD_REVIEW_CONFLICT)) return 0;
+    if (review->status == CG_GUILD_REVIEW_MATCHED) {
+        /* The upstream key and value carry no generation identifier. */
+        int ok = cg_database_prepare(database,
+            "SELECT EXISTS(SELECT 1 FROM tbl_guild WHERE guildID=?) OR EXISTS("
+            "SELECT 1 FROM tbl_guild_dissolution WHERE globalID=? AND lastAccess=? AND operationID<>?)",
+            &query) == CG_DATABASE_OK &&
+            cg_database_bind_int(query, 1, review->global_id % 1000000) == CG_DATABASE_OK &&
+            cg_database_bind_int(query, 2, review->global_id) == CG_DATABASE_OK &&
+            cg_database_bind_int(query, 3, review->last_access) == CG_DATABASE_OK &&
+            cg_database_bind_int(query, 4, review->operation) == CG_DATABASE_OK &&
+            cg_database_step(query) == CG_DATABASE_ROW;
+        if (ok && cg_database_column_int(query, 0)) review->status = CG_GUILD_REVIEW_CONFLICT;
+        cg_database_finalize(query);
+        if (!ok) return 0;
+        query = NULL;
+    }
+    int ok = cg_database_prepare(database, "UPDATE tbl_guild_dissolution SET reviewStatus=? "
+        "WHERE operationID=? AND globalID=? AND reviewStatus=0", &query) == CG_DATABASE_OK &&
+        cg_database_bind_int(query, 1, review->status) == CG_DATABASE_OK &&
+        cg_database_bind_int(query, 2, review->operation) == CG_DATABASE_OK &&
+        cg_database_bind_int(query, 3, review->global_id) == CG_DATABASE_OK &&
+        cg_database_step(query) == CG_DATABASE_DONE && cg_database_changes(database) == 1;
+    cg_database_finalize(query);
+    return ok;
+}
+
 static int available_guild_id(cg_database *database, int server, int limit)
 {
     static const char occupied[] =
         "SELECT guildID FROM tbl_guild WHERE guildID BETWEEN ? AND ? "
-        "UNION SELECT guildID FROM tbl_character WHERE guildID BETWEEN ? AND ? ORDER BY guildID";
+        "UNION SELECT guildID FROM tbl_character WHERE guildID BETWEEN ? AND ? "
+        "UNION SELECT guildID FROM tbl_guild_dissolution WHERE guildID BETWEEN ? AND ? AND reviewStatus IN (0,2) ORDER BY guildID";
     cg_database_statement *query = NULL;
     if (limit <= 0 || server < 0 || server > (INT32_MAX - 9999) / 10000) return -1;
     int first = server * 10000 + 1;
@@ -28,7 +89,7 @@ static int available_guild_id(cg_database *database, int server, int limit)
 
     query = NULL;
     int step = cg_database_prepare(database, occupied, &query);
-    for (int i = 1; step == CG_DATABASE_OK && i <= 4; ++i)
+    for (int i = 1; step == CG_DATABASE_OK && i <= 6; ++i)
         step = cg_database_bind_int(query, i, i % 2 ? first : last);
     int candidate = first;
     if (step == CG_DATABASE_OK) {
@@ -205,7 +266,7 @@ failed:
     return 0;
 }
 
-int cg_guild_sqlite_dissolve(cg_database *database, int32_t guild_id, uint32_t *failed_queries)
+int cg_guild_sqlite_dissolve(cg_database *database, int32_t guild_id, cg_guild_review *review, uint32_t *failed_queries)
 {
     static const char *const statements[] = {
         "REPLACE INTO tbl_guild_bak SELECT * FROM tbl_guild WHERE guildID=?",
@@ -217,11 +278,15 @@ int cg_guild_sqlite_dissolve(cg_database *database, int32_t guild_id, uint32_t *
         "DELETE FROM tbl_guilditemboxpet WHERE guildID=?",
         "DELETE FROM tbl_guilditembox_bak WHERE GuildId=?",
         "REPLACE INTO tbl_guilditembox_bak SELECT * FROM tbl_guilditembox WHERE GuildId=? ",
-        "DELETE FROM tbl_guilditembox WHERE GuildId=?"
+        "DELETE FROM tbl_guilditembox WHERE GuildId=?",
+        "UPDATE tbl_character SET guildID=-1,titleID=-1,sequence=-1,closenessMonster0=0,"
+        "closenessMonster1=0,closenessMonster2=0,sortType=0 WHERE guildID=?"
     };
     size_t i;
 
-    if (database == NULL || failed_queries == NULL) return 0;
+    if (database == NULL || review == NULL || failed_queries == NULL ||
+        review->global_id < 0 || review->global_id % 1000000 != guild_id) return 0;
+    review->operation = 0;
     *failed_queries = 0;
     if (!cg_database_get_autocommit(database) ||
         cg_database_exec(database, "BEGIN") != CG_DATABASE_OK) return 0;
@@ -236,6 +301,23 @@ int cg_guild_sqlite_dissolve(cg_database *database, int32_t guild_id, uint32_t *
             *failed_queries = UINT32_C(1) << i;
             break;
         }
+    }
+    if (*failed_queries == 0) {
+        cg_database_statement *query = NULL;
+        int ok = cg_database_prepare(database, "INSERT INTO tbl_guild_dissolution "
+            "(guildID,globalID,lastAccess) VALUES (?,?,?)", &query) == CG_DATABASE_OK &&
+            cg_database_bind_int(query, 1, guild_id) == CG_DATABASE_OK &&
+            cg_database_bind_int(query, 2, review->global_id) == CG_DATABASE_OK &&
+            cg_database_bind_int(query, 3, review->last_access) == CG_DATABASE_OK &&
+            cg_database_step(query) == CG_DATABASE_DONE;
+        cg_database_finalize(query);
+        query = NULL;
+        const char *identity = cg_database_is_mysql(database) ? "SELECT LAST_INSERT_ID()" : "SELECT last_insert_rowid()";
+        if (ok && cg_database_prepare(database, identity, &query) == CG_DATABASE_OK &&
+            cg_database_step(query) == CG_DATABASE_ROW)
+            review->operation = cg_database_column_int(query, 0);
+        cg_database_finalize(query);
+        if (review->operation <= 0) *failed_queries = UINT32_C(1) << 11;
     }
     if (*failed_queries == 0 && cg_database_exec(database, "COMMIT") == CG_DATABASE_OK) return 1;
     cg_database_exec(database, "ROLLBACK");

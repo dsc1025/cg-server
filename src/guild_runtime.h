@@ -55,6 +55,16 @@ typedef struct {
     cg_guild_guardian guardians[3];
 } cg_guild;
 
+enum { CG_GUILD_REVIEW_PENDING, CG_GUILD_REVIEW_MATCHED, CG_GUILD_REVIEW_CONFLICT };
+
+typedef struct cg_guild_review {
+    int operation;
+    int global_id;
+    int last_access;
+    int status;
+    struct cg_guild_review *next;
+} cg_guild_review;
+
 typedef struct cg_guild_registry_node cg_guild_registry_node;
 
 /* Zero-initialize; entries are borrowed, while created records belong to this registry. */

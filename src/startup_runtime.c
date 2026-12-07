@@ -1198,6 +1198,11 @@ int cg_startup_run(int argc, char *const argv[])
     stage = "guild registry";
     if (!cg_guild_sqlite_load_registry(runtime->resources->workers[0].database, &runtime->guilds,
                                       runtime->resources->data->guild_monsters)) goto done;
+    int32_t guild_server;
+    stage = "guild dissolution reviews";
+    if (!cg_setup_config_integer(runtime->resources->setup, "servernumber", &guild_server) ||
+        !cg_guild_sqlite_load_reviews(runtime->resources->workers[0].database, guild_server,
+                                      &runtime->resources->network.guild_reviews)) goto done;
     stage = "ship schedules";
     if (!bind_ships(runtime)) goto done;
     stage = "game bindings";

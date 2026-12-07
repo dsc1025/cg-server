@@ -7,6 +7,22 @@
 #include <string.h>
 #include "database.h"
 
+static int clear_dissolved_membership(cg_database *database, const char *cdkey, int registration)
+{
+    cg_database_statement *query = NULL;
+    int ok = cg_database_prepare(database,
+        "UPDATE tbl_character SET guildID=-1,titleID=-1,sequence=-1,closenessMonster0=0,"
+        "closenessMonster1=0,closenessMonster2=0,sortType=0 WHERE CdKey=? AND RegistNumber=? "
+        "AND EXISTS(SELECT 1 FROM tbl_guild_dissolution d WHERE d.guildID=tbl_character.guildID) "
+        "AND NOT EXISTS(SELECT 1 FROM tbl_guild g WHERE g.guildID=tbl_character.guildID)",
+        &query) == CG_DATABASE_OK &&
+        cg_database_bind_text(query, 1, cdkey, -1) == CG_DATABASE_OK &&
+        cg_database_bind_int(query, 2, registration) == CG_DATABASE_OK &&
+        cg_database_step(query) == CG_DATABASE_DONE;
+    cg_database_finalize(query);
+    return ok;
+}
+
 int cg_character_bundle_replace(cg_database *database, const char *cdkey, int registration,
                                 const cg_character_bundle *bundle)
 {
@@ -27,6 +43,8 @@ int cg_character_bundle_replace(cg_database *database, const char *cdkey, int re
     own_transaction = cg_database_get_autocommit(database);
     if (own_transaction && cg_database_exec(database, "BEGIN") != CG_DATABASE_OK) return 0;
     if (cg_character_snapshot_replace(database, character) &&
+        (character->values[320] == NULL || atoi((const char *)character->values[320]) < 0 ||
+         clear_dissolved_membership(database, cdkey, registration)) &&
         cg_character_skills_replace(database, cdkey, registration, bundle->skills) &&
         cg_character_addressbook_replace(database, cdkey, registration, bundle->addressbook) &&
         cg_character_items_replace(database, cdkey, registration, bundle->items) &&

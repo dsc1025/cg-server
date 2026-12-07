@@ -1,6 +1,7 @@
 #ifndef CG_LOGIN_NETWORK_H
 #define CG_LOGIN_NETWORK_H
 
+#include <time.h>
 #include "login_service.h"
 #include "protocol_stream.h"
 #include "protocol_compression.h"
@@ -279,6 +280,12 @@ typedef struct {
     void *upstream_result_context;
     const cg_login_mail_context *mail;
     cg_guild_registry *guilds;
+    cg_guild_review *guild_reviews;
+    cg_guild_review *review_cursor;
+    cg_guild_review *review_waiting;
+    time_t review_sent;
+    int review_session_ready;
+    int review_through_operation;
     int guild_limit;
     const char *guild_default_leader_title;
     const char *guild_default_member_title;

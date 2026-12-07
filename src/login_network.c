@@ -200,6 +200,9 @@ static void release_connection(cg_login_network *network, size_t slot)
     if (network == NULL || slot >= network->count) return;
     remove_channel_member(network, (int)slot);
     if ((int)slot == network->upstream_slot) {
+        network->review_cursor = NULL;
+        network->review_waiting = NULL;
+        network->review_session_ready = 0;
         cg_login_upstream_connected(network->upstream, 0);
         network->upstream_slot = -1;
         network->upstream_emit = NULL;
@@ -321,6 +324,11 @@ void cg_login_network_free(cg_login_network *network)
     cg_login_upstream_stop(network->upstream);
     network->upstream = NULL;
     for (i = 0; i < network->count; ++i) release_connection(network, i);
+    while (network->guild_reviews != NULL) {
+        cg_guild_review *review = network->guild_reviews;
+        network->guild_reviews = review->next;
+        free(review);
+    }
     free(network->connections);
     free(network->npc_event_pools);
     free(network->gm_accounts);
@@ -2301,6 +2309,81 @@ done:
     return result;
 }
 
+static cg_guild_review *find_guild_review(cg_login_network *network, int global_id)
+{
+    for (cg_guild_review *review = network->guild_reviews; review != NULL; review = review->next)
+        if (review->global_id == global_id) return review;
+    return NULL;
+}
+
+static cg_guild_review *review_for_key(cg_login_network *network, const char *key)
+{
+    static const char prefix[] = "GuildDessolution_0#";
+    char canonical[64];
+    char *end;
+    if (strncmp(key, prefix, sizeof(prefix) - 1) != 0) return NULL;
+    const char *id = key + sizeof(prefix) - 1;
+    long long number = strtoll(id, &end, 10);
+    if (end == id || *end != '\0' || number < 0 || number > INT32_MAX) return NULL;
+    snprintf(canonical, sizeof(canonical), "%s%d", prefix, (int)number);
+    return strcmp(key, canonical) == 0 ? find_guild_review(network, (int)number) : NULL;
+}
+
+static void submit_guild_review(cg_login_network *network, const cg_guild_review *review, int status)
+{
+    cg_login_job job = {0};
+    job.kind = CG_LOGIN_JOB_GUILD_REVIEW;
+    job.guild_review.operation = review->operation;
+    job.guild_review.global_id = review->global_id;
+    job.guild_review.last_access = review->last_access;
+    job.guild_review.status = status;
+    if (!cg_login_queue_submit(network->queue, &job))
+        fprintf(stderr, "Guild review deferred: operation=%d\n", review->operation);
+}
+
+static void poll_guild_reviews(cg_login_network *network, time_t now)
+{
+    char packet[256];
+    size_t length;
+    if (network->review_waiting != NULL) {
+        if (difftime(now, network->review_sent) < 30) return;
+        network->review_waiting = NULL;
+    }
+    while (network->review_cursor != NULL) {
+        cg_guild_review *review = network->review_cursor;
+        network->review_cursor = review->next;
+        if (review->operation <= 0 || review->operation > network->review_through_operation ||
+            review->status != CG_GUILD_REVIEW_PENDING ||
+            review->global_id / 1000000 != network->upstream_number) continue;
+        cg_guild *guild = cg_guild_find(network->guilds, review->global_id % 1000000);
+        if (guild != NULL && guild->state != 2) {
+            submit_guild_review(network, review, CG_GUILD_REVIEW_CONFLICT);
+            break;
+        }
+        if (cg_login_protocol_broadcast_query("GuildDessolution_0", review->global_id, 1,
+                packet, sizeof(packet), &length) &&
+            cg_login_network_emit(network, network->upstream_slot, packet, length)) {
+            network->review_waiting = review;
+            network->review_sent = now;
+        }
+        break;
+    }
+}
+
+static void collect_guild_review(cg_login_network *network, cg_guild_review *review,
+                                const char *status, const char *value)
+{
+    char expected[32];
+    cg_guild *guild;
+    if (network->review_waiting != review) return;
+    network->review_waiting = NULL;
+    if (strcmp(status, "successful") != 0 || value[0] == '\0') return;
+    snprintf(expected, sizeof(expected), "%d", review->last_access);
+    guild = cg_guild_find(network->guilds, review->global_id % 1000000);
+    submit_guild_review(network, review, strcmp(expected, value) == 0 && (guild == NULL || guild->state == 2) ?
+                        CG_GUILD_REVIEW_MATCHED : CG_GUILD_REVIEW_CONFLICT);
+}
+
 int cg_login_network_upstream_receive(cg_login_network *network, int slot, char *packet)
 {
     char **fields;
@@ -2329,6 +2412,14 @@ int cg_login_network_upstream_receive(cg_login_network *network, int slot, char 
         result = message != NULL &&
             cg_protocol_string_decode(count > 1 ? fields[1] : "", cdkey, length + 1) &&
             cg_protocol_string_decode(count > 2 ? fields[2] : "", message, length + 1);
+        if (result && strcmp(cdkey, "successful") == 0 && !network->review_session_ready) {
+            network->review_session_ready = 1;
+            network->review_cursor = network->guild_reviews;
+            network->review_through_operation = 0;
+            for (cg_guild_review *review = network->guild_reviews; review != NULL; review = review->next)
+                if (network->review_through_operation < review->operation)
+                    network->review_through_operation = review->operation;
+        }
         if (result && network->upstream_login != NULL) {
             network->upstream_login(network->upstream_login_context, cdkey, message);
         }
@@ -2363,12 +2454,17 @@ int cg_login_network_upstream_receive(cg_login_network *network, int slot, char 
             if (values[i] == NULL || !cg_protocol_string_decode(text, values[i], capacity)) break;
         }
         result = i == 4;
-        if (result && strcmp(values[2], "db_addressbook") == 0) {
+        cg_guild_review *review = result && strcmp(values[2], "db_guild") == 0 ?
+            review_for_key(network, values[3]) : NULL;
+        int review_reply = review != NULL && review->operation > 0;
+        if (review_reply) {
+            collect_guild_review(network, review, values[0], values[1]);
+        } else if (result && strcmp(values[2], "db_addressbook") == 0) {
             result = apply_addressbook_reply(network, values[0], values[1], values[3]);
         } else if (result && strcmp(values[2], "db_guild") == 0) {
             result = apply_guild_reply(network, values[0], values[1], values[3]);
         }
-        if (result && network->upstream_entry_string != NULL) {
+        if (result && !review_reply && network->upstream_entry_string != NULL) {
             network->upstream_entry_string(network->upstream_entry_context,
                                             values[0], values[1], values[2], values[3]);
         }
@@ -2397,7 +2493,11 @@ int cg_login_network_upstream_receive(cg_login_network *network, int slot, char 
             cg_protocol_string_decode(count > 3 ? fields[3] : "", kind, length + 1);
         if (result && (strcmp(kind, "online") == 0 || strcmp(kind, "offline") == 0 ||
             strcmp(kind, "param") == 0 || strcmp(kind, "chardelete") == 0 || strcmp(kind, "guild") == 0)) {
-            result = cg_login_protocol_broadcast_query(cdkey, registration, strcmp(kind, "guild") == 0,
+            cg_guild_review *review = strcmp(kind, "guild") == 0 && strcmp(cdkey, "GuildDessolution_0") == 0 ?
+                find_guild_review(network, registration) : NULL;
+            if (review != NULL && review->operation > 0) {
+                if (network->review_waiting == review) network->review_waiting = NULL;
+            } else result = cg_login_protocol_broadcast_query(cdkey, registration, strcmp(kind, "guild") == 0,
                                                         request, sizeof(request), &request_length) &&
                         cg_login_network_emit(network, slot, request, request_length);
         }
@@ -2446,6 +2546,7 @@ int cg_login_network_bind_upstream(cg_login_network *network, int slot,
         !cg_login_protocol_server_login(name, password, number, packet, sizeof(packet), &length)) return 0;
     if (!cg_login_network_emit(network, slot, packet, length)) return 0;
     network->upstream_slot = slot;
+    network->upstream_number = number;
     network->upstream_emit = cg_login_network_emit;
     network->upstream_context = network;
     network->connections[slot].session.connection_type = 4;
@@ -13178,6 +13279,7 @@ static int login_network_step(cg_login_network *network, int draining)
         house_master_expire(network);
         game_npc_event_tick(network);
         collect_upstream(network);
+        poll_guild_reviews(network, clock_value.tv_sec);
     }
     while (completed < 100) {
         int collected = cg_login_queue_collect_or_retry(network->queue, &job, discard_selection, network);
@@ -13334,8 +13436,24 @@ static int login_network_step(cg_login_network *network, int draining)
             ++completed;
             continue;
         }
+        if (job.kind == CG_LOGIN_JOB_GUILD_REVIEW) {
+            cg_guild_review *review = find_guild_review(network, job.guild_review.global_id);
+            if (job.result && review != NULL && review->operation == job.guild_review.operation)
+                review->status = job.guild_review.status;
+            if (!job.result)
+                fprintf(stderr, "Guild review status not updated: operation=%d\n", job.guild_review.operation);
+            cg_login_job_clear(&job);
+            ++completed;
+            continue;
+        }
         if (job.kind == CG_LOGIN_JOB_GUILD_DISSOLVE) {
             cg_guild *guild = cg_guild_find(network->guilds, job.guild_id);
+            cg_guild_review *review = find_guild_review(network, job.guild_review.global_id);
+            if (job.result && review != NULL) {
+                review->operation = job.guild_review.operation;
+                review->last_access = job.guild_review.last_access;
+                review->status = CG_GUILD_REVIEW_PENDING;
+            }
             const char *status = job.result ? "dissolved in database" : "dissolution failed in database";
             if (guild != NULL && guild->dissolution_pending) {
                 guild->dissolution_pending = 0;
@@ -16859,7 +16977,13 @@ static int apply_guild_reply(cg_login_network *network, const char *status, cons
     if (end == identifier || *end != '\0' || global_id < 0 || global_id > INT32_MAX) goto done;
     int guild_id = (int)(global_id % 1000000);
     guild = cg_guild_find(network->guilds, guild_id);
+    if (strcmp(decoded, "GuildDessolution") == 0) {
+        cg_guild_review *review = find_guild_review(network, (int)global_id);
+        if ((review != NULL && review->operation > 0) || (guild != NULL && guild->dissolution_pending)) goto done;
+    }
     if (strcmp(decoded, "GuildOrganization") == 0) {
+        cg_guild_review *review = find_guild_review(network, (int)global_id);
+        if (review != NULL && review->operation > 0 && review->status != CG_GUILD_REVIEW_MATCHED) goto done;
         if ((guild == NULL || guild->state == 2) && network->guilds != NULL) {
             result = cg_guild_organize(network->guilds, guild_id, record,
                                         network->guild_default_leader_title != NULL ? network->guild_default_leader_title :
@@ -17897,6 +18021,18 @@ done:
     return result;
 }
 
+static int send_guild_event(cg_login_network *network, const cg_guild *guild, int event, int32_t sequence)
+{
+    char packet[2400];
+    size_t length;
+
+    if (guild->state == 2 && event != 1) return 1;
+    if (network->upstream_emit == NULL) return network->upstream == NULL;
+    return cg_login_protocol_guild_event(guild, event, sequence, network->upstream_number,
+                                         packet, sizeof(packet), &length) &&
+           network->upstream_emit(network->upstream_context, network->upstream_slot, packet, length);
+}
+
 static int dissolve_guild_member(cg_login_network *network, cg_guild *guild, int slot, cg_character_runtime *owner)
 {
     cg_guild_member *member = cg_guild_member_identity(guild, owner->state.cdkey, owner->state.integers[49]);
@@ -17905,13 +18041,15 @@ static int dissolve_guild_member(cg_login_network *network, cg_guild *guild, int
     int success;
     uint32_t current_time = (uint32_t)network->current_time;
 
-    if (member == NULL) return 1;
+    if (member == NULL) {
+        if (guild->state == 2 && owner->state.guild_id == guild->id)
+            cg_character_login_clear_guild(&owner->state);
+        return 1;
+    }
     member->guild_id = -1;
     success = guild_member_deleted_notify(network, guild, member);
+    if (!send_guild_event(network, guild, 10, owner->state.guild_sequence)) success = 0;
     if (network->upstream_emit != NULL) {
-        if (!cg_login_protocol_guild_event(guild, 10, member->sequence, network->upstream_number,
-                                            packet, sizeof(packet), &length) ||
-            !network->upstream_emit(network->upstream_context, network->upstream_slot, packet, length)) success = 0;
         if (network->connections[slot].session.phase == 1 &&
             (!cg_login_protocol_guild_member_addressbook(member, packet, sizeof(packet), &length) ||
              !network->upstream_emit(network->upstream_context, network->upstream_slot, packet, length))) success = 0;
@@ -17930,8 +18068,6 @@ static int dissolve_guild_member(cg_login_network *network, cg_guild *guild, int
 
 static int finish_guild_dissolution(cg_login_network *network, cg_guild *guild)
 {
-    char packet[2400];
-    size_t length;
     size_t i;
     uint32_t current_time = (uint32_t)network->current_time;
     int success;
@@ -17939,9 +18075,7 @@ static int finish_guild_dissolution(cg_login_network *network, cg_guild *guild)
     guild->state = 2;
     guild->updated_time = current_time <= INT32_MAX ? (int32_t)current_time : -1 - (int32_t)(UINT32_MAX - current_time);
     success = guild_dissolution_notify(network, guild);
-    if (network->upstream_emit != NULL &&
-        (!cg_login_protocol_guild_event(guild, 1, 0, network->upstream_number, packet, sizeof(packet), &length) ||
-         !network->upstream_emit(network->upstream_context, network->upstream_slot, packet, length))) success = 0;
+    if (!send_guild_event(network, guild, 1, 0)) success = 0;
     for (i = 0; i < network->count && i <= INT_MAX; ++i) {
         cg_login_connection *connection = network->connections + i;
         cg_character_runtime *member = cg_character_pool_get(connection->character_pool, connection->character_number);
@@ -17958,6 +18092,19 @@ static int begin_guild_dissolution(cg_login_network *network, cg_guild *guild, i
     cg_login_job job = {0};
     if (guild->dissolution_pending) return 1;
     if (network->queue == NULL || guild->state == 2) return 0;
+    int global_id;
+    if (!cg_login_protocol_guild_global_id(network->upstream_number, guild->id, &global_id)) return 0;
+    cg_guild_review *review = find_guild_review(network, global_id);
+    if (review != NULL && review->operation > 0 && review->status != CG_GUILD_REVIEW_MATCHED) return 0;
+    if (review == NULL) {
+        review = calloc(1, sizeof(*review));
+        if (review == NULL) return 0;
+        review->global_id = global_id;
+        review->next = network->guild_reviews;
+        network->guild_reviews = review;
+    }
+    job.guild_review.global_id = global_id;
+    job.guild_review.last_access = guild->last_access;
     job.kind = CG_LOGIN_JOB_GUILD_DISSOLVE;
     job.report_dissolution = report_result;
     job.slot = slot;
@@ -18046,9 +18193,7 @@ static int apply_guild_getout(cg_login_network *network, cg_guild *guild, char *
     owner = cg_character_pool_get(connection->character_pool, connection->character_number);
     member->guild_id = -1;
     if (network->upstream_emit != NULL) {
-        if (!cg_login_protocol_guild_event(guild, 10, owner->state.guild_sequence, network->upstream_number,
-                                            packet, sizeof(packet), &length) ||
-            !network->upstream_emit(network->upstream_context, network->upstream_slot, packet, length)) success = 0;
+        if (!send_guild_event(network, guild, 10, owner->state.guild_sequence)) success = 0;
         if (connection->session.phase == 1 &&
             (!cg_login_protocol_guild_member_addressbook(member, packet, sizeof(packet), &length) ||
              !network->upstream_emit(network->upstream_context, network->upstream_slot, packet, length))) success = 0;
@@ -18075,9 +18220,7 @@ static int request_guild_member_removal(cg_login_network *network, cg_guild *gui
     member->title_id = -1;
     success = guild_member_deleted_notify(network, guild, member);
     if (network->upstream_emit != NULL) {
-        if (!cg_login_protocol_guild_event(guild, 9, member->sequence, network->upstream_number,
-                                            packet, sizeof(packet), &length) ||
-            !network->upstream_emit(network->upstream_context, network->upstream_slot, packet, length)) success = 0;
+        if (!send_guild_event(network, guild, 9, member->sequence)) success = 0;
         if (!cg_login_protocol_guild_member_addressbook(member, packet, sizeof(packet), &length) ||
             !network->upstream_emit(network->upstream_context, network->upstream_slot, packet, length)) success = 0;
     }

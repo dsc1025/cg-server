@@ -396,9 +396,9 @@ int cg_login_protocol_broadcast_query(const char *cdkey, int32_t registration, i
     return 1;
 }
 
-static int guild_global_id(int32_t server_number, int32_t guild_id, int32_t *result)
+int cg_login_protocol_guild_global_id(int32_t server_number, int32_t guild_id, int32_t *result)
 {
-    if (server_number < 0 || guild_id < 0 || guild_id >= 1000000) return 0;
+    if (result == NULL || server_number < 0 || guild_id < 0 || guild_id >= 1000000) return 0;
     int64_t value = (int64_t)server_number * 1000000 + guild_id;
     if (value > INT32_MAX) return 0;
     *result = (int32_t)value;
@@ -422,7 +422,7 @@ int cg_login_protocol_guild_title(const cg_guild *guild, int title, int32_t serv
 
     if (guild == NULL || title < 0 || title >= 32 || output == NULL || length == NULL ||
         memchr(guild->titles[title], '\0', sizeof(guild->titles[title])) == NULL) return 0;
-    if (!guild_global_id(server_number, guild->id, &global_id)) return 0;
+    if (!cg_login_protocol_guild_global_id(server_number, guild->id, &global_id)) return 0;
     written = snprintf(command, sizeof(command), "GuildTitleName_%d", title);
     if (written < 0 || (size_t)written >= sizeof(command) ||
         !encode_database_key(command, global_id, key, sizeof(key)) ||
@@ -470,7 +470,7 @@ int cg_login_protocol_guild_event(const cg_guild *guild, int event, int32_t sequ
     else if (event == 9) name = "GuildGetOutMember";
     else if (event == 10) name = "GuildDeleteMember";
     else return 0;
-    if (!guild_global_id(server_number, guild->id, &global_id)) return 0;
+    if (!cg_login_protocol_guild_global_id(server_number, guild->id, &global_id)) return 0;
     written = snprintf(command, sizeof(command), "%s_%d", name, (int)sequence);
     if (written < 0 || (size_t)written >= sizeof(command) ||
         !encode_database_key(command, global_id, key, sizeof(key)) ||
@@ -504,7 +504,7 @@ static int guild_info_record(const cg_guild *guild, int32_t server_number, int o
     if (guild == NULL || output == NULL || length == NULL ||
         memchr(guild->name, '\0', sizeof(guild->name)) == NULL ||
         memchr(guild->room_name, '\0', sizeof(guild->room_name)) == NULL) return 0;
-    if (!guild_global_id(server_number, guild->id, &global_id)) return 0;
+    if (!cg_login_protocol_guild_global_id(server_number, guild->id, &global_id)) return 0;
     const char *command = organization ? "GuildOrganization_0" : "GuildInfo_0";
     if (!encode_database_key(command, global_id, key, sizeof(key)) ||
         !cg_protocol_integer_encode(global_id, number, sizeof(number))) return 0;
@@ -601,7 +601,7 @@ static int guild_member_event(const cg_guild *guild, const cg_guild_member *memb
     if (guild == NULL || member == NULL || output == NULL || length == NULL ||
         memchr(member->cdkey, '\0', sizeof(member->cdkey)) == NULL ||
         memchr(member->own_title, '\0', sizeof(member->own_title)) == NULL) return 0;
-    if (!guild_global_id(server_number, guild->id, &global_id)) return 0;
+    if (!cg_login_protocol_guild_global_id(server_number, guild->id, &global_id)) return 0;
     written = snprintf(command, sizeof(command), "%s_%d", added ? "GuildAddMember" : "GuildUpdateMember", (int)sequence);
     if (written < 0 || (size_t)written >= sizeof(command) ||
         !encode_database_key(command, global_id, guild_key, sizeof(guild_key)) ||

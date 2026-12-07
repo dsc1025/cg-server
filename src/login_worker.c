@@ -384,8 +384,10 @@ int cg_login_worker_step(cg_login_worker *worker, cg_login_queue *queue)
             guild->state = 0;
             guild->members[0].guild_id = guild->id;
         }
+    } else if (job.kind == CG_LOGIN_JOB_GUILD_REVIEW) {
+        job.result = cg_guild_sqlite_finish_review(worker->database, &job.guild_review);
     } else if (job.kind == CG_LOGIN_JOB_GUILD_DISSOLVE) {
-        job.result = cg_guild_sqlite_dissolve(worker->database, job.guild_id, &job.failed_queries);
+        job.result = cg_guild_sqlite_dissolve(worker->database, job.guild_id, &job.guild_review, &job.failed_queries);
         if (job.failed_queries != 0) {
             snprintf(job.message, sizeof(job.message), "guild queries failed: %u", (unsigned)job.failed_queries);
         }
