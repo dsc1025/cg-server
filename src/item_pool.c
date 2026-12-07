@@ -230,23 +230,18 @@ int cg_item_pool_load_pet_equipment(cg_item_pool *pool, const cg_character_rows 
         int pet_slot;
         int slot;
 
-        if (row == NULL || row->count != 96 || row->values == NULL || row->lengths == NULL) continue;
+        if (row == NULL || row->count != 96 || row->values == NULL || row->lengths == NULL) return 0;
         if ((row->values[90] == NULL ? 0 : atoi((const char *)row->values[90])) != storage) continue;
-        number = cg_item_pool_read(pool, row);
-        if (number < 0) continue;
-        item = cg_item_pool_get(pool, number);
-        place = item->item.place;
-        if (place < base) {
-            cg_item_pool_release(pool, number);
-            continue;
-        }
+        place = row->values[93] == NULL ? 0 : atoi((const char *)row->values[93]);
+        if (place < base) continue;
         pet_slot = (place - base) / 10;
         slot = (place - base) % 10;
-        if ((size_t)pet_slot >= count || slot >= 5 || pets[pet_slot].number < 0) {
-            cg_item_pool_release(pool, number);
-            continue;
-        }
+        if ((size_t)pet_slot >= count || slot >= 5 || pets[pet_slot].number < 0) continue;
         pet = pets + pet_slot;
+        if (pet->slots[slot] >= 0) return 0;
+        number = cg_item_pool_read(pool, row);
+        if (number < 0) return 0;
+        item = cg_item_pool_get(pool, number);
         pet->slots[slot] = number;
         *pet->weight = signed_value((uint32_t)*pet->weight + (uint32_t)item->item.fields[78]);
         pool->owners[number] = pet->number;
