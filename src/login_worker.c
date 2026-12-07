@@ -120,7 +120,8 @@ static int save_and_unlock(cg_login_worker *worker, cg_login_job *job)
     } else {
         memcpy(job->message, "Cannot save", 12);
     }
-    if (cg_database_exec(database, "ROLLBACK TO cg_logout") == CG_DATABASE_OK) {
+    if (!cg_database_is_mysql(database) &&
+        cg_database_exec(database, "ROLLBACK TO cg_logout") == CG_DATABASE_OK) {
         cg_database_exec(database, "RELEASE cg_logout");
     }
     return unlocked < 0 ? -1 : 0;
@@ -138,7 +139,8 @@ static int save_checkpoint(cg_login_worker *worker, const cg_login_job *job)
     if (owned == 1 &&
         cg_character_bundle_replace(database, job->cdkey, job->selection.registration, job->bundle) &&
         cg_database_exec(database, "RELEASE cg_checkpoint") == CG_DATABASE_OK) return 1;
-    if (cg_database_exec(database, "ROLLBACK TO cg_checkpoint") == CG_DATABASE_OK) {
+    if (!cg_database_is_mysql(database) &&
+        cg_database_exec(database, "ROLLBACK TO cg_checkpoint") == CG_DATABASE_OK) {
         cg_database_exec(database, "RELEASE cg_checkpoint");
     }
     return owned == 0 ? -1 : 0;
@@ -153,6 +155,7 @@ int cg_login_worker_step(cg_login_worker *worker, cg_login_queue *queue)
     int result;
 
     if (worker == NULL || worker->database == NULL || queue == NULL) return -1;
+    if (cg_database_ensure_connected(worker->database) != CG_DATABASE_OK) return 0;
     if (!cg_login_queue_take(queue, &job, &ticket)) return 0;
     job.cdkey[sizeof(job.cdkey) - 1] = '\0';
     job.password[sizeof(job.password) - 1] = '\0';
@@ -401,6 +404,9 @@ int cg_login_worker_step(cg_login_worker *worker, cg_login_queue *queue)
         job.result = -1;
     }
     cg_account_sqlite_clear(&sqlite_context);
+    if ((job.kind == CG_LOGIN_JOB_SAVE || job.kind == CG_LOGIN_JOB_CHECKPOINT) && job.result != 1) {
+        cg_database_rollback_mysql_save(worker->database);
+    }
     if (!cg_login_queue_complete(queue, ticket, &job)) {
         free(job.account_lookup_text);
         return -1;

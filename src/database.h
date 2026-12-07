@@ -26,6 +26,8 @@ typedef struct {
 
 int cg_database_open_sqlite(const char *path, cg_database **out);
 int cg_database_open_mysql(const cg_database_mysql_config *config, cg_database **out);
+int cg_database_ensure_connected(cg_database *database);
+void cg_database_rollback_mysql_save(cg_database *database);
 int cg_database_busy_timeout(cg_database *database, int milliseconds);
 int cg_database_close(cg_database *database);
 int cg_database_thread_init(cg_database *database);

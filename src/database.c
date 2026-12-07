@@ -20,6 +20,12 @@ typedef bool database_mysql_bool;
 struct cg_database {
     sqlite3 *sqlite;
     MYSQL *mysql;
+    char *host;
+    char *user;
+    char *password;
+    char *name;
+    char *charset;
+    unsigned port;
     int changes;
     int transaction;
     int savepoint_transaction;
@@ -99,11 +105,33 @@ int cg_database_open_sqlite(const char *path, cg_database **out)
     return CG_DATABASE_OK;
 }
 
+int cg_database_ensure_connected(cg_database *database)
+{
+    unsigned timeout = 10;
+    unsigned io_timeout = 604800;
+    MYSQL *mysql;
+
+    if (database == NULL) return CG_DATABASE_ERROR;
+    if (database->sqlite != NULL || database->mysql != NULL) return CG_DATABASE_OK;
+    mysql = mysql_init(NULL);
+    if (mysql == NULL) return CG_DATABASE_ERROR;
+    if (mysql_options(mysql, MYSQL_OPT_CONNECT_TIMEOUT, &timeout) != 0 ||
+        mysql_options(mysql, MYSQL_OPT_READ_TIMEOUT, &io_timeout) != 0 ||
+        mysql_options(mysql, MYSQL_OPT_WRITE_TIMEOUT, &io_timeout) != 0 ||
+        mysql_options(mysql, MYSQL_SET_CHARSET_NAME, database->charset) != 0 ||
+        mysql_real_connect(mysql, database->host, database->user, database->password,
+            database->name, database->port, NULL, CLIENT_FOUND_ROWS) == NULL ||
+        mysql_autocommit(mysql, 1) != 0) {
+        mysql_close(mysql);
+        return CG_DATABASE_ERROR;
+    }
+    database->mysql = mysql;
+    return CG_DATABASE_OK;
+}
+
 int cg_database_open_mysql(const cg_database_mysql_config *config, cg_database **out)
 {
     cg_database *database;
-    unsigned timeout = 10;
-    unsigned io_timeout = 604800;
 
     if (out == NULL) return CG_DATABASE_ERROR;
     *out = NULL;
@@ -113,17 +141,15 @@ int cg_database_open_mysql(const cg_database_mysql_config *config, cg_database *
         pthread_once(&mysql_once, initialize_mysql) != 0 || !mysql_ready) return CG_DATABASE_ERROR;
     database = calloc(1, sizeof(*database));
     if (database == NULL) return CG_DATABASE_ERROR;
-    database->mysql = mysql_init(NULL);
-    if (database->mysql == NULL ||
-        mysql_options(database->mysql, MYSQL_OPT_CONNECT_TIMEOUT, &timeout) != 0 ||
-        mysql_options(database->mysql, MYSQL_OPT_READ_TIMEOUT, &io_timeout) != 0 ||
-        mysql_options(database->mysql, MYSQL_OPT_WRITE_TIMEOUT, &io_timeout) != 0 ||
-        mysql_options(database->mysql, MYSQL_SET_CHARSET_NAME, config->charset) != 0 ||
-        mysql_real_connect(database->mysql, config->host, config->user, config->password,
-            config->name, config->port == 0 ? 3306 : config->port, NULL, CLIENT_FOUND_ROWS) == NULL ||
-        mysql_autocommit(database->mysql, 1) != 0) {
-        if (database->mysql != NULL) mysql_close(database->mysql);
-        free(database);
+    database->host = copy_text(config->host, strlen(config->host));
+    database->user = copy_text(config->user, strlen(config->user));
+    database->password = copy_text(config->password, strlen(config->password));
+    database->name = copy_text(config->name, strlen(config->name));
+    database->charset = copy_text(config->charset, strlen(config->charset));
+    database->port = config->port == 0 ? 3306 : config->port;
+    if (!database->host || !database->user || !database->password || !database->name ||
+        !database->charset || cg_database_ensure_connected(database) != CG_DATABASE_OK) {
+        cg_database_close(database);
         return CG_DATABASE_ERROR;
     }
     *out = database;
@@ -140,12 +166,12 @@ int cg_database_busy_timeout(cg_database *database, int milliseconds)
 int cg_database_thread_init(cg_database *database)
 {
     if (database == NULL) return 0;
-    return database->mysql == NULL || mysql_thread_init() == 0;
+    return database->sqlite != NULL || mysql_thread_init() == 0;
 }
 
 void cg_database_thread_end(cg_database *database)
 {
-    if (database != NULL && database->mysql != NULL) mysql_thread_end();
+    if (cg_database_is_mysql(database)) mysql_thread_end();
 }
 
 int cg_database_close(cg_database *database)
@@ -159,6 +185,11 @@ int cg_database_close(cg_database *database)
         if (result != SQLITE_OK) return result;
     }
     if (database->mysql != NULL) mysql_close(database->mysql);
+    free(database->host);
+    free(database->user);
+    free(database->password);
+    free(database->name);
+    free(database->charset);
     clear_savepoints(database, 0);
     free(database->savepoints);
     free(database);
@@ -169,7 +200,7 @@ int cg_database_get_autocommit(cg_database *database)
 {
     if (database == NULL) return 0;
     if (database->sqlite != NULL) return sqlite3_get_autocommit(database->sqlite);
-    return !database->transaction;
+    return database->mysql != NULL && !database->transaction;
 }
 
 int cg_database_changes(cg_database *database)
@@ -181,7 +212,20 @@ int cg_database_changes(cg_database *database)
 
 int cg_database_is_mysql(const cg_database *database)
 {
-    return database != NULL && database->mysql != NULL;
+    return database != NULL && database->sqlite == NULL;
+}
+
+void cg_database_rollback_mysql_save(cg_database *database)
+{
+    if (!cg_database_is_mysql(database)) return;
+    if (cg_database_exec(database, "ROLLBACK") != CG_DATABASE_OK && database->mysql != NULL) {
+        mysql_close(database->mysql);
+        database->mysql = NULL;
+        clear_savepoints(database, 0);
+        database->transaction = 0;
+        database->savepoint_transaction = 0;
+    }
+    database->changes = 0;
 }
 
 static int mysql_command(cg_database *database, const char *sql)
@@ -213,6 +257,7 @@ int cg_database_exec(cg_database *database, const char *sql)
 
     if (database == NULL || sql == NULL) return CG_DATABASE_ERROR;
     if (database->sqlite != NULL) return sqlite3_exec(database->sqlite, sql, NULL, NULL, NULL);
+    if (database->mysql == NULL) return CG_DATABASE_ERROR;
     if (strcmp(sql, "BEGIN") == 0 || strcmp(sql, "COMMIT") == 0 || strcmp(sql, "ROLLBACK") == 0) {
         result = mysql_command(database, sql);
         if (result == CG_DATABASE_OK) {
@@ -346,7 +391,8 @@ int cg_database_prepare(cg_database *database, const char *sql, cg_database_stat
 
     if (out == NULL) return CG_DATABASE_ERROR;
     *out = NULL;
-    if (database == NULL || sql == NULL) return CG_DATABASE_ERROR;
+    if (database == NULL || sql == NULL || (database->sqlite == NULL && database->mysql == NULL))
+        return CG_DATABASE_ERROR;
     statement = calloc(1, sizeof(*statement));
     if (statement == NULL) return CG_DATABASE_ERROR;
     statement->database = database;
