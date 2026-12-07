@@ -121,6 +121,7 @@ typedef struct {
     uint8_t settlement_reward_progress[2][10];
     cg_battle_reward_grant_result settlement_rewards[2][10];
     cg_battle_exit_progress exits[2][10];
+    int abort_pending;
 } cg_battle_runtime;
 
 typedef struct cg_battle_runtime_context {
@@ -149,6 +150,7 @@ typedef struct cg_battle_runtime_context {
     struct cg_battle_next_wave_context *next_waves;
     const struct cg_battle_finish_context *finishes;
     void (*timeout_notice)(void *context, int battle);
+    const struct cg_battle_enemy_generation_access *enemy_pool;
 } cg_battle_runtime_context;
 
 enum { CG_BATTLE_POOLED_ITEM_SLOTS = 40 };

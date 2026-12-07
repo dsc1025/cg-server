@@ -1093,6 +1093,9 @@ int cg_game_resources_create_loaded(const cg_game_resources_context *context,
     cg_game_resources *resources;
     cg_game_data_paths paths;
     cg_game_data_limits limits;
+    cg_dungeon_runtime_table dungeons;
+    cg_encounter_dungeon_lookup lookup;
+    void *lookup_context;
     size_t connection_count;
     int32_t fdnum;
 
@@ -1115,10 +1118,19 @@ int cg_game_resources_create_loaded(const cg_game_resources_context *context,
     }
     if (!cg_setup_config_apply_data(resources->setup, &paths, &limits) ||
         !cg_primary_config_apply_data(resources->primary, &paths, &limits) ||
-        cg_game_data_load_startup(&paths, &limits, context->dungeon_lookup, context->dungeon_context,
-                                    messages, &resources->data) != CG_MAP_OK ||
-        !cg_game_pools_create(resources->setup, resources->primary, resources->data,
-                                context->random, context->random_context, &resources->pools)) goto fail;
+        !cg_game_pools_prepare_dungeons(resources->setup, &resources->pools)) goto fail;
+    dungeons.entries = resources->pools->dungeons;
+    dungeons.count = resources->pools->dungeon_count;
+    lookup = context->dungeon_lookup;
+    lookup_context = context->dungeon_context;
+    if (lookup == NULL) {
+        lookup = cg_dungeon_runtime_contains;
+        lookup_context = &dungeons;
+    }
+    if (cg_game_data_load_startup(&paths, &limits, lookup, lookup_context,
+                                  messages, &resources->data) != CG_MAP_OK ||
+        !cg_game_pools_initialize(resources->pools, resources->setup, resources->primary,
+                                  resources->data, context->random, context->random_context)) goto fail;
     if (!cg_login_queue_init(&resources->queue, context->queue_capacity)) goto fail;
     resources->queue_initialized = 1;
     if (!cg_login_network_init(&resources->network, connection_count,
@@ -3300,6 +3312,7 @@ int cg_game_resources_bind_battle(cg_game_resources *resources, const cg_game_se
         }
     }
     battle->runtime = *runtime;
+    battle->runtime.enemy_pool = &pools->enemy_access;
     battle->runtime.finishes = battle->finishes;
     if (battle->levels != NULL) battle->runtime.level_average_contexts = battle->levels;
     if (battle->waves != NULL) battle->runtime.next_waves = battle->waves;

@@ -162,9 +162,34 @@ int cg_game_pools_bind_generation(cg_game_pools *pools, cg_map_data *data, cg_du
     return 1;
 }
 
-int cg_game_pools_create(const cg_setup_config *config, const cg_primary_config *primary,
-                            const cg_game_data *data, cg_item_template_random random, void *random_context,
-                            cg_game_pools **out)
+int cg_game_pools_prepare_dungeons(const cg_setup_config *config, cg_game_pools **out)
+{
+    cg_game_pools *pools;
+    int32_t count;
+
+    if (out == NULL) return 0;
+    *out = NULL;
+    if (config == NULL || !cg_setup_config_integer(config, "autodungeonnum", &count) ||
+        count < 0 || (size_t)count > SIZE_MAX / sizeof(*pools->dungeons)) return 0;
+    pools = calloc(1, sizeof(*pools));
+    if (pools == NULL) return 0;
+    if (count != 0) {
+        pools->dungeons = calloc((size_t)count, sizeof(*pools->dungeons));
+        if (pools->dungeons == NULL) {
+            cg_game_pools_free(pools);
+            return 0;
+        }
+    }
+    pools->dungeon_count = (size_t)count;
+    pools->dungeon_current_config_ids[0] = -1;
+    pools->dungeon_current_config_ids[1] = -1;
+    *out = pools;
+    return 1;
+}
+
+int cg_game_pools_initialize(cg_game_pools *pools, const cg_setup_config *config,
+                             const cg_primary_config *primary, const cg_game_data *data,
+                             cg_item_template_random random, void *random_context)
 {
     int32_t fdnum;
     int32_t dummynum;
@@ -174,16 +199,12 @@ int cg_game_pools_create(const cg_setup_config *config, const cg_primary_config 
     int32_t itemnum;
     int32_t servernumber;
     int32_t timeoutsafetime;
-    int32_t autodungeonnum;
     int32_t mapjobnum;
     int32_t itemboxentrynum;
     int32_t encountmemorynum;
     size_t players;
-    cg_game_pools *pools;
 
-    if (out == NULL) return 0;
-    *out = NULL;
-    if (config == NULL || primary == NULL || random == NULL || data == NULL ||
+    if (pools == NULL || config == NULL || primary == NULL || random == NULL || data == NULL ||
         data->items == NULL || data->items->templates == NULL || data->skills == NULL ||
         data->maps == NULL || data->maps->maps == NULL || data->maps->tiles == NULL ||
         data->maps->dungeon_configs == NULL || data->login_points == NULL ||
@@ -195,64 +216,38 @@ int cg_game_pools_create(const cg_setup_config *config, const cg_primary_config 
         !cg_setup_config_integer(config, "itemnum", &itemnum) ||
         !cg_setup_config_integer(config, "servernumber", &servernumber) ||
         !cg_setup_config_integer(config, "timeoutsafetime", &timeoutsafetime) ||
-        !cg_setup_config_integer(config, "autodungeonnum", &autodungeonnum) ||
         !cg_setup_config_integer(config, "mapjobnum", &mapjobnum) ||
         !cg_setup_config_integer(config, "itemboxentrynum", &itemboxentrynum) ||
         mapjobnum < 0 || (size_t)mapjobnum > SIZE_MAX / sizeof(*pools->dungeon_queue) ||
         itemboxentrynum < 0 || (size_t)itemboxentrynum > SIZE_MAX / sizeof(*pools->boxes.entries) ||
-        autodungeonnum < 0 || (size_t)autodungeonnum > SIZE_MAX / sizeof(*pools->dungeons) ||
         fdnum < 0 || dummynum < 0 || petnum <= 0 || othercharnum < 0 || objnum <= 0 || itemnum <= 0) return 0;
     players = (size_t)fdnum + (size_t)dummynum;
     if (players == 0 || players > INT_MAX || (size_t)petnum > (size_t)INT_MAX - players ||
         (size_t)othercharnum > (size_t)INT_MAX - players - (size_t)petnum) return 0;
-    pools = calloc(1, sizeof(*pools));
-    if (pools == NULL) return 0;
-    pools->dungeon_current_config_ids[0] = -1;
-    pools->dungeon_current_config_ids[1] = -1;
-    if (autodungeonnum != 0) {
-        pools->dungeons = calloc((size_t)autodungeonnum, sizeof(*pools->dungeons));
-        pools->dungeon_slots = calloc((size_t)autodungeonnum, sizeof(*pools->dungeon_slots));
-        if (pools->dungeons == NULL || pools->dungeon_slots == NULL ||
-            cg_map_registry_reserve_dungeons(data->maps->maps, (size_t)autodungeonnum) != CG_MAP_OK ||
-            !cg_map_registry_init_dungeon_slots(data->maps->maps, pools->dungeon_slots, (size_t)autodungeonnum)) {
-            cg_game_pools_free(pools);
-            return 0;
-        }
+    if (pools->dungeon_count != 0) {
+        pools->dungeon_slots = calloc(pools->dungeon_count, sizeof(*pools->dungeon_slots));
+        if (pools->dungeon_slots == NULL ||
+            cg_map_registry_reserve_dungeons(data->maps->maps, pools->dungeon_count) != CG_MAP_OK ||
+            !cg_map_registry_init_dungeon_slots(data->maps->maps, pools->dungeon_slots, pools->dungeon_count)) return 0;
     }
-    pools->dungeon_count = (size_t)autodungeonnum;
     if (cg_setup_config_integer(config, "encountmemorynum", &encountmemorynum)) {
         if (encountmemorynum < 0 || cg_encounter_file_reserve_paths(data->maps->encounters,
                 cg_setup_config_string(config, "encountfile"),
-                cg_setup_config_string(config, "dungeonencountfile"), (size_t)encountmemorynum) != CG_MAP_OK) {
-            cg_game_pools_free(pools);
-            return 0;
-        }
+                cg_setup_config_string(config, "dungeonencountfile"), (size_t)encountmemorynum) != CG_MAP_OK) return 0;
     }
     if (mapjobnum != 0) {
         pools->dungeon_queue = malloc((size_t)mapjobnum * sizeof(*pools->dungeon_queue));
-        if (pools->dungeon_queue == NULL) {
-            cg_game_pools_free(pools);
-            return 0;
-        }
-        if (pthread_mutex_init(&pools->dungeon_queue_mutex, NULL) != 0) {
-            cg_game_pools_free(pools);
-            return 0;
-        }
+        if (pools->dungeon_queue == NULL) return 0;
+        if (pthread_mutex_init(&pools->dungeon_queue_mutex, NULL) != 0) return 0;
         pools->dungeon_queue_mutex_initialized = 1;
-        if (pthread_cond_init(&pools->dungeon_queue_changed, NULL) != 0) {
-            cg_game_pools_free(pools);
-            return 0;
-        }
+        if (pthread_cond_init(&pools->dungeon_queue_changed, NULL) != 0) return 0;
         pools->dungeon_queue_changed_initialized = 1;
         for (size_t i = 0; i < (size_t)mapjobnum; ++i) pools->dungeon_queue[i] = -1;
     }
     pools->dungeon_queue_count = (size_t)mapjobnum;
     if (itemboxentrynum != 0) {
         pools->boxes.entries = calloc((size_t)itemboxentrynum, sizeof(*pools->boxes.entries));
-        if (pools->boxes.entries == NULL) {
-            cg_game_pools_free(pools);
-            return 0;
-        }
+        if (pools->boxes.entries == NULL) return 0;
     }
     pools->boxes.count = (size_t)itemboxentrynum;
     if (!cg_primary_config_suit_limits(primary, &pools->suit_limits) ||
@@ -265,10 +260,7 @@ int cg_game_pools_create(const cg_setup_config *config, const cg_primary_config 
                                                 pools->objects, &pools->characters) ||
         !cg_item_pool_create((size_t)itemnum, &pools->items) ||
         !cg_character_pool_bind_item_pool(pools->characters, pools->items) ||
-        !cg_character_pool_bind_profile_tables(pools->characters, data->profile, data->about)) {
-        cg_game_pools_free(pools);
-        return 0;
-    }
+        !cg_character_pool_bind_profile_tables(pools->characters, data->profile, data->about)) return 0;
     if (data->maps->warps != NULL) {
         const cg_map_warps *warps = data->maps->warps;
 
@@ -328,15 +320,19 @@ int cg_game_pools_create(const cg_setup_config *config, const cg_primary_config 
         const char *directory = cg_setup_config_string(config, "autodungeonmapdir");
         int saving = cg_primary_config_integer(primary, "savemazemap", 0) != 0;
 
-        if (saving && directory == NULL) {
-            cg_game_pools_free(pools);
-            return 0;
-        }
-        if (cg_map_registry_configure_dungeon_storage(data->maps->maps, directory, saving) != CG_MAP_OK) {
-            cg_game_pools_free(pools);
-            return 0;
-        }
+        if (saving && directory == NULL) return 0;
+        if (cg_map_registry_configure_dungeon_storage(data->maps->maps, directory, saving) != CG_MAP_OK) return 0;
     }
-    *out = pools;
     return 1;
+}
+
+int cg_game_pools_create(const cg_setup_config *config, const cg_primary_config *primary,
+                            const cg_game_data *data, cg_item_template_random random, void *random_context,
+                            cg_game_pools **out)
+{
+    if (!cg_game_pools_prepare_dungeons(config, out)) return 0;
+    if (cg_game_pools_initialize(*out, config, primary, data, random, random_context)) return 1;
+    cg_game_pools_free(*out);
+    *out = NULL;
+    return 0;
 }

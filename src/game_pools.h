@@ -53,6 +53,10 @@ typedef struct {
 } cg_game_pools;
 
 /* Data remains borrowed; stop all users before freeing the pools, then free data. */
+int cg_game_pools_prepare_dungeons(const cg_setup_config *config, cg_game_pools **out);
+int cg_game_pools_initialize(cg_game_pools *pools, const cg_setup_config *config,
+                             const cg_primary_config *primary, const cg_game_data *data,
+                             cg_item_template_random random, void *random_context);
 int cg_game_pools_create(const cg_setup_config *config, const cg_primary_config *primary,
                             const cg_game_data *data, cg_item_template_random random, void *random_context,
                             cg_game_pools **out);

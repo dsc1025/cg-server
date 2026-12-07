@@ -43,6 +43,7 @@ int cg_battle_runtime_reserve(cg_battle_runtime *battles, size_t count, size_t *
         if (!battle->active) {
             *cursor = index + 1;
             battle->active = 1;
+            battle->abort_pending = 0;
             battle->number = (int)index;
             battle->phase = 1;
             battle->round = 1;
@@ -725,7 +726,7 @@ int cg_battle_runtime_poll(int number, int32_t now, const cg_battle_runtime_cont
     if (!cg_battle_runtime_poll_ready(context) || number < 0 || (size_t)number >= context->count) return -1;
     battle = context->battles + number;
     if (!battle->active) return 0;
-    if (battle->number != number) return -1;
+    if (battle->abort_pending || battle->number != number) return -1;
     for (side = 0; side < 2; ++side) {
         for (slot = 0; slot < 10; ++slot) {
             const cg_battle_exit_progress *pending = &battle->exits[side][slot];
@@ -794,15 +795,168 @@ int cg_battle_runtime_poll(int number, int32_t now, const cg_battle_runtime_cont
     }
 }
 
+static int skip_aborted_settlement(void *context, int side, int slot)
+{
+    (void)context;
+    (void)side;
+    (void)slot;
+    return 1;
+}
+
+static int entry_in_battle(const cg_battle_runtime *battle, const cg_battle_entry *entry)
+{
+    if (entry == NULL) return 0;
+    for (int side = 0; side < 2; ++side)
+        for (int slot = 0; slot < 11; ++slot)
+            if (entry == &battle->roster.entries[side][slot]) return 1;
+    return 0;
+}
+
+static void detach_aborted_pet(cg_character_pet_slot *pet, int number, const cg_battle_runtime *battle)
+{
+    if (pet == NULL) return;
+    if (entry_in_battle(battle, pet->work_820)) pet->work_820 = NULL;
+    if (pet->work_69c != number) return;
+    pet->work_69c = -1;
+    pet->work_698 = 0;
+    pet->pet.data_flags &= ~UINT32_C(1);
+}
+
+static void unlink_aborted_watchers(int number, const cg_battle_runtime_context *context)
+{
+    cg_battle_runtime *battle = &context->battles[number];
+    int previous = battle->watcher_previous;
+    int next = battle->watcher;
+    int splice = battle->type == 3 && previous >= 0 && (size_t)previous < context->count &&
+        previous != number && context->battles[previous].active && context->battles[previous].watcher == number &&
+        (next == -1 || (next >= 0 && (size_t)next < context->count && next != number && next != previous &&
+         context->battles[next].active && context->battles[next].watcher_previous == number));
+
+    for (size_t i = 0; i < context->count; ++i) {
+        cg_battle_runtime *other = &context->battles[i];
+        if (!other->active || other == battle) continue;
+        if (other->watcher == number) other->watcher = splice && (int)i == previous ? next : -1;
+        if (other->watcher_previous == number) {
+            other->watcher_previous = splice && (int)i == next ? previous : -1;
+            if (other->type == 3 && other->watcher_previous == -1) other->abort_pending = 1;
+        }
+        if (other->type == 3 && other->observed_battle == number) {
+            other->observed_battle = -1;
+            other->abort_pending = 1;
+        }
+    }
+}
+
+static void detach_aborted_actors(int number, const cg_battle_runtime_context *context)
+{
+    cg_battle_runtime *battle = &context->battles[number];
+    cg_character_pool *characters = context->characters->characters;
+    const cg_battle_enemy_generation_access *enemy_pool = context->enemy_pool;
+    size_t pet_base = cg_character_pool_pet_number_base(characters);
+    size_t pet_capacity = cg_character_pool_pet_capacity(characters);
+    for (size_t i = 0; i < cg_character_pool_capacity(characters); ++i) {
+        cg_character_runtime *owner = cg_character_pool_get(characters, (int)i);
+        if (owner == NULL || owner->state.integers[0] != 1) continue;
+        if (entry_in_battle(battle, owner->work_820)) owner->work_820 = NULL;
+        if (owner->work_69c == number) {
+            owner->state.data_flags &= ~UINT32_C(1);
+            cg_battle_actor_return_reset(characters, owner->number);
+        }
+        if (pet_capacity == 0 && owner->pets_loaded)
+            for (int slot = 0; slot < 5; ++slot)
+                detach_aborted_pet(cg_character_pool_pet(characters, owner->number, 0, slot), number, battle);
+    }
+    for (size_t i = 0; i < pet_capacity; ++i)
+        detach_aborted_pet(cg_character_pool_pet_by_number(characters, (int)(pet_base + i)), number, battle);
+    if (enemy_pool != NULL && enemy_pool->store != NULL) {
+        cg_battle_enemy_store *store = enemy_pool->store;
+        for (size_t i = 0; i < store->count; ++i) {
+            cg_battle_enemy *enemy = &store->entries[i];
+            if (!enemy->active) continue;
+            if (entry_in_battle(battle, enemy->work_820)) enemy->work_820 = NULL;
+            if (enemy->actor.battle != number) continue;
+            enemy->actor.battle = -1;
+            if (enemy_pool->release != NULL) enemy_pool->release(enemy_pool->context, enemy->number);
+        }
+    }
+}
+
+static void reclaim_battle(int number, const cg_battle_runtime_context *context)
+{
+    cg_battle_runtime *battle = &context->battles[number];
+    cg_item_pool *items = cg_character_pool_items(context->characters->characters);
+    int *pooled_items = battle->pooled_items;
+
+    unlink_aborted_watchers(number, context);
+    detach_aborted_actors(number, context);
+    /* A failed exit may already have transferred some rewards to a character. */
+    for (int side = 0; side < 2; ++side) {
+        for (int slot = 0; slot < 11; ++slot) {
+            cg_battle_entry *entry = &battle->roster.entries[side][slot];
+            for (int field = 73; field < 76; ++field)
+                if (cg_item_pool_owner(items, entry->fields[field]) < 0)
+                    cg_item_pool_release(items, entry->fields[field]);
+        }
+    }
+    if (battle->pooled_items != NULL) {
+        for (int slot = 0; slot < CG_BATTLE_POOLED_ITEM_SLOTS; ++slot) {
+            int item = battle->pooled_items[slot];
+            if (cg_item_pool_owner(items, item) < 0) cg_item_pool_release(items, item);
+            battle->pooled_items[slot] = -1;
+        }
+    }
+    *battle = (cg_battle_runtime){0};
+    battle->pooled_items = pooled_items;
+    battle->number = number;
+}
+
+static void abort_battle(int number, const cg_battle_runtime_context *context)
+{
+    cg_battle_runtime *battle = &context->battles[number];
+    const cg_battle_finish_context *finish;
+    int side;
+    int slot;
+
+    if (battle->abort_pending) {
+        reclaim_battle(number, context);
+        return;
+    }
+    battle->abort_pending = 1;
+    if (battle->number != number || context->finishes == NULL) return;
+    finish = &context->finishes[number];
+    if (finish->battles != context->battles || finish->count != context->count ||
+        finish->exit == NULL || finish->exit->death == NULL ||
+        finish->exit->death->battle != battle || finish->exit->death->characters != context->characters ||
+        finish->actors == NULL || finish->actors->death != finish->exit->death) return;
+    if (battle->type == 3) {
+        int previous = battle->watcher_previous;
+        int next = battle->watcher;
+
+        if (previous < 0 || (size_t)previous >= context->count || previous == number ||
+            !context->battles[previous].active || context->battles[previous].watcher != number ||
+            (next >= 0 && ((size_t)next >= context->count || next == number ||
+                !context->battles[next].active || context->battles[next].watcher_previous != number))) return;
+    } else if (battle->watcher_previous != -1) return;
+
+    /* Skip reward settlement and resume any partial detach as a full exit. */
+    for (side = 0; side < 2; ++side) {
+        for (slot = 0; slot < 10; ++slot) {
+            if (battle->exits[side][slot].stage != 0) battle->exits[side][slot].complete = 1;
+        }
+    }
+    cg_battle_exit_finished(finish->exit, context->battles, context->count,
+        finish->actors->enemies, finish->maximum_items, finish->pooled, skip_aborted_settlement, NULL);
+}
+
 int cg_battle_runtime_poll_all(int32_t now, const cg_battle_runtime_context *context)
 {
-    int result = 1;
     size_t number;
 
     if (!cg_battle_runtime_poll_ready(context)) return -1;
     for (number = 0; number < context->count; ++number) {
         if (!context->battles[number].active) continue;
-        if (cg_battle_runtime_poll((int)number, now, context) < 0) result = -1;
+        if (cg_battle_runtime_poll((int)number, now, context) < 0)
+            abort_battle((int)number, context);
     }
-    return result;
+    return 1;
 }
