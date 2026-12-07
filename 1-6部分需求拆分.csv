@@ -1,5 +1,5 @@
 ﻿需求编号,所属部分,需求项,完成标准与范围,记录状态,剩余工作与验收,依据
-1.1,启动配置初始化,真实启动入口,提供main并接入参数初始化运行和退出,已有局部验收记录；完整范围待验收,main已调用cg_startup_run；历史启动通过；当前163个C文件未在本次重新编译,src/main.c；src/startup_runtime.c；逆向进度.md：历史验收证据；2026-11-11源码核查
+1.1,启动配置初始化,真实启动入口,提供main并接入参数初始化运行和退出,已有局部验收记录；完整范围待验收,cg 已全量编译并通过真实入口启动；新版退出路径待专项验收,src/main.c；src/startup_runtime.c；逆向进度.md：历史验收证据；2026-11-11源码核查；2026-12-07 进度复核
 1.2,启动配置初始化,启动参数,解析-d调试级别和-f配置路径及-e消息导出；-h及未知参数和缺值进入用法分支,已有局部验收记录；完整范围待验收,-h及缺-f值退出0；非法-d退出1；实际配置覆盖仍待运行验收,src/startup_options.c；src/startup_runtime.c；逆向进度.md：历史验收证据；2026-11-11源码核查
 1.3,启动配置初始化,主配置,读取cgmsv.cf并保留已确认默认值注释引号和范围,已有局部验收记录；完整范围待验收,默认值及全部参数范围边界仍待专项验收,src/primary_config.c；逆向进度.md：历史验收证据；2026-11-11源码核查
 1.4,启动配置初始化,setup与路径,读取主机专用配置和setup并处理覆盖类型截断及topdir,已有局部验收记录；完整范围待验收,验收副本使用MySQL；缺配置退出1已验证,src/setup_config.c；逆向进度.md：历史验收证据；2026-11-11源码核查
@@ -14,7 +14,7 @@
 1.13,启动配置初始化,线程与主循环,已有服务启动登录worker及可选双迷宫worker；由真实入口持续调用step并处理失败,已有局部验收记录；完整范围待验收,主线程加4登录及2迷宫及1上游；步进失败退出1通过；复杂并发仍待验收,src/startup_runtime.c；src/game_service.c；src/login_workers.c；src/dungeon_worker.c；逆向进度.md：历史验收证据；2026-11-11源码核查
 1.14,启动配置初始化,正常关闭,关闭监听后停止迷宫线程；排空登出保存再合并登录worker；保存运行时文件并释放上游,已有局部验收记录；完整范围待验收,SIGINT和SIGTERM退出0；SAVE排空核对431字段与Crystal及双锁清理；关闭写入失败保留进程后重试退出1,src/startup_runtime.c；src/game_service.c；src/login_network.c；逆向进度.md：历史验收证据；2026-11-11源码核查
 1.15,启动配置初始化,失败与异常退出,处理部分构造线程启动及运行失败并保留必要资源,已有局部验收记录；完整范围待验收,已验缺库缺必需数据端口占用及部分线程创建失败和主循环失败；未穷尽所有故障组合,src/startup_runtime.c；src/game_service.c；逆向进度.md：历史验收证据；2026-11-11源码核查
-1.16,启动配置初始化,启动验收,完整链接真实配置数据启动及正常失败退出正确,已有局部验收记录；完整范围待验收,历史162个C文件启动验收记录保留；当前为163个C和155个头文件；本次未编译运行；上游及完整玩法待验收,src/main.c；src/startup_runtime.c；src/game_service.c；逆向进度.md：历史验收证据；2026-11-11源码核查
+1.16,启动配置初始化,启动验收,完整链接真实配置数据启动及正常失败退出正确,已有局部验收记录；完整范围待验收,2026-12-07 在 cg 全量编译并启动；确认监听 19032 并创建 4848 个 NPC；真实上游、完整玩法及新版异常退出仍待验收,src/main.c；src/startup_runtime.c；src/game_service.c；逆向进度.md：历史验收证据；2026-11-11源码核查；2026-12-07 进度复核
 1.17,启动配置初始化,启动范围与证据边界,以当前样本静态行为为依据；排除Lua和Hook；第三方行为不直接认定为官方规则,范围约束,本次只静态核查和文档更新；排除Lua和Hook及内嵌MLSV；第三方样本不等同官方规则,src/startup_runtime.c；2026-11-11源码核查
 1.18,启动配置初始化,原生调度职责对应,原生创建两个迷宫线程一个主处理线程及各两个数据库和认证处理线程；重建需覆盖已纳入范围的职责,已有局部验收记录；完整范围待验收,主循环和4登录及2迷宫职责已装配；另1上游线程；完整竞争与时序仍待并发验收,src/game_service.c；src/login_workers.c；src/dungeon_worker.c；src/login_upstream.c；逆向进度.md：历史验收证据；2026-11-11源码核查
 2.1,游戏数据地图,加载容器,统一加载顺序失败处理和释放,已有局部验收记录；完整范围待验收,已加载原始资源进入监听；全量编号关联及异常释放仍待专项验收,src/game_data.c；src/map_data.c；src/item_catalog.c；src/enemy_catalog.c；src/skill_catalog.c；逆向进度.md：历史验收证据；2026-11-11源码核查
@@ -25,7 +25,7 @@
 2.6,游戏数据地图,迷宫配置规划,房间边界固定楼层模板和生成计划,源码已有；专项验收待完成,历史记录全量编译链接覆盖迷宫源码；固定楼层和模板及失败清理待运行验收,src/dungeon_config.c；src/dungeon_rooms.c；src/dungeon_border.c；src/dungeon_fixed_floor.c；2026-11-11源码核查
 2.7,游戏数据地图,迷宫生成,普通特殊固定模板生成和随机数接口,源码已有；专项验收待完成,真实生成及失败分支待验收,src/dungeon_rooms.c；src/dungeon_slot.c；src/dungeon_random.c；src/dungeon_mt_random.c；src/map_data.c；2026-11-11源码核查
 2.8,游戏数据地图,迷宫保存,普通两层地图与配置ID序号尾部保存,源码已有；专项验收待完成,实际生成保存待验收,src/map_file.c；src/dungeon_slot.c；src/map_data.c；2026-11-11源码核查
-2.9,游戏数据地图,迷宫启动恢复,查证保存地图及NPC遇敌技术区记录的启动恢复来源和依赖；确认后决定补实现,部分实现；恢复链未闭合,NPC和技术区保存文件已读取；遇敌保存文件仅参与容量预留；未找到保存迷宫地图与活动运行表完整启动恢复链；需先核对样本来源再补实现,src/map_data.c；src/setup_config.c；src/npc_data.c；src/tech_area.c；src/encounter_file.c；src/game_pools.c；2026-11-11源码核查
+2.9,游戏数据地图,迷宫启动恢复,按原版顺序初始化活动迷宫表并供 NPC 和遇敌加载查询；本轮不恢复旧迷宫实例,已按约定范围实现；专项验收待完成,活动迷宫表已提前初始化，NPC 和遇敌加载已接入活动表查询；待用保存记录验证重启后的关联与失效记录处理,src/map_data.c；src/setup_config.c；src/npc_data.c；src/tech_area.c；src/encounter_file.c；src/game_pools.c；2026-11-11源码核查；2026-12-07 进度复核
 2.10,游戏数据地图,调度到期回收,队列槽位警告撤离对象及地图清理,源码已有；专项验收待完成,实际到期撤离回收及失败恢复待验收,src/map_data.c；src/dungeon_slot.c；src/game_service.c；src/game_resources.c；2026-11-11源码核查
 2.11,游戏数据地图,并发迷宫,双工作区线程队列锁地图遇敌锁及引用安全,源码已有；专项验收待完成,已静态复核部分锁与持有期；完整锁顺序及地图发布回收和随机状态隔离仍待并发验收,src/dungeon_worker.c；src/map_registry.c；src/encounter_file.c；src/game_service.c；2026-11-11源码核查
 2.12,游戏数据地图,物品模板,描述空列范围默认值重复ID分类及等级抽取,源码已有；专项验收待完成,实际数据抽取待验收,src/item_template.c；src/item_catalog.c；src/item_pool.c；2026-11-11源码核查
@@ -36,7 +36,7 @@
 2.17,游戏数据地图,遇敌规则,区域覆盖条件权重数量和阵位分配,已有局部验收记录；完整范围待验收,坐标覆盖和候选敌群已静态对照；概率分布及其他区域待验收；迷宫保存记录恢复归 2.9,src/encounter_file.c；src/enemy_formation.c；src/character_area.c；逆向进度.md：历史验收证据；2026-11-11源码核查
 2.18,游戏数据地图,AI决策,条件0至94目标0至43及技能动作映射,源码已有；专项验收待完成,决策不等于技能伤害执行,src/enemy_ai.c；src/enemy_ai_decision.c；src/enemy_ai_target.c；src/battle_ai.c；2026-11-11源码核查
 2.19,游戏数据地图,其他静态表与编码,NPC消息登录点船舶等读取并保留各格式编码,源码已有；专项验收待完成,resource_text已检测UTF-8并转CP950；非UTF-8输入保持原字节；YAML仍由各加载参数指定编码；需验收混合编码和不可转换字符,src/game_data.c；src/npc_data.c；src/message_file.c；src/login_points.c；src/ship_data.c；src/resource_text.c；src/yaml_data.c；2026-11-11源码核查
-2.20,游戏数据地图,运行时文件持久化,区分静态资源与迷宫地图及动态NPC遇敌技术区和房屋契约运行时文件,源码已有；专项验收待完成,关闭保存动态NPC遇敌技术区已有；NPC和技术区已有读取；保存地图及活动表完整恢复归2.9；保存失败和房屋恢复待验收,src/game_service.c；src/map_data.c；src/house_data.c；2026-11-11源码核查
+2.20,游戏数据地图,运行时文件持久化,区分静态资源与迷宫地图及动态NPC遇敌技术区和房屋契约运行时文件,源码已有；专项验收待完成,关闭时保存动态 NPC、遇敌、技术区；启动查询见 2.9；旧迷宫实例恢复不在本轮范围；保存失败和房屋恢复待验收,src/game_service.c；src/map_data.c；src/house_data.c；2026-11-11源码核查；2026-12-07 进度复核
 3.1,网络协议登录,连接收发,LinuxIPv4监听非阻塞连接槽及部分发送,已有局部验收记录；完整范围待验收,当前改动和真实网络边界待验收,src/network_socket.c；src/login_network.c；逆向进度.md：历史验收证据；2026-11-11源码核查
 3.2,网络协议登录,容量掉线,特殊IP忙碌错误计数120秒超时及恢复标志,源码已有；专项验收待完成,EOF与硬错误差异待验收,src/login_network.c；src/login_session.c；2026-11-11源码核查
 3.3,网络协议登录,基础协议,Base62转义字段分割LF计时回显,已有局部验收记录；完整范围待验收,基础字段处理已有；真实客户端还使用二进制封包见3.16；畸形字段粘包拆包及容量边界待验收,src/protocol_fields.c；src/protocol_stream.c；src/login_protocol.c；src/login_network.c；逆向进度.md：历史验收证据；2026-11-11源码核查
@@ -60,18 +60,18 @@
 4.5,角色物品宠物,交易银行摆摊,条件校验资源流转重算及同步,源码已有；专项验收待完成,正常和中途失败待验收,src/character_pool.c；src/login_network.c；2026-11-11源码核查
 4.6,角色物品宠物,宠物生成成长,生成成长忠诚状态切换及释放,源码已有；专项验收待完成,捕获判定归第五部分,src/character_pet_factory.c；src/character_pets.c；src/character_pool.c；2026-11-11源码核查
 4.7,角色物品宠物,骑宠宠物邮件,角色侧骑乘分离邮件归属与流转,源码已有；专项验收待完成,骑乘及receive_pet_mail分派已有；宠物邮件收发到期物品归属与骑乘分离待验收,src/character_pets.c；src/character_pool.c；src/login_network.c；src/startup_runtime.c；2026-11-11源码核查
-4.8,角色物品宠物,关系资料接口,通讯录个人资料及已实现家族成员职务元信息和协议接口；不据旧范围说明否认现有实现,源码存在缺陷；家族完整性待核对,guild_sqlite.c怪物备份SQL使用字面量%d且未格式化；database.c仅处理?参数；解散可能备份失败后继续删除；完整家族与上游持久化仍待核对,src/character_relations.c；src/guild_runtime.c；src/guild_sqlite.c；src/login_network.c；src/database.c；2026-11-11源码核查
-4.9,角色物品宠物,持有资源快照,角色技能物品随身银行宠物及装备字段对应,已有局部验收记录；完整范围待验收,合成角色含Crystal77且关联集合为空；真实角色技能物品宠物全量往返仍待验收,src/character_snapshot.c；src/character_bundle.c；src/character_items.c；src/character_pets.c；src/character_skills.c；逆向进度.md：历史验收证据；2026-11-11源码核查
+4.8,角色物品宠物,关系资料接口,通讯录个人资料及已实现家族成员职务元信息和协议接口；不据旧范围说明否认现有实现,已按约定范围实现；专项验收待完成,解散事务清成员关系并记待核对记录；上游重连只读回查，查不到保留记录且不补发；待核对或冲突的 ID 禁止复用。待验事务回滚、在线成员清理、旧快照回写和 ID 复用后的迟到回包,src/character_relations.c；src/guild_runtime.c；src/guild_sqlite.c；src/login_network.c；src/database.c；2026-11-11源码核查；2026-12-07 进度复核
+4.9,角色物品宠物,持有资源快照,角色技能物品随身银行宠物及装备字段对应,已有局部验收记录；完整范围待验收,历史 431 字段快照的关联集合为空；断线快照覆盖异步建族结果的问题已修复，见 6.6.2；真实技能、装备、银行物品及宠物保存重登仍待验收,src/character_snapshot.c；src/character_bundle.c；src/character_items.c；src/character_pets.c；src/character_skills.c；逆向进度.md：历史验收证据；2026-11-11源码核查；2026-12-07 进度复核
 4.10,角色物品宠物,行走与地图触发,行走队列坐标校验单步提交跟随骑宠和宠物移动；地图事件遇敌区域及计时效果,已有局部验收记录；完整范围待验收,pg 末尾空字段已兼容；其余移动和地图触发场景待验收,src/character_pool.c；src/character_area.c；src/login_network.c；src/world_service.c；逆向进度.md：历史验收证据；2026-11-11源码核查
 4.11,角色物品宠物,队伍与跟随,入队退队队长成员关系候选名单同步及跟随移动和传送,源码已有；专项验收待完成,入退队跟随及通知已有；五人边界断线退队队长切换和战斗期间限制待多客户端验收,src/character_pool.c；src/login_network.c；2026-11-11源码核查
 4.12,角色物品宠物,聊天与频道,附近私聊队伍家族频道及战斗聊天的已识别路由和过滤,源码已有；专项验收待完成,主分派和附近私聊队伍家族频道路由已有；屏蔽接收范围跨服上游和频道退出待验收,src/login_network.c；src/world_protocol.c；2026-11-11源码核查
 4.13,角色物品宠物,物品地面与使用,物品丢弃拾取地面归属及使用效果和消耗；与背包堆叠及装备同步衔接,源码已有；专项验收待完成,已接物品丢弃拾取使用及地面和背包过期；地图归属容量及失败顺序未运行验证；战斗道具归第五部分,src/character_items.c；src/character_pool.c；src/login_network.c；src/startup_runtime.c；2026-11-11源码核查
 4.14,角色物品宠物,非战斗技能执行,已识别配方生产采集鉴定修理刻印和骑乘技能的条件材料资源消耗及经验,源码已有；专项验收待完成,已接生产采集鉴定修理刻印骑乘及鉴定修理等级检查开关；逐类执行和消耗经验未验收；不宣称未知TECH已实现,src/character_pool.c；src/startup_runtime.c；2026-11-11源码核查
-4.15,角色物品宠物,第四部分验收,覆盖成长背包装备交易银行摆摊宠物及新增列明的行走队伍聊天非战斗技能,已有局部验收记录；完整范围待验收,历史基础快照和代表移动切图通过；背包交易银行摆摊宠物非战斗技能及完整关联资源重登仍待验收；本次未编译,src/character_pool.c；src/login_network.c；src/character_bundle.c；逆向进度.md：历史验收证据；2026-11-11源码核查
+4.15,角色物品宠物,第四部分验收,覆盖成长背包装备交易银行摆摊宠物及新增列明的行走队伍聊天非战斗技能,已有局部验收记录；完整范围待验收,历史基础快照和代表移动切图通过；背包、交易、银行、摆摊、宠物、非战斗技能及完整关联资源重登待验收,src/character_pool.c；src/login_network.c；src/character_bundle.c；逆向进度.md：历史验收证据；2026-11-11源码核查；2026-12-07 进度复核
 5.1.1,战斗技能,建立战斗,遇敌决斗参战观战和阵位资源建立,已有局部验收记录；完整范围待验收,决斗参战观战及创建失败恢复待验收,src/battle_entry.c；src/battle_runtime.c；src/startup_battle.c；src/login_network.c；逆向进度.md：历史验收证据；2026-11-11源码核查
 5.1.2,战斗技能,战斗入场,玩家宠物怪物及后续波次入场,已有局部验收记录；完整范围待验收,宠物入场与后续波次待单独验收,src/battle_entry.c；src/battle_roster.c；src/battle_enemy.c；src/startup_battle.c；逆向进度.md：历史验收证据；2026-11-11源码核查
 5.2.1,战斗技能,指令校验,攻击防御逃跑换位换装换宠物品技能和归属校验,已有局部验收记录；完整范围待验收,一场战斗不覆盖全部指令；宠物配对及换位当前源码已有；异常编号归属和所有指令组合待验收,src/battle_command.c；src/battle_submit.c；src/battle_position.c；src/login_network.c；逆向进度.md：历史验收证据；2026-11-11源码核查
-5.2.2,战斗技能,回合驱动,就绪超时排序执行与时钟同步,已有局部验收记录；完整范围待验收,历史单场战斗通过；怪物速度与动作状态已接线；超时多战斗及失败隔离未验收；异常传播见5.9,src/battle_turn.c；src/battle_runtime.c；src/battle_dispatch.c；src/startup_battle.c；逆向进度.md：历史验收证据；2026-11-11源码核查
+5.2.2,战斗技能,回合驱动,就绪超时排序执行与时钟同步,已有局部验收记录；完整范围待验收,历史单场战斗通过；怪物速度与动作状态已接线；超时和多战斗并发待验收；单场异常隔离见 5.9,src/battle_turn.c；src/battle_runtime.c；src/battle_dispatch.c；src/startup_battle.c；逆向进度.md：历史验收证据；2026-11-11源码核查；2026-12-07 进度复核
 5.3.1,战斗技能,怪物行动,AI选招双行动台词召唤和失败清理,源码已有；专项验收待完成,召唤失败及池耗尽待验收,src/battle_ai.c；src/battle_enemy.c；src/battle_talk.c；2026-11-11源码核查
 5.3.2,战斗技能,守护者,出场专用阵位行动状态参数和退场,源码已有；专项验收待完成,占用与状态参数待验收,src/battle_guild.c；src/battle_enemy.c；2026-11-11源码核查
 5.4.1,战斗技能,目标选择,单群体前后排可达性与补选,源码已有；专项验收待完成,逐战斗目标工作区已装配并编译；借用引用及实际目标选择待验收,src/battle_target.c；src/battle_position.c；2026-11-11源码核查
@@ -82,11 +82,11 @@
 5.5.3,战斗技能,技能资源经验,技能消耗熟练度和经验记录更新,源码已有；专项验收待完成,共享执行记录和时间关联待验收,src/battle_skill.c；src/battle_action.c；src/character_skills.c；2026-11-11源码核查
 5.5.4,战斗技能,特殊动作坐骑死亡,动作2508反伤骑乘分离及死亡收尾,源码已有；专项验收待完成,来源不明的旧版记账不猜测实现,src/battle_action.c；src/battle_death.c；src/battle_physical.c；2026-11-11源码核查
 5.6.1,战斗技能,胜负捕获,死亡逃跑捕获胜负与波次判定,已有局部验收记录；完整范围待验收,逃跑捕获及后续波次等边界待验收,src/battle_death.c；src/battle_capture.c；src/battle_exit.c；逆向进度.md：历史验收证据；2026-11-11源码核查
-5.6.2,战斗技能,奖励结算,经验掉落升级成长重算战报及奖励进度,已有局部验收记录；完整范围待验收,历史单场获得经验；当前源码含经验和成长失败恢复及偷窃处理；后续改动编译部署状态未复核；掉落升级宠物成长待验收,src/battle_settlement.c；src/battle_loot.c；src/character_growth.c；逆向进度.md：历史验收证据；2026-11-11源码核查
+5.6.2,战斗技能,奖励结算,经验掉落升级成长重算战报及奖励进度,已有局部验收记录；完整范围待验收,历史单场获得经验；源码含经验和成长失败恢复及偷窃处理；掉落、升级、宠物成长及异常时奖励是否重复待验收,src/battle_settlement.c；src/battle_loot.c；src/character_growth.c；逆向进度.md：历史验收证据；2026-11-11源码核查；2026-12-07 进度复核
 5.6.3,战斗技能,退场重试,逐阵位退场登出与返回续处理及资源回收,源码已有；专项验收待完成,逐阵位退场进度及宠物归属处理已有；当前版本重试断线回收与通知中断待验收；不能沿用旧记录认定当前部署状态,src/battle_exit.c；src/battle_runtime.c；src/battle_network.c；2026-11-11源码核查
 5.7,战斗技能,深层配置装配,完整行动上下文共享状态工作区回调及生命周期,源码已有；专项验收待完成,按战斗槽分配上下文并绑定执行数组已有；共享可变状态借用引用时钟回调及失败恢复仍需核对；单场通过不证明并行安全,src/startup_battle.c；src/game_resources.c；2026-11-11源码核查
 5.8,战斗技能,战斗验收,覆盖物理魔法状态治疗复活召唤结算退场失败恢复,已有局部验收记录；完整范围待验收,多段反击合击魔法状态治疗复活召唤掉落升级及退场失败恢复待验收,src/startup_battle.c；src/battle_runtime.c；src/battle_network.c；逆向进度.md：历史验收证据；2026-11-11源码核查
-5.9,战斗技能,单场异常隔离,单场战斗失败后的资源处理与对其他连接和服务主循环的影响,源码存在缺口；异常可传播至关服,poll_all任一战斗负返回会令network_step失败并进入startup_run关闭流程；需确定隔离恢复策略后实现；本次只记录不修复,src/battle_runtime.c:cg_battle_runtime_poll_all；src/login_network.c:login_network_step；src/game_service.c:service_step；src/startup_runtime.c:cg_startup_run
+5.9,战斗技能,单场异常隔离,单场战斗失败后的资源处理与对其他连接和服务主循环的影响,已按约定范围实现；专项验收待完成,轮询遇到单场失败后中止该场并继续处理其他场次；已接入持续退场失败后的槽位回收。待验两场并行、失败槽位再次开战及奖励不重复,src/battle_runtime.c:cg_battle_runtime_poll_all；src/login_network.c:login_network_step；src/game_service.c:service_step；src/startup_runtime.c:cg_startup_run；2026-12-07 进度复核
 6.1.1,NPC任务存档整合,入口定义接线,NPC类型定义房间表和事件目录来源,源码已有；专项验收待完成,不推定npctype存在独立运行时读取,src/npc_data.c；src/game_data.c；src/login_network.c；2026-11-11源码核查
 6.2.1,NPC任务存档整合,实体生成显示,代表实体地图登记编号区分批量分批生成,已有局部验收记录；完整范围待验收,历史启动创建4848个NPC；客户端显示各类型分批生成与回收未逐项验收,src/npc_data.c；src/character_pool.c；src/login_network.c；src/game_service.c；逆向进度.md：历史验收证据；2026-11-11源码核查
 6.2.2,NPC任务存档整合,对话回选,触发面向距离窗口对象序号按钮和分派,源码已有；专项验收待完成,客户端显示与回选待验收,src/login_network.c；src/world_protocol.c；src/character_pool.c；2026-11-11源码核查
@@ -104,9 +104,9 @@
 6.5.2,NPC任务存档整合,房屋出入实例,模板实例HouseWarp2事件出口及组3重登位置,源码已有；专项验收待完成,实际传送和位置恢复待验收,src/map_data.c；src/house_data.c；src/login_network.c；2026-11-11源码核查
 6.5.3,NPC任务存档整合,屋内对象保存,物品宠物收集保存恢复冻结成功释放失败保留,源码已有；专项验收待完成,到期迁移失败恢复待验收,src/character_pool.c；src/login_network.c；src/character_items.c；src/character_pets.c；2026-11-11源码核查
 6.6.1,NPC任务存档整合,完整快照整合,金币事件房屋位置矿区及屋内资源字段核对,已有局部验收记录；完整范围待验收,431字段含Crystal77已验证；关联集合为空；金币事件房屋矿区等真实场景仍待验收,src/character_snapshot.c；src/character_bundle.c；src/character_pool.c；逆向进度.md：历史验收证据；2026-11-11源码核查
-6.6.2,NPC任务存档整合,登出断线队列满,入队成功后移除对象失败保留快照可重试,已有局部验收记录；完整范围待验收,历史关服SAVE排空及关闭客户端自动解锁通过；完整持有资源保存断网队列满失败保留与重试待验收,src/login_network.c；src/login_worker.c；src/game_service.c；逆向进度.md：历史验收证据；2026-11-11源码核查
+6.6.2,NPC任务存档整合,登出断线队列满,入队成功后移除对象失败保留快照可重试,断线快照建族补正已部署；队列满场景待验收,历史关服 SAVE 排空及断线解锁已通过。待验队列满时生成断线快照，建族成功回调先于保存重新入队，重登后核对家族 ID、族长职务和成员序号；同时核对携带物品与宠物的保存结果,src/login_network.c；src/login_worker.c；src/game_service.c；逆向进度.md：历史验收证据；2026-11-11源码核查；2026-12-07 cg 全量编译并启动，确认监听 19032
 6.6.3,NPC任务存档整合,事务所有权锁,SAVE所有权解锁与快照写库同一保存点；检查点验证锁所有权且保留锁；失败回滚,已有局部验收记录；完整范围待验收,回滚及RELEASE提交和独立连接可见性通过；所有权失败及检查点失败重排与并发仍待验收,src/login_worker.c；src/character_sqlite.c；src/database.c；逆向进度.md：历史验收证据；2026-11-11源码核查
 6.6.4,NPC任务存档整合,异步重试顺序,失败任务重排过期选角解锁屏障同角色保存删除顺序,源码已有；专项验收待完成,多worker和故障恢复待验收,src/login_queue.c；src/login_worker.c；src/login_network.c；2026-11-11源码核查
 6.6.5,NPC任务存档整合,在线检查点保存,已识别传送链提交CHECKPOINT快照；验证所有权但不登出解锁；按角色排序执行,源码已有；专项验收待完成,传送检查点和重复提交标志已有；worker验证所有权且不解锁；失败重排及队列满待验收；未确认周期自动存档,src/login_network.c；src/login_worker.c；src/login_queue.c；2026-11-11源码核查
 6.6.6,NPC任务存档整合,MySQL存档兼容约束,使用现有表结构核对字符集转义字段映射快照替换事务及两张锁表,已有局部验收记录；完整范围待验收,21张InnoDB表；提交回滚认证迁移及关服SAVE通过；复杂保存删除并发未验收；服务不自动建表迁移,src/database.c；src/character_bundle.c；src/character_sqlite.c；逆向进度.md：历史验收证据；2026-11-11源码核查
-6.7,NPC任务存档整合,验收收口,编译当前源码并验收NPC商店任务房屋存档代表场景,已有局部验收记录；完整范围待验收,历史启动及基础存档不等于NPC商店任务房屋全验收；当前源码未在本次编译运行；逐场景收口,src/login_network.c；src/character_bundle.c；src/game_service.c；逆向进度.md：历史验收证据；2026-11-11源码核查
+6.7,NPC任务存档整合,验收收口,编译当前源码并验收NPC商店任务房屋存档代表场景,已有局部验收记录；完整范围待验收,用户已确认客户端登录并完成新手任务；新版启动创建 4848 个 NPC；商店、其他任务、房屋和真实角色存档仍待逐场景验收,src/login_network.c；src/character_bundle.c；src/game_service.c；逆向进度.md：历史验收证据；2026-11-11源码核查；2026-12-07 进度复核

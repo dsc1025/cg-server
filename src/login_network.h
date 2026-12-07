@@ -118,6 +118,9 @@ typedef struct {
     cg_character_bundle *loaded_character;
     cg_character_bundle *disconnect_bundle;
     int disconnect_cleanup_done;
+    int disconnect_created_guild;
+    int disconnect_guild_id;
+    int disconnect_leader_sequence;
     const cg_character_bundle *house_saved_bundle;
     cg_map_object house_saved_objects[25];
     size_t house_saved_count;

@@ -6045,7 +6045,13 @@ int cg_login_network_submit_save(cg_login_network *network, int slot, int32_t se
     memcpy(job.cdkey, connection->session.cdkey, sizeof(job.cdkey));
     job.selection.registration = character->state.integers[49];
     job.bundle = prepared;
+    if (prepared == connection->disconnect_bundle && connection->disconnect_created_guild) {
+        job.save_created_guild = 1;
+        job.guild_id = connection->disconnect_guild_id;
+        job.leader_sequence = connection->disconnect_leader_sequence;
+    }
     if (!cg_login_queue_submit(network->queue, &job)) return 0;
+    connection->disconnect_created_guild = 0;
     if (connection->house_saved_bundle != prepared) {
         connection->house_saved_bundle = NULL;
         connection->house_saved_count = 0;
@@ -13382,6 +13388,17 @@ static int login_network_step(cg_login_network *network, int draining)
         if (job.kind == CG_LOGIN_JOB_CREATE_GUILD) {
             const char *status = "creation failed";
             if (job.result) {
+                if (job.slot >= 0 && (size_t)job.slot < network->count) {
+                    cg_login_connection *connection = network->connections + job.slot;
+                    if (connection->session.closing && connection->session.phase == 1 &&
+                        connection->session.serial == job.serial &&
+                        connection->session.selection.registration == job.selection.registration &&
+                        strcmp(connection->session.cdkey, job.cdkey) == 0) {
+                        connection->disconnect_created_guild = 1;
+                        connection->disconnect_guild_id = job.guild_id;
+                        connection->disconnect_leader_sequence = job.new_guild->members[0].sequence;
+                    }
+                }
                 cg_guild *guild = cg_guild_register_created(network->guilds, job.new_guild);
                 if (guild == NULL) {
                     status = "created in database; online registration failed";
