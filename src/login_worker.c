@@ -178,6 +178,9 @@ int cg_login_worker_step(cg_login_worker *worker, cg_login_queue *queue)
             else if (job.trial != 8)
                 job.result = CG_LOGIN_AUTH_VERSION_ERROR;
         }
+        if (getenv("CG_LOGIN_TRACE"))
+            fprintf(stderr, "[login] auth worker slot=%d serial=%d account_result=%d result=%d\n",
+                    job.slot, job.serial, result, job.result);
     } else if (job.kind == CG_LOGIN_JOB_LIST) {
         int count = 0;
 

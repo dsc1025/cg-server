@@ -2225,6 +2225,7 @@ int cg_login_network_accept(cg_login_network *network, int listener, int no_dela
     if (network == NULL || network->connections == NULL) return -1;
     socket_fd = cg_network_accept(listener, no_delay, ip);
     if (socket_fd < 0) return socket_fd;
+    if (getenv("CG_LOGIN_TRACE")) fprintf(stderr, "[login] accepted ip=%s fd=%d\n", ip, socket_fd);
     if (network->accept_more < 1) {
         close(socket_fd);
         return -1;

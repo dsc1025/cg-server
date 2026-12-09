@@ -1,6 +1,8 @@
 #include "login_service.h"
 
 #include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <sys/time.h>
 
 static int send_reply(int slot, int auth, const cg_login_reply *reply,
@@ -33,7 +35,10 @@ int cg_login_service_receive_with_upstream(cg_login_session *session, int slot, 
     size_t length;
 
     if (session == NULL || ip == NULL || queue == NULL || emit == NULL || slot < 0) return 0;
+    int trace_auth = getenv("CG_LOGIN_TRACE") && packet && strncmp(packet, "JFVf", 4) == 0;
     result = cg_login_protocol_receive(session, packet, &reply);
+    if (trace_auth) fprintf(stderr, "[login] auth packet slot=%d serial=%d parsed=%d\n",
+                            slot, session->serial, (int)result);
     if (result == CG_LOGIN_PACKET_CLIENT_TIMING) {
         struct timeval received;
 
@@ -105,6 +110,7 @@ int cg_login_service_receive_with_upstream(cg_login_session *session, int slot, 
     if (job.kind == CG_LOGIN_JOB_AUTH) {
         static const char failed[] = "hPUd failed authorization\\Srequired\\n \n";
 
+        if (trace_auth) fprintf(stderr, "[login] auth queue full slot=%d serial=%d\n", slot, job.serial);
         return emit(context, slot, failed, sizeof(failed) - 1);
     }
     return 1;
@@ -163,7 +169,10 @@ int cg_login_service_complete(cg_login_session *session, int slot, const cg_logi
     }
     if (job->kind == CG_LOGIN_JOB_AUTH) {
         if (!cg_login_session_auth_complete(session, job->serial, job->result, -1, &reply)) return 0;
-        return send_reply(slot, 1, &reply, emit, context);
+        int emitted = send_reply(slot, 1, &reply, emit, context);
+        if (getenv("CG_LOGIN_TRACE")) fprintf(stderr, "[login] auth reply slot=%d serial=%d code=%d queued=%d\n",
+                                              slot, job->serial, reply.code, emitted);
+        return emitted;
     }
     if (job->kind == CG_LOGIN_JOB_LIST) {
         if (!cg_login_session_list_complete(session, slot, job->slot, job->serial,
