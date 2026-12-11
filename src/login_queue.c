@@ -213,6 +213,21 @@ int cg_login_queue_take(cg_login_queue *queue, cg_login_job *job, size_t *ticket
     return 1;
 }
 
+int cg_login_queue_return_unstarted(cg_login_queue *queue, size_t ticket)
+{
+    if (pthread_mutex_lock(&queue->mutex) != 0) return 0;
+    if (ticket >= queue->capacity || queue->states[ticket] != 2) {
+        pthread_mutex_unlock(&queue->mutex);
+        return 0;
+    }
+    queue->pending_head = (queue->pending_head + queue->capacity - 1) % queue->capacity;
+    queue->pending[queue->pending_head] = ticket;
+    ++queue->pending_count;
+    queue->states[ticket] = 1;
+    pthread_mutex_unlock(&queue->mutex);
+    return 1;
+}
+
 int cg_login_queue_complete(cg_login_queue *queue, size_t ticket, const cg_login_job *job)
 {
     if (queue == NULL || queue->jobs == NULL || job == NULL || ticket >= queue->capacity) return 0;

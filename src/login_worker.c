@@ -155,8 +155,9 @@ int cg_login_worker_step(cg_login_worker *worker, cg_login_queue *queue)
     int result;
 
     if (worker == NULL || worker->database == NULL || queue == NULL) return -1;
-    if (cg_database_ensure_connected(worker->database) != CG_DATABASE_OK) return 0;
     if (!cg_login_queue_take(queue, &job, &ticket)) return 0;
+    if (cg_database_prepare_job(worker->database) != CG_DATABASE_OK)
+        return cg_login_queue_return_unstarted(queue, ticket) ? 0 : -1;
     job.cdkey[sizeof(job.cdkey) - 1] = '\0';
     job.password[sizeof(job.password) - 1] = '\0';
     job.client_info[sizeof(job.client_info) - 1] = '\0';

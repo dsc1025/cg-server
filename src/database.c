@@ -1,3 +1,5 @@
+#define _POSIX_C_SOURCE 200809L
+
 #include "database.h"
 
 #include <mysql.h>
@@ -10,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #if defined(MARIADB_BASE_VERSION) || MYSQL_VERSION_ID < 80000
 typedef my_bool database_mysql_bool;
@@ -26,6 +29,7 @@ struct cg_database {
     char *name;
     char *charset;
     unsigned port;
+    time_t last_job_started;
     int changes;
     int transaction;
     int savepoint_transaction;
@@ -215,15 +219,39 @@ int cg_database_is_mysql(const cg_database *database)
     return database != NULL && database->sqlite == NULL;
 }
 
+static void discard_mysql_connection(cg_database *database)
+{
+    mysql_close(database->mysql);
+    database->mysql = NULL;
+    clear_savepoints(database, 0);
+    database->transaction = 0;
+    database->savepoint_transaction = 0;
+    database->changes = 0;
+}
+
+int cg_database_prepare_job(cg_database *database)
+{
+    struct timespec now;
+    const int idle_probe_seconds = 60;
+
+    if (database == NULL) return CG_DATABASE_ERROR;
+    if (database->sqlite != NULL) return CG_DATABASE_OK;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) now.tv_sec = 0;
+    if (database->mysql != NULL &&
+        (database->last_job_started == 0 || now.tv_sec == 0 ||
+         now.tv_sec - database->last_job_started >= idle_probe_seconds) &&
+        mysql_ping(database->mysql) != 0) {
+        discard_mysql_connection(database);
+    }
+    database->last_job_started = now.tv_sec;
+    return cg_database_ensure_connected(database);
+}
+
 void cg_database_rollback_mysql_save(cg_database *database)
 {
     if (!cg_database_is_mysql(database)) return;
     if (cg_database_exec(database, "ROLLBACK") != CG_DATABASE_OK && database->mysql != NULL) {
-        mysql_close(database->mysql);
-        database->mysql = NULL;
-        clear_savepoints(database, 0);
-        database->transaction = 0;
-        database->savepoint_transaction = 0;
+        discard_mysql_connection(database);
     }
     database->changes = 0;
 }

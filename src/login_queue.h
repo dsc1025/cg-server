@@ -86,6 +86,7 @@ int cg_login_queue_idle(cg_login_queue *queue);
 /* A successful CREATE_GUILD submission transfers ownership of new_guild. */
 int cg_login_queue_submit(cg_login_queue *queue, const cg_login_job *job);
 int cg_login_queue_take(cg_login_queue *queue, cg_login_job *job, size_t *ticket);
+int cg_login_queue_return_unstarted(cg_login_queue *queue, size_t ticket);
 int cg_login_queue_complete(cg_login_queue *queue, size_t ticket, const cg_login_job *job);
 int cg_login_queue_collect(cg_login_queue *queue, cg_login_job *job);
 enum {
