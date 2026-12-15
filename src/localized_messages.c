@@ -4,6 +4,7 @@
 
 #include <errno.h>
 #include <iconv.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -11,12 +12,12 @@ struct cg_localized_messages {
     char *texts[8192];
 };
 
-static cg_map_result copy_message(const yaml_node_t *value, iconv_t converter, char **out)
+static cg_map_result copy_message(const char *text, size_t length, iconv_t converter, char **out)
 {
     size_t capacity;
     size_t used = 0;
-    size_t remaining = value->data.scalar.length;
-    char *input = (char *)value->data.scalar.value;
+    size_t remaining = length;
+    char *input = (char *)text;
     char *copy;
     int flushing = 0;
 
@@ -87,22 +88,37 @@ static cg_map_result load_messages(const char *path, const char *encoding, int s
     if (out == NULL) return CG_MAP_INVALID_ARGUMENT;
     messages = calloc(1, sizeof(*messages));
     if (messages == NULL) return CG_MAP_NO_MEMORY;
-    for (i = 0; i < sizeof(default_messages) / sizeof(default_messages[0]); ++i) {
-        size_t length = strlen(default_messages[i].text);
-        char *copy = malloc(length + 1);
-
-        if (copy == NULL) {
+    if (startup) {
+        converter = iconv_open("UTF-8", "CP950");
+        if (converter == (iconv_t)-1) {
             cg_localized_messages_free(messages);
-            return CG_MAP_NO_MEMORY;
+            return CG_MAP_IO_ERROR;
         }
-        memcpy(copy, default_messages[i].text, length + 1);
+    }
+    for (i = 0; i < sizeof(default_messages) / sizeof(default_messages[0]); ++i) {
+        char *copy;
+
+        result = copy_message(default_messages[i].text, strlen(default_messages[i].text), converter, &copy);
+        if (startup && result == CG_MAP_INVALID_FORMAT) continue;
+        if (result != CG_MAP_OK) {
+            if (converter != (iconv_t)-1) iconv_close(converter);
+            cg_localized_messages_free(messages);
+            return result;
+        }
         messages->texts[default_messages[i].id] = copy;
+    }
+    if (converter != (iconv_t)-1) {
+        iconv_close(converter);
+        converter = (iconv_t)-1;
     }
     if (path == NULL) {
         *out = messages;
         return CG_MAP_OK;
     }
-    result = cg_yaml_load(path, encoding, &document);
+    result = cg_yaml_load(path, startup ? NULL : encoding, &document);
+    if (startup && result == CG_MAP_INVALID_FORMAT && encoding != NULL) {
+        result = cg_yaml_load(path, encoding, &document);
+    }
     if (result != CG_MAP_OK) {
         if (startup) {
             *out = messages;
@@ -116,8 +132,8 @@ static cg_map_result load_messages(const char *path, const char *encoding, int s
         result = CG_MAP_INVALID_FORMAT;
         goto failed;
     }
-    if (startup || encoding != NULL) {
-        converter = iconv_open(startup ? "CP950" : encoding, "UTF-8");
+    if (!startup && encoding != NULL) {
+        converter = iconv_open(encoding, "UTF-8");
         if (converter == (iconv_t)-1) {
             result = errno == ENOMEM ? CG_MAP_NO_MEMORY : CG_MAP_INVALID_ARGUMENT;
             goto failed;
@@ -135,7 +151,7 @@ static cg_map_result load_messages(const char *path, const char *encoding, int s
                 result = CG_MAP_INVALID_FORMAT;
                 goto failed;
             }
-            result = copy_message(value, converter, &copy);
+            result = copy_message((const char *)value->data.scalar.value, value->data.scalar.length, converter, &copy);
             if (startup && result == CG_MAP_INVALID_FORMAT) continue;
             if (result != CG_MAP_OK) goto failed;
             free(messages->texts[id]);
@@ -177,14 +193,20 @@ const char *cg_localized_message_get(const cg_localized_messages *messages, int 
     return text == NULL ? "" : text;
 }
 
+static pthread_once_t defaults_once = PTHREAD_ONCE_INIT;
+static cg_localized_messages *utf8_defaults;
+
+static void initialize_defaults(void)
+{
+    load_messages(NULL, NULL, 1, &utf8_defaults);
+}
+
 const char *cg_localized_message_find(const cg_localized_messages *messages, int id)
 {
-    size_t i;
-
     if (id < 0 || id >= 8192) return NULL;
-    if (messages != NULL) return messages->texts[id];
-    for (i = 0; i < sizeof(default_messages) / sizeof(default_messages[0]); ++i) {
-        if (default_messages[i].id == id) return default_messages[i].text;
+    if (messages == NULL) {
+        if (pthread_once(&defaults_once, initialize_defaults) != 0) return NULL;
+        messages = utf8_defaults;
     }
-    return NULL;
+    return messages == NULL ? NULL : messages->texts[id];
 }

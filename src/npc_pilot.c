@@ -1,4 +1,5 @@
 #include "npc_pilot.h"
+#include "utf8.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -23,9 +24,9 @@ static void read_field(const char *argument, int index, int32_t *out)
     comma = memchr(argument, ',', length);
     if (comma != NULL) length = (size_t)(comma - argument);
     while (copied < length && copied < sizeof(token) - 1) {
-        size_t width = (unsigned char)argument[copied] >= 0x80 ? 2 : 1;
+        size_t width = cg_utf8_width(argument[copied]);
 
-        if (width > length - copied || width > sizeof(token) - 1 - copied) break;
+        if (width == 0 || width > length - copied || width > sizeof(token) - 1 - copied) break;
         copied += width;
     }
     memcpy(token, argument, copied);

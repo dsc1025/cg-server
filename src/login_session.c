@@ -1,4 +1,5 @@
 #include "login_session.h"
+#include "utf8.h"
 
 #include <stddef.h>
 #include <string.h>
@@ -17,9 +18,9 @@ static void copy_text(char *output, size_t capacity, const char *text, size_t le
     size_t position = 0;
 
     while (position < length && position < capacity - 1) {
-        size_t width = (unsigned char)text[position] >= 0x80 ? 2 : 1;
+        size_t width = cg_utf8_width(text[position]);
 
-        if (width > length - position || width > capacity - 1 - position) break;
+        if (width == 0 || width > length - position || width > capacity - 1 - position) break;
         position += width;
     }
     memcpy(output, text, position);

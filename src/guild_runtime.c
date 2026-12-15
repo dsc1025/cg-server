@@ -1,4 +1,5 @@
 #include "guild_runtime.h"
+#include "utf8.h"
 
 #include <limits.h>
 #include <stdio.h>
@@ -32,9 +33,9 @@ static void copy_text(char *output, size_t capacity, const unsigned char *text, 
 
     if (text == NULL) length = 0;
     while (used < length && text[used] != '\0' && used < capacity - 1) {
-        size_t width = text[used] >= 0x80 ? 2 : 1;
+        size_t width = cg_utf8_width(text[used]);
 
-        if (width > length - used || width > capacity - used - 1) break;
+        if (width == 0 || width > length - used || width > capacity - used - 1) break;
         used += width;
     }
     if (used != 0) memcpy(output, text, used);
@@ -436,10 +437,7 @@ static void unescape_text(char *text)
     while (text[input] != '\0') {
         unsigned char value = (unsigned char)text[input++];
 
-        if (value >= 0x80 && text[input] != '\0') {
-            text[used++] = (char)value;
-            text[used++] = text[input++];
-        } else if (value == '\\') {
+        if (value == '\\') {
             value = (unsigned char)text[input];
             if (value == '\0') break;
             ++input;

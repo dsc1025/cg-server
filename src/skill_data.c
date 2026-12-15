@@ -1,4 +1,5 @@
 #include "skill_data.h"
+#include "utf8.h"
 #include "resource_text.h"
 
 #include <limits.h>
@@ -21,9 +22,9 @@ static void copy_name(unsigned char name[64], const char *text)
     size_t position = 0;
 
     while (position < length && position < 63) {
-        size_t width = (unsigned char)text[position] >= 0x80 ? 2 : 1;
+        size_t width = cg_utf8_width(text[position]);
 
-        if (width > length - position || width > 63 - position) break;
+        if (width == 0 || width > length - position || width > 63 - position) break;
         position += width;
     }
     memcpy(name, text, position);
@@ -33,7 +34,7 @@ static void copy_name(unsigned char name[64], const char *text)
 cg_map_result cg_skill_load(const char *path, size_t job_capacity, cg_skill_table **out)
 {
     char line[256];
-    char converted[sizeof(line)];
+    char converted[sizeof(line) * 2];
     cg_skill_record pending;
     cg_skill_table *table;
     cg_map_result result;

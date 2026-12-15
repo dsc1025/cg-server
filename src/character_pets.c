@@ -1,4 +1,5 @@
 #include "character_pets.h"
+#include "utf8.h"
 
 #include <limits.h>
 #include <stdlib.h>
@@ -16,9 +17,9 @@ static void copy_text(char *output, size_t capacity, const unsigned char *value,
 
     if (value == NULL) length = 0;
     while (used < length && value[used] != '\0' && used < capacity - 1) {
-        size_t width = value[used] >= 0x80 ? 2 : 1;
+        size_t width = cg_utf8_width(value[used]);
 
-        if (width > length - used || width > capacity - used - 1) break;
+        if (width == 0 || width > length - used || width > capacity - used - 1) break;
         used += width;
     }
     if (used != 0) memcpy(output, value, used);
@@ -1279,11 +1280,7 @@ static int pet_backup_escape(const char text[32], char output[64])
         char escaped = value == '\n' ? 'n' : value == ',' ? 'c' :
                         value == '|' ? 'z' : value == '\\' ? 'y' : '\0';
 
-        if (value >= 0x80) {
-            if (text[i + 1] == '\0') return 0;
-            output[used++] = text[i++];
-            output[used++] = text[i];
-        } else if (escaped != '\0') {
+        if (escaped != '\0') {
             output[used++] = '\\';
             output[used++] = escaped;
         } else output[used++] = (char)value;
@@ -1300,11 +1297,7 @@ static void pet_backup_unescape(char *text)
     while (text[read] != '\0') {
         unsigned char value = (unsigned char)text[read++];
 
-        if (value >= 0x80) {
-            text[used++] = (char)value;
-            if (text[read] == '\0') break;
-            text[used++] = text[read++];
-        } else if (value == '\\') {
+        if (value == '\\') {
             char escaped = text[read];
 
             if (escaped == '\0') break;

@@ -1,4 +1,5 @@
 #include "ship_data.h"
+#include "utf8.h"
 #include "resource_text.h"
 
 #include <stdio.h>
@@ -15,9 +16,9 @@ static void copy_field(char *destination, size_t capacity, const char *text, int
         return;
     }
     while (position < length && position < capacity - 1) {
-        size_t width = (unsigned char)text[position] >= 0x80 ? 2 : 1;
+        size_t width = cg_utf8_width(text[position]);
 
-        if (width > length - position || width > capacity - 1 - position) break;
+        if (width == 0 || width > length - position || width > capacity - 1 - position) break;
         position += width;
     }
     memcpy(destination, text, position);
@@ -56,7 +57,7 @@ cg_map_result cg_ship_load(const char *path, cg_ship_table **out)
 {
     char line[256];
     cg_ship_table *table;
-    char converted[sizeof(line)];
+    char converted[sizeof(line) * 2];
     size_t capacity = 0;
     cg_map_result result;
     iconv_t converter;

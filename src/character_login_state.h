@@ -44,7 +44,7 @@ typedef struct {
 
 int cg_character_login_has_recipe(const cg_character_login_state *state, int recipe_id);
 int cg_character_login_learn_recipe(cg_character_login_state *state, int recipe_id);
-int cg_character_login_set_own_title(cg_character_login_state *state, const char *text, const char *encoding);
+int cg_character_login_set_own_title(cg_character_login_state *state, const char *text);
 void cg_character_login_clear_guild(cg_character_login_state *state);
 int cg_character_login_state_read(const cg_character_snapshot *snapshot,
                                     cg_character_login_state *state);

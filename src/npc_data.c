@@ -1,4 +1,5 @@
 #include "npc_data.h"
+#include "utf8.h"
 #include "resource_text.h"
 
 #include <limits.h>
@@ -77,9 +78,9 @@ static void copy_field(unsigned char *out, size_t capacity, const char *text, in
         size_t position = 0;
 
         while (position < length && position < capacity - 1) {
-            size_t width = (unsigned char)text[position] >= 0x80 ? 2 : 1;
+            size_t width = cg_utf8_width(text[position]);
 
-            if (width > length - position || width > capacity - 1 - position) break;
+            if (width == 0 || width > length - position || width > capacity - 1 - position) break;
             position += width;
         }
         length = position;
@@ -105,7 +106,7 @@ static cg_map_result read_records(FILE *file, iconv_t converter, cg_npc_table *t
                                     cg_encounter_dungeon_lookup lookup, void *context)
 {
     char line[65536];
-    char converted[sizeof(line)];
+    char converted[sizeof(line) * 2];
     unsigned char value[16384];
 
     while (fgets(line, sizeof(line), file) != NULL) {

@@ -1,4 +1,5 @@
 #include "profile_data.h"
+#include "utf8.h"
 #include "resource_text.h"
 
 #include <stdio.h>
@@ -13,9 +14,9 @@ static void copy_text(char *out, const char *text, int delimited)
         size_t position = 0;
 
         while (position < length) {
-            size_t width = (unsigned char)text[position] >= 0x80 ? 2 : 1;
+            size_t width = cg_utf8_width(text[position]);
 
-            if (width > length - position) break;
+            if (width == 0 || width > length - position) break;
             position += width;
         }
         length = position;
@@ -29,7 +30,7 @@ cg_map_result cg_profile_load(const char *path, int version, cg_profile_table **
     char line[256];
     cg_profile_record pending = {0};
     cg_profile_table *table;
-    char converted[sizeof(line)];
+    char converted[sizeof(line) * 2];
     size_t capacity = 0;
     cg_map_result result;
     iconv_t converter;

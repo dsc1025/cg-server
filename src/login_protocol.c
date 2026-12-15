@@ -278,11 +278,7 @@ static int encode_database_record(const char *key, char *encoded, size_t capacit
     while (input < key_length) {
         unsigned char value = (unsigned char)key[input++];
 
-        if (value >= 0x80) {
-            if (input == key_length) return 0;
-            record[used++] = (char)value;
-            record[used++] = key[input++];
-        } else if (value == '\n' || value == ',' || value == '|' || value == '\\') {
+        if (value == '\n' || value == ',' || value == '|' || value == '\\') {
             record[used++] = '\\';
             record[used++] = value == '\n' ? 'n' : value == ',' ? 'c' : value == '|' ? 'z' : 'y';
         } else record[used++] = (char)value;
@@ -330,11 +326,7 @@ int cg_login_protocol_gold_update(const char *cdkey, int32_t registration, int32
     while (record[position] != '\0') {
         unsigned char value = (unsigned char)record[position++];
 
-        if (value >= 0x80) {
-            if (record[position] == '\0') return 0;
-            escaped[used++] = (char)value;
-            escaped[used++] = record[position++];
-        } else if (value == '\n' || value == ',' || value == '|' || value == '\\') {
+        if (value == '\n' || value == ',' || value == '|' || value == '\\') {
             escaped[used++] = '\\';
             escaped[used++] = value == '\n' ? 'n' : value == ',' ? 'c' : value == '|' ? 'z' : 'y';
         } else escaped[used++] = (char)value;
@@ -433,11 +425,7 @@ int cg_login_protocol_guild_title(const cg_guild *guild, int title, int32_t serv
     while (record[input] != '\0') {
         unsigned char value = (unsigned char)record[input++];
 
-        if (value >= 0x80) {
-            if (record[input] == '\0') return 0;
-            escaped[used++] = (char)value;
-            escaped[used++] = record[input++];
-        } else if (value == '\n' || value == ',' || value == '|' || value == '\\') {
+        if (value == '\n' || value == ',' || value == '|' || value == '\\') {
             escaped[used++] = '\\';
             escaped[used++] = value == '\n' ? 'n' : value == ',' ? 'c' : value == '|' ? 'z' : 'y';
         } else escaped[used++] = (char)value;
@@ -518,11 +506,7 @@ static int guild_info_record(const cg_guild *guild, int32_t server_number, int o
     while (record[input] != '\0') {
         unsigned char value = (unsigned char)record[input++];
 
-        if (value >= 0x80) {
-            if (record[input] == '\0') return 0;
-            escaped[used++] = (char)value;
-            escaped[used++] = record[input++];
-        } else if (value == '\n' || value == ',' || value == '|' || value == '\\') {
+        if (value == '\n' || value == ',' || value == '|' || value == '\\') {
             escaped[used++] = '\\';
             escaped[used++] = value == '\n' ? 'n' : value == ',' ? 'c' : value == '|' ? 'z' : 'y';
         } else escaped[used++] = (char)value;
@@ -630,11 +614,7 @@ static int guild_member_event(const cg_guild *guild, const cg_guild_member *memb
                 while (texts[field][input] != '\0') {
                     unsigned char value = (unsigned char)texts[field][input++];
 
-                    if (value >= 0x80) {
-                        if (texts[field][input] == '\0') return 0;
-                        changes[offset++] = (char)value;
-                        changes[offset++] = texts[field][input++];
-                    } else if (value == '\n' || value == ',' || value == '|' || value == '\\') {
+                    if (value == '\n' || value == ',' || value == '|' || value == '\\') {
                         changes[offset++] = '\\';
                         changes[offset++] = value == '\n' ? 'n' : value == ',' ? 'c' : value == '|' ? 'z' : 'y';
                     } else changes[offset++] = (char)value;
@@ -653,11 +633,7 @@ static int guild_member_event(const cg_guild *guild, const cg_guild_member *memb
     while (record[position] != '\0') {
         unsigned char value = (unsigned char)record[position++];
 
-        if (value >= 0x80) {
-            if (record[position] == '\0') return 0;
-            escaped[used++] = (char)value;
-            escaped[used++] = record[position++];
-        } else if (value == '\n' || value == ',' || value == '|' || value == '\\') {
+        if (value == '\n' || value == ',' || value == '|' || value == '\\') {
             escaped[used++] = '\\';
             escaped[used++] = value == '\n' ? 'n' : value == ',' ? 'c' : value == '|' ? 'z' : 'y';
         } else escaped[used++] = (char)value;

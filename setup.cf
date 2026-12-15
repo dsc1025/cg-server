@@ -20,7 +20,7 @@ dbpassword=root
 ############################# DB database name  数据库库名
 dbdatabasename=cgmsv
 ############################# DB charset  数据库字符集
-dbcharset=gbk
+dbcharset=utf8mb4
 
 ############################# mail server IP or domain name  邮件服务器ip
 mlserv=127.0.0.1
@@ -344,7 +344,6 @@ dbport=3306
 dbusername=root
 dbpassword=1127
 dbdatabasename=cg_verify_utf8mb4_20261110
-dbcharset=big5
 topdir=.
 
 port=19032

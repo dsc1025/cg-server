@@ -1,4 +1,5 @@
 #include "character_sqlite.h"
+#include "utf8.h"
 
 #include "database.h"
 #include <stdio.h>
@@ -410,9 +411,9 @@ int cg_character_sqlite_delete(cg_database *database, const char *cdkey, int reg
 
             if (text == NULL) length = 0;
             while (position < length && position < 31 && text[position] != '\0') {
-                size_t width = text[position] >= 0x80 ? 2 : 1;
+                size_t width = cg_utf8_width(text[position]);
 
-                if (width > length - position || width > 31 - position) break;
+                if (width == 0 || width > length - position || width > 31 - position) break;
                 position += width;
             }
             if (position != 0) memcpy(name, text, position);

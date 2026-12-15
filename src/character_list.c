@@ -8,20 +8,26 @@ int cg_character_list_format(const cg_character_list_entry *entry,
                                 char *output, size_t capacity)
 {
     char record[1024];
+    size_t job_length;
     int length;
 
     if (entry == NULL || entry->name == NULL || entry->job_name == NULL ||
         output == NULL || capacity == 0) return 0;
+    job_length = strlen(entry->job_name);
+    if (job_length > 62) {
+        job_length = 62;
+        while (job_length != 0 && ((unsigned char)entry->job_name[job_length] & 0xc0) == 0x80) --job_length;
+    }
     length = snprintf(record, sizeof(record),
-        "%s|%d\\z%d\\z%d\\z%d\\z%d\\z%d\\z%d\\z%d\\z%d\\z%d\\z%d\\z%d\\z%d\\z%s\\z%d\\z%.62s\\z%d\\z%d\\z%d|",
+        "%s|%d\\z%d\\z%d\\z%d\\z%d\\z%d\\z%d\\z%d\\z%d\\z%d\\z%d\\z%d\\z%d\\z%s\\z%d\\z%.*s\\z%d\\z%d\\z%d|",
         entry->name, entry->data_place, entry->face_image, entry->level,
         entry->vital / 100, entry->strength / 100, entry->toughness / 100,
         entry->quickness / 100, entry->magic / 100,
         entry->earth, entry->water, entry->fire, entry->wind, entry->login_count,
-        entry->name, entry->registration, entry->job_name,
+        entry->name, entry->registration, (int)job_length, entry->job_name,
         entry->renewal, entry->base_image, entry->guild_title);
     if (length < 0) return 0;
-    if ((size_t)length >= sizeof(record)) length = (int)sizeof(record) - 1;
+    if ((size_t)length >= sizeof(record)) return 0;
     if ((size_t)length >= capacity) return 0;
     memcpy(output, record, (size_t)length + 1);
     return 1;
@@ -43,7 +49,7 @@ int cg_character_list_build(const cg_character_list_entry *entries, size_t count
 
         if (!cg_character_list_format(entries + i, record, sizeof(record))) return 0;
         length = strlen(record);
-        if (length > remaining) length = remaining;
+        if (length > remaining) return 0;
         memcpy(list + used, record, length);
         used += length;
         list[used] = '\0';

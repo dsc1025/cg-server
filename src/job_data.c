@@ -1,4 +1,5 @@
 #include "job_data.h"
+#include "utf8.h"
 #include "resource_text.h"
 
 #include <limits.h>
@@ -14,9 +15,9 @@ static void copy_name(unsigned char name[64], const char *text)
     size_t position = 0;
 
     while (position < length && position < 63) {
-        size_t width = (unsigned char)text[position] >= 0x80 ? 2 : 1;
+        size_t width = cg_utf8_width(text[position]);
 
-        if (width > length - position || width > 63 - position) break;
+        if (width == 0 || width > length - position || width > 63 - position) break;
         position += width;
     }
     memcpy(name, text, position);
@@ -26,7 +27,7 @@ static void copy_name(unsigned char name[64], const char *text)
 cg_map_result cg_job_load(const char *path, cg_job_table **out)
 {
     char line[JOB_LINE_CAPACITY];
-    char converted[sizeof(line)];
+    char converted[sizeof(line) * 2];
     cg_job_record pending = {{{0}}, {0}};
     cg_job_table *table;
     cg_map_result result;
@@ -52,7 +53,7 @@ cg_map_result cg_job_load(const char *path, cg_job_table **out)
         char *names[2];
 
         ++line_number;
-        if (converter != (iconv_t)-1 && line_number == 1 &&
+        if (line_number == 1 &&
             strncmp(field, "\357\273\277", 3) == 0) field += 3;
         if (*field == '#' || *field == '\n') continue;
         if (converter != (iconv_t)-1 &&

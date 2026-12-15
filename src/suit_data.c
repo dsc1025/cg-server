@@ -1,4 +1,5 @@
 #include "suit_data.h"
+#include "utf8.h"
 
 #include <limits.h>
 #include <stdio.h>
@@ -15,9 +16,9 @@ static void copy_text(char *out, size_t size, const char *text, size_t length, i
         return;
     }
     while (position < length && position < size - 1) {
-        size_t width = (unsigned char)text[position] >= 0x80 ? 2 : 1;
+        size_t width = cg_utf8_width(text[position]);
 
-        if (width > length - position || width > size - 1 - position) break;
+        if (width == 0 || width > length - position || width > size - 1 - position) break;
         position += width;
     }
     memcpy(out, text, position);

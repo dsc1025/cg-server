@@ -1,4 +1,5 @@
 #include "character_skills.h"
+#include "utf8.h"
 
 #include <stdlib.h>
 #include <stdio.h>
@@ -921,9 +922,9 @@ int cg_character_recipe_parse(const char *argument, cg_character_recipe_request 
         int32_t value;
 
         while (copied < length) {
-            size_t width = (unsigned char)start[copied] >= 0x80 ? 2 : 1;
+            size_t width = cg_utf8_width(start[copied]);
 
-            if (width > length - copied || width > sizeof(token) - 1 - copied) break;
+            if (width == 0 || width > length - copied || width > sizeof(token) - 1 - copied) break;
             memcpy(token + copied, start + copied, width);
             copied += width;
         }

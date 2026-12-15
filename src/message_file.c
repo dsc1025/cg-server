@@ -1,4 +1,5 @@
 #include "message_file.h"
+#include "utf8.h"
 #include "resource_text.h"
 
 #include <limits.h>
@@ -11,9 +12,9 @@ static size_t delimited_length(const char *text, size_t length)
     size_t position = 0;
 
     while (position < length) {
-        size_t width = (unsigned char)text[position] >= 0x80 ? 2 : 1;
+        size_t width = cg_utf8_width(text[position]);
 
-        if (width > length - position) break;
+        if (width == 0 || width > length - position) break;
         position += width;
     }
     return position;
@@ -22,7 +23,7 @@ static size_t delimited_length(const char *text, size_t length)
 cg_map_result cg_message_file_load(const char *path, cg_message_file **out)
 {
     char line[2048];
-    char converted[sizeof(line)];
+    char converted[sizeof(line) * 2];
     size_t capacity = 0;
     cg_map_result result;
     iconv_t converter;

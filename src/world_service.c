@@ -1,4 +1,5 @@
 #include "world_service.h"
+#include "utf8.h"
 #include "world_protocol.h"
 #include "protocol_fields.h"
 
@@ -408,9 +409,9 @@ static int append_entered_object(void *context, const cg_map_object *object)
         size_t remaining = 98304 - entered->used;
 
         while (copied < length + 1) {
-            size_t width = (unsigned char)record[copied] >= 0x80 ? 2 : 1;
+            size_t width = cg_utf8_width(record[copied]);
 
-            if (width >= remaining - copied) break;
+            if (width == 0 || width >= remaining - copied) break;
             memcpy(entered->payload + entered->used + copied, record + copied, width);
             copied += width;
         }

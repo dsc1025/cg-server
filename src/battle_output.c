@@ -1,4 +1,5 @@
 #include "battle_output.h"
+#include "utf8.h"
 #include "protocol_fields.h"
 
 #include <stdarg.h>
@@ -14,10 +15,7 @@ int cg_battle_output_encode_name(const char *name, char escaped[65])
     if (name == NULL || escaped == NULL || strlen(name) > 32) return 0;
     while (name[input] != '\0') {
         value = (unsigned char)name[input++];
-        if (value >= 0x80) {
-            escaped[used++] = (char)value;
-            if (name[input] != '\0') escaped[used++] = name[input++];
-        } else if (value == '\n' || value == ',' || value == '|' || value == '\\') {
+        if (value == '\n' || value == ',' || value == '|' || value == '\\') {
             escaped[used++] = '\\';
             escaped[used++] = value == '\n' ? 'n' : value == ',' ? 'c' : value == '|' ? 'z' : 'y';
         } else escaped[used++] = (char)value;
@@ -54,9 +52,9 @@ int cg_battle_output_append_reward_fragment(cg_battle_output *output, const char
         copied = length;
     } else {
         while (copied < available) {
-            size_t width = (unsigned char)text[copied] >= 0x80 ? 2 : 1;
+            size_t width = cg_utf8_width(text[copied]);
 
-            if (width > available - copied) break;
+            if (width == 0 || width > available - copied) break;
             copied += width;
         }
     }

@@ -1,4 +1,5 @@
 #include "character_creation.h"
+#include "utf8.h"
 
 #include <stddef.h>
 #include <stdlib.h>
@@ -49,6 +50,10 @@ int cg_character_creation_read(const char *name, const int32_t fields[12],
         *message = "0 length name\n";
         return 0;
     }
+    if (!cg_utf8_valid(name)) {
+        *message = "Invalid UTF-8 charname\n";
+        return 0;
+    }
     if (length > 31) {
         *message = "Too long charname\n";
         return 0;
@@ -56,14 +61,11 @@ int cg_character_creation_read(const char *name, const int32_t fields[12],
     while (position < length) {
         unsigned char value = (unsigned char)name[position];
 
-        if (value >= 128) position += 2;
-        else {
-            if (value == '\\' || value == '|') {
-                *message = "inside delimiter\n";
-                return 0;
-            }
-            ++position;
+        if (value == '\\' || value == '|') {
+            *message = "inside delimiter\n";
+            return 0;
         }
+        ++position;
     }
     for (i = 0; i < sizeof(images) / sizeof(images[0]); ++i) {
         if (images[i] == fields[1]) break;

@@ -1,4 +1,5 @@
 #include "dungeon_config.h"
+#include "utf8.h"
 #include "resource_text.h"
 
 #include <limits.h>
@@ -201,7 +202,7 @@ cg_map_result cg_dungeon_config_load(const char *path, const cg_map_tiles *tiles
                                      cg_dungeon_config_table **out)
 {
     char line[1024];
-    char converted[sizeof(line)];
+    char converted[sizeof(line) * 2];
     cg_dungeon_config pending = {0};
     cg_dungeon_config_table *table;
     size_t capacity = 0;
@@ -249,14 +250,10 @@ cg_map_result cg_dungeon_config_load(const char *path, const cg_map_tiles *tiles
 
                 if (next != NULL || length >= sizeof(pending.text[i])) {
                     while (pos < length && pos < sizeof(pending.text[i]) - 1) {
-                        if ((unsigned char)field[pos] >= 0x80) {
-                            if (pos + 1 >= length || pos + 1 >= sizeof(pending.text[i]) - 1) {
-                                break;
-                            }
-                            pos += 2;
-                        } else {
-                            ++pos;
-                        }
+                        size_t width = cg_utf8_width((unsigned char)field[pos]);
+
+                        if (width == 0 || width > length - pos || width >= sizeof(pending.text[i]) - pos) break;
+                        pos += width;
                     }
                     length = pos;
                 }
@@ -594,13 +591,9 @@ int cg_dungeon_runtime_register(cg_dungeon_runtime_entry *entries, size_t count,
     value.active = 1;
     value.fields[6] = 0;
     while (length < sizeof(value.text) - 1 && value.text[length] != '\0') {
-        size_t width = (unsigned char)value.text[length] >= 0x80 ? 2 : 1;
+        size_t width = cg_utf8_width(value.text[length]);
 
-        if (width > sizeof(value.text) - 1 - length) break;
-        if (width == 2 && value.text[length + 1] == '\0') {
-            ++length;
-            break;
-        }
+        if (width == 0 || width > sizeof(value.text) - 1 - length) break;
         length += width;
     }
     value.text[length] = '\0';

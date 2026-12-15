@@ -1,4 +1,5 @@
 #include "title_name.h"
+#include "utf8.h"
 #include "resource_text.h"
 
 #include <limits.h>
@@ -16,9 +17,9 @@ static void copy_name(unsigned char name[32], const char *text, int delimited)
         return;
     }
     while (position < length && position < 31) {
-        size_t width = (unsigned char)text[position] >= 0x80 ? 2 : 1;
+        size_t width = cg_utf8_width(text[position]);
 
-        if (width > length - position || width > 31 - position) break;
+        if (width == 0 || width > length - position || width > 31 - position) break;
         position += width;
     }
     memcpy(name, text, position);
@@ -28,7 +29,7 @@ static void copy_name(unsigned char name[32], const char *text, int delimited)
 cg_map_result cg_title_names_load(const char *path, cg_title_names **out)
 {
     char line[1024];
-    char converted[sizeof(line)];
+    char converted[sizeof(line) * 2];
     cg_title_names *table;
     size_t capacity = 0;
     cg_map_result result;

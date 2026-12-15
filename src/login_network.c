@@ -3,6 +3,8 @@
 #endif
 
 #include "login_network.h"
+#include "utf8.h"
+#include "resource_text.h"
 #include "battle_runtime.h"
 #include "battle_equipment.h"
 #include "battle_exit.h"
@@ -12604,7 +12606,7 @@ static int receive_own_title(cg_login_network *network, int slot, char *packet)
         return 0;
     }
     free(parts);
-    cg_character_login_set_own_title(&character->state, text, "CP950");
+    cg_character_login_set_own_title(&character->state, text);
     free(text);
     if (network->world != NULL && !broadcast_entry_object(network, character)) success = 0;
     if (!cg_login_network_send_status_mask(network, slot, 0x40000000, status)) success = 0;
@@ -13679,6 +13681,7 @@ static int login_network_step(cg_login_network *network, int draining)
             if ((int)slot == network->upstream_slot) {
                 handled = cg_login_network_upstream_receive(network, (int)slot, packet);
             } else {
+                if (!cg_utf8_valid(packet)) goto disconnected;
                 handled = receive_client_report(network, (int)slot, packet);
                 if (handled < 0) handled = receive_client_clock(network, (int)slot, packet, wall_time);
                 if (handled < 0) handled = receive_logout(network, (int)slot, packet);
@@ -15931,10 +15934,7 @@ static int apply_addressbook_reply(cg_login_network *network, const char *status
     while (key[input] != '\0') {
         unsigned char c = (unsigned char)key[input++];
 
-        if (c >= 0x80 && key[input] != '\0') {
-            decoded[used++] = (char)c;
-            decoded[used++] = key[input++];
-        } else if (c == '\\' && key[input] != '\0') {
+        if (c == '\\' && key[input] != '\0') {
             c = (unsigned char)key[input++];
             if (c == 'n') decoded[used++] = '\n';
             else if (c == 'c') decoded[used++] = ',';
@@ -15979,9 +15979,9 @@ static int apply_addressbook_reply(cg_login_network *network, const char *status
                 if (size >= sizeof(entry->own_title)) {
                     size = 0;
                     while (size < sizeof(entry->own_title) - 1) {
-                        size_t width = (unsigned char)values[2][size] >= 0x80 ? 2 : 1;
+                        size_t width = cg_utf8_next(values[2] + size);
 
-                        if (width > sizeof(entry->own_title) - 1 - size) break;
+                        if (width == 0 || width > sizeof(entry->own_title) - 1 - size) break;
                         size += width;
                     }
                 }
@@ -16626,10 +16626,7 @@ static void profile_mail_unescape(char *text)
     while (text[input] != '\0') {
         unsigned char value = (unsigned char)text[input++];
 
-        if (value >= 0x80 && text[input] != '\0') {
-            text[used++] = (char)value;
-            text[used++] = text[input++];
-        } else if (value == '\\') {
+        if (value == '\\') {
             value = (unsigned char)text[input];
             if (value == '\0') break;
             ++input;
@@ -16654,7 +16651,6 @@ static int apply_guild_info(cg_login_network *network, cg_guild *guild, char *re
     for (i = 1; i < 4; ++i) {
         char *separator = fields[i - 1];
         while (*separator != '\0' && *separator != '|') {
-            if ((unsigned char)*separator >= 0x80 && separator[1] != '\0') ++separator;
             ++separator;
         }
         if (*separator == '\0') return 0;
@@ -16934,9 +16930,9 @@ static int apply_guild_master(cg_login_network *network, cg_guild *guild, char *
     fields[2][-1] = '\0';
     fields[3][-1] = '\0';
     while (fields[1][size] != '\0' && size < sizeof(guild->cdkey) - 1) {
-        size_t width = (unsigned char)fields[1][size] >= 0x80 && fields[1][size + 1] != '\0' ? 2 : 1;
+        size_t width = cg_utf8_next(fields[1] + size);
 
-        if (width > sizeof(guild->cdkey) - 1 - size) break;
+        if (width == 0 || width > sizeof(guild->cdkey) - 1 - size) break;
         size += width;
     }
     memcpy(guild->cdkey, fields[1], size);
@@ -17526,11 +17522,7 @@ static int guild_mail_sender(const cg_character_runtime *owner, int32_t guild_id
         char escape = value == '\n' ? 'n' : value == ',' ? 'c' :
                         value == '|' ? 'z' : value == '\\' ? 'y' : '\0';
 
-        if (value >= 0x80) {
-            if (text[input] == '\0' || used > 253) return 0;
-            output[used++] = (char)value;
-            output[used++] = text[input++];
-        } else if (escape != '\0') {
+        if (escape != '\0') {
             if (used > 253) return 0;
             output[used++] = '\\';
             output[used++] = escape;
@@ -18876,9 +18868,9 @@ static int receive_profile_mail(cg_login_network *network, int slot, char *packe
     if (name_length >= sizeof(name)) {
         name_length = 0;
         while (name_length < sizeof(name) - 1) {
-            size_t width = (unsigned char)fields[1][name_length] >= 0x80 ? 2 : 1;
+            size_t width = cg_utf8_next(fields[1] + name_length);
 
-            if (width > sizeof(name) - 1 - name_length) break;
+            if (width == 0 || width > sizeof(name) - 1 - name_length) break;
             name_length += width;
         }
     }
@@ -23011,8 +23003,7 @@ static int npc_event_condition(char *text, char *original, const char *chat,
         while (*separator != '\0') {
             if (!quoted && (*separator == '&' || *separator == '|')) break;
             if (*separator == '"') quoted = !quoted;
-            if (((unsigned char)*separator >= 0x80 && separator[1] != '\0') ||
-                (quoted && *separator == '\\' && (separator[1] == '"' || separator[1] == '\\'))) {
+            if (quoted && *separator == '\\' && (separator[1] == '"' || separator[1] == '\\')) {
                 separator += 2;
             } else ++separator;
         }
@@ -23428,8 +23419,9 @@ static int npc_event_expand_message(cg_login_network *network, int slot, const c
         size_t width = 1;
         size_t advance = 1;
 
-        if ((unsigned char)*text >= 0x80 && text[1] != '\0') {
-            width = advance = 2;
+        if ((unsigned char)*text >= 0x80) {
+            width = advance = cg_utf8_next(text);
+            if (width == 0) return 0;
         } else if (text[0] == '@' && (text[1] == 'n' || text[1] == 'N')) {
             source = owner->state.name;
             width = strlen(source);
@@ -25906,7 +25898,8 @@ static int npc_event_run(cg_login_network *network, int slot, cg_character_runti
     int number = connection->character_number;
     char path[1024];
     char line[1024];
-    char original[1024];
+    char original[sizeof(line)];
+    iconv_t converter = (iconv_t)-1;
     char jump_label[sizeof(line)] = {0};
     size_t jump_label_length = 0;
     unsigned rewinds_left = 64;
@@ -25986,14 +25979,20 @@ static int npc_event_run(cg_login_network *network, int slot, cg_character_runti
         int quoted = 0;
 
         if (strchr(line, '\n') == NULL && !feof(file)) goto done;
+        if (line[0] == '#') continue;
+        if (!cg_utf8_valid(line)) {
+            if (converter == (iconv_t)-1) converter = iconv_open("UTF-8", "GBK");
+            if (converter == (iconv_t)-1 ||
+                !cg_resource_text_convert(converter, line, original, sizeof(original))) goto done;
+            memcpy(line, original, strlen(original) + 1);
+        }
         while (*read != '\0' && (*read != '#' || quoted)) {
             unsigned char c = (unsigned char)*read++;
 
             if (c == '\r' || c == '\n') break;
             if (!quoted && (c == ' ' || c == '\t')) continue;
             if (c == '"') quoted = !quoted;
-            if ((c >= 0x80 && *read != '\0') ||
-                (quoted && c == '\\' && (*read == '"' || *read == '\\'))) {
+            if (quoted && c == '\\' && (*read == '"' || *read == '\\')) {
                 original[write - line] = (char)c;
                 *write++ = (char)c;
                 original[write - line] = *read;
@@ -26549,6 +26548,7 @@ static int npc_event_run(cg_login_network *network, int slot, cg_character_runti
         } else goto done;
     }
 done:
+    if (converter != (iconv_t)-1) iconv_close(converter);
     fclose(file);
     return result;
 }
@@ -27183,9 +27183,9 @@ static int chat_private(cg_login_network *network, int slot, cg_character_runtim
     ++token;
     token_length = strcspn(token, " ");
     while (used < token_length) {
-        size_t width = (unsigned char)token[used] >= 0x80 ? 2 : 1;
+        size_t width = cg_utf8_width(token[used]);
 
-        if (width > sizeof(name) - used - 1 || width > token_length - used) break;
+        if (width == 0 || width > sizeof(name) - used - 1 || width > token_length - used) break;
         memcpy(name + used, token + used, width);
         used += width;
     }

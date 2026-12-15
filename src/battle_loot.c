@@ -1,4 +1,5 @@
 #include "battle_loot.h"
+#include "utf8.h"
 
 #include <limits.h>
 #include <stdio.h>
@@ -366,9 +367,12 @@ static void escape_reward_item(const char *source, char output[256])
         char escape = '\0';
 
         if (byte >= 0x80) {
-            if (*source == '\0' || used >= 254) break;
-            output[used++] = (char)byte;
-            output[used++] = *source++;
+            size_t width = cg_utf8_next(source - 1);
+
+            if (width == 0 || width > 255 - used) break;
+            memcpy(output + used, source - 1, width);
+            used += width;
+            source += width - 1;
             continue;
         }
         switch (byte) {

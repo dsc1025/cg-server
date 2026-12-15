@@ -1,7 +1,6 @@
 #include "character_login_state.h"
+#include "utf8.h"
 
-#include <errno.h>
-#include <iconv.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -12,108 +11,19 @@ static void copy_text(char output[32], const unsigned char *value, size_t length
 
     if (value == NULL) length = 0;
     while (position < length && value[position] != '\0' && position < 31) {
-        size_t width = value[position] >= 0x80 ? 2 : 1;
+        size_t width = cg_utf8_width(value[position]);
 
-        if (width > length - position || width > 31 - position) break;
+        if (width == 0 || width > length - position || width > 31 - position) break;
         position += width;
     }
     if (position != 0) memcpy(output, value, position);
     output[position] = '\0';
 }
 
-static int convert_own_title(const char *text, const char *to, const char *from, int utf8_input, char **out)
+int cg_character_login_set_own_title(cg_character_login_state *state, const char *text)
 {
-    iconv_t converter;
-    char *buffer;
-    char *input = (char *)text;
-    size_t remaining = strlen(text);
-    size_t capacity = remaining + 1;
-    size_t used = 0;
-    int flushing = 0;
-
-    if (capacity == 0) return 0;
-    buffer = malloc(capacity);
-    if (buffer == NULL) return 0;
-    converter = iconv_open(to, from);
-    if (converter == (iconv_t)-1) {
-        if (errno == ENOMEM) {
-            free(buffer);
-            return 0;
-        }
-        buffer[0] = '\0';
-        *out = buffer;
-        return 1;
-    }
-    for (;;) {
-        char *output = buffer + used;
-        size_t available = capacity - used - 1;
-        size_t result = iconv(converter, flushing ? NULL : &input,
-                                flushing ? NULL : &remaining, &output, &available);
-
-        used = capacity - available - 1;
-        if (result != (size_t)-1) {
-            if (flushing) break;
-            flushing = 1;
-        } else if (errno == E2BIG || (errno == EILSEQ && available == 0)) {
-            char *grown;
-
-            if (capacity > SIZE_MAX / 2) goto failed;
-            grown = realloc(buffer, capacity * 2);
-            if (grown == NULL) goto failed;
-            buffer = grown;
-            capacity *= 2;
-        } else if (errno == EILSEQ && !flushing && remaining != 0) {
-            size_t skip = 1;
-
-            if (utf8_input) {
-                unsigned char first = (unsigned char)*input;
-
-                if (first >= 0xc2 && first <= 0xdf) skip = 2;
-                else if (first >= 0xe0 && first <= 0xef) skip = 3;
-                else if (first >= 0xf0 && first <= 0xf4) skip = 4;
-            }
-            if (skip > remaining) {
-                used = 0;
-                break;
-            }
-            input += skip;
-            remaining -= skip;
-            buffer[used++] = '*';
-        } else {
-            if (errno == ENOMEM) goto failed;
-            used = 0;
-            break;
-        }
-    }
-    iconv_close(converter);
-    buffer[used] = '\0';
-    *out = buffer;
-    return 1;
-
-failed:
-    iconv_close(converter);
-    free(buffer);
-    return 0;
-}
-
-int cg_character_login_set_own_title(cg_character_login_state *state, const char *text, const char *encoding)
-{
-    char *utf8;
-    char *converted;
-
     if (state == NULL || state->integers[0] != 1 || text == NULL || (state->data_flags & 1u) != 0) return 0;
-    if (encoding == NULL || encoding[0] == '\0') {
-        encoding = getenv("GMSVLC");
-        if (encoding == NULL || encoding[0] == '\0') encoding = "GBK";
-    }
-    if (!convert_own_title(text, "UTF-8", encoding, 0, &utf8)) return 0;
-    if (!convert_own_title(utf8, encoding, "UTF-8", 1, &converted)) {
-        free(utf8);
-        return 0;
-    }
-    free(utf8);
-    copy_text(state->own_title, (const unsigned char *)converted, strlen(converted));
-    free(converted);
+    copy_text(state->own_title, (const unsigned char *)text, strlen(text));
     return 1;
 }
 
@@ -564,6 +474,15 @@ int cg_character_login_state_write(const cg_character_login_state *state,
         } else if (i < 266) {
             value = (const unsigned char *)texts[i - 263];
             length = text_lengths[i - 263];
+            if (retained->values[i] != NULL && retained->lengths[i] >= 32) {
+                char original[32];
+
+                copy_text(original, retained->values[i], retained->lengths[i]);
+                if (strcmp(original, texts[i - 263]) == 0) {
+                    value = retained->values[i];
+                    length = retained->lengths[i];
+                }
+            }
         } else {
             value = retained->values[i];
             length = retained->lengths[i];

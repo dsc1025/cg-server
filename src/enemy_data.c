@@ -1,4 +1,5 @@
 #include "enemy_data.h"
+#include "utf8.h"
 #include "resource_text.h"
 #include "yaml_data.h"
 
@@ -14,9 +15,9 @@ static void copy_text(char *out, size_t size, const char *value, int delimited)
         size_t position = 0;
 
         while (position < length && position < size - 1) {
-            size_t width = (unsigned char)value[position] >= 0x80 ? 2 : 1;
+            size_t width = cg_utf8_width(value[position]);
 
-            if (width > length - position || width > size - 1 - position) break;
+            if (width == 0 || width > length - position || width > size - 1 - position) break;
             position += width;
         }
         length = position;
@@ -75,7 +76,7 @@ static void reset_base(cg_enemy_base *base)
 cg_map_result cg_enemy_base_load(const char *path, cg_enemy_base_table **out)
 {
     char line[256];
-    char converted[sizeof(line)];
+    char converted[sizeof(line) * 2];
     cg_enemy_base pending;
     cg_enemy_base_table *table;
     cg_map_result result;
@@ -244,7 +245,8 @@ cg_map_result cg_enemy_load(const char *path, const cg_enemy_base_table *bases,
     cg_enemy_table *table;
     size_t capacity = 0;
     cg_map_result result;
-    int utf8;
+    iconv_t converter;
+    char converted[sizeof(line) * 2];
     FILE *file;
 
     if (path == NULL || bases == NULL || out == NULL) {
@@ -254,13 +256,15 @@ cg_map_result cg_enemy_load(const char *path, const cg_enemy_base_table *bases,
     if (file == NULL) {
         return CG_MAP_IO_ERROR;
     }
-    result = cg_resource_text_detect_utf8(file, &utf8);
+    result = cg_resource_text_open(file, &converter);
     if (result != CG_MAP_OK) {
+        if (converter != (iconv_t)-1) iconv_close(converter);
         fclose(file);
         return result;
     }
     table = calloc(1, sizeof(*table));
     if (table == NULL) {
+        if (converter != (iconv_t)-1) iconv_close(converter);
         fclose(file);
         return CG_MAP_NO_MEMORY;
     }
@@ -273,10 +277,17 @@ cg_map_result cg_enemy_load(const char *path, const cg_enemy_base_table *bases,
             continue;
         }
         memset(&enemy, 0, sizeof(enemy));
-        field = prepare_line(line);
+        if (converter != (iconv_t)-1 &&
+            !cg_resource_text_convert(converter, line, converted, sizeof(converted))) {
+            if (converter != (iconv_t)-1) iconv_close(converter);
+            fclose(file);
+            cg_enemy_free(table);
+            return CG_MAP_INVALID_FORMAT;
+        }
+        field = prepare_line(converter == (iconv_t)-1 ? line : converted);
         for (i = 0; i < 48 && field != NULL; ++i) {
             char *next = next_field(field);
-            if (i == 0 && utf8) {
+            if (i == 0) {
                 copy_instance_label(enemy.names[i], sizeof(enemy.names[i]), field);
             } else if (i < 2) {
                 copy_text(enemy.names[i], sizeof(enemy.names[i]), field, next != NULL);
@@ -303,6 +314,7 @@ cg_map_result cg_enemy_load(const char *path, const cg_enemy_base_table *bases,
         if (table->count == capacity) {
             void *entries = table->entries;
             if (!grow(&entries, &capacity, sizeof(*table->entries))) {
+                if (converter != (iconv_t)-1) iconv_close(converter);
                 fclose(file);
                 cg_enemy_free(table);
                 return CG_MAP_NO_MEMORY;
@@ -312,10 +324,12 @@ cg_map_result cg_enemy_load(const char *path, const cg_enemy_base_table *bases,
         table->entries[table->count++] = enemy;
     }
     if (ferror(file)) {
+        if (converter != (iconv_t)-1) iconv_close(converter);
         fclose(file);
         cg_enemy_free(table);
         return CG_MAP_IO_ERROR;
     }
+    if (converter != (iconv_t)-1) iconv_close(converter);
     fclose(file);
     *out = table;
     return CG_MAP_OK;

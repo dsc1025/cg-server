@@ -66,11 +66,7 @@ static int string_convert(const char *text, char *output, size_t capacity,
             size_t count = 1;
 
             bytes[0] = c;
-            if (c >= 0x80) {
-                if (input == length) return 0;
-                bytes[1] = (unsigned char)text[input++];
-                count = 2;
-            } else if (decode) {
+            if (decode) {
                 if (c == '\\' && input < length) {
                     c = (unsigned char)text[input++];
                     if (c == 'S') bytes[0] = ' ';

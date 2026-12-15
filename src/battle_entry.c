@@ -1325,11 +1325,7 @@ int cg_battle_entry_riding_snapshot_flags(const cg_battle_riding_separation_resu
     name = pet->pet.strings[1][0] != '\0' ? pet->pet.strings[1] : pet->pet.strings[0];
     while (input < sizeof(pet->pet.strings[0]) && name[input] != '\0') {
         value = (unsigned char)name[input++];
-        if (value >= 0x80) {
-            if (input == sizeof(pet->pet.strings[0]) || name[input] == '\0') break;
-            escaped[used++] = (char)value;
-            escaped[used++] = name[input++];
-        } else if (value == '\n' || value == ',' || value == '|' || value == '\\') {
+        if (value == '\n' || value == ',' || value == '|' || value == '\\') {
             escaped[used++] = '\\';
             escaped[used++] = value == '\n' ? 'n' : value == ',' ? 'c' : value == '|' ? 'z' : 'y';
         } else escaped[used++] = (char)value;

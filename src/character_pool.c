@@ -1,4 +1,5 @@
 #include "character_pool.h"
+#include "utf8.h"
 #include "character_images.h"
 #include "npc_warp.h"
 
@@ -1837,10 +1838,9 @@ static int spawn_npc_kind(cg_character_pool *pool, const cg_npc_record *definiti
     entry->state.integers[7] = entry->state.integers[0] == 29 ?
                                 definition->fields[17] & 7 : definition->fields[17];
     while (definition->name[name_length] != '\0') {
-        size_t width = definition->name[name_length] >= 0x80 ? 2 : 1;
+        size_t width = cg_utf8_width(definition->name[name_length]);
 
-        if (name_length + width >= sizeof(entry->state.name) ||
-            (width == 2 && definition->name[name_length + 1] == '\0')) break;
+        if (width == 0 || name_length + width >= sizeof(entry->state.name)) break;
         name_length += width;
     }
     memcpy(entry->state.name, definition->name, name_length);
@@ -3039,9 +3039,9 @@ int cg_character_pool_set_walk_commands(cg_character_pool *pool, int number, con
         return 1;
     }
     while (used < length) {
-        size_t width = (unsigned char)commands[used] >= 0x80 ? 2 : 1;
+        size_t width = cg_utf8_width(commands[used]);
 
-        if (width >= sizeof(pending) - used) break;
+        if (width == 0 || width > length - used || width >= sizeof(pending) - used) break;
         memcpy(pending + used, commands + used, width);
         used += width;
     }
@@ -6600,7 +6600,7 @@ static int backpack_sort_group(const cg_character_item *item)
     if (f[0] >= 16000 && f[0] <= 16002) return 3 + f[0] - 16000;
     if (f[53] == 1) return 6;
     if (f[0] >= 18310 && f[0] <= 18313) return 8 + f[0] - 18310;
-    if (strncmp(item->strings[1], "\xc4\xa7\xca\xaf", 4) == 0) return 12;
+    if (strncmp(item->strings[1], "\xe9\xad\x94\xe7\x9f\xb3", 6) == 0) return 12;
     return 7;
 }
 
@@ -10862,9 +10862,9 @@ int cg_character_pool_queue_pet_mail(cg_character_pool *pool, int number,
         size_t position = 0;
 
         while (position < sizeof(message->text) - 1) {
-            size_t width = (unsigned char)text[position] >= 0x80 ? 2 : 1;
+            size_t width = cg_utf8_width(text[position]);
 
-            if (width > sizeof(message->text) - 1 - position) break;
+            if (width == 0 || width > sizeof(message->text) - 1 - position) break;
             position += width;
         }
         length = position;
@@ -12077,11 +12077,7 @@ static int pet_mail_record_name(const char name[32], char output[64])
         char escaped = value == '\n' ? 'n' : value == ',' ? 'c' :
                         value == '|' ? 'z' : value == '\\' ? 'y' : '\0';
 
-        if (value >= 0x80) {
-            if (name[i + 1] == '\0') return 0;
-            output[used++] = name[i++];
-            output[used++] = name[i];
-        } else if (escaped != '\0') {
+        if (escaped != '\0') {
             output[used++] = '\\';
             output[used++] = escaped;
         } else output[used++] = (char)value;
@@ -12098,11 +12094,7 @@ static void pet_mail_record_unescape(char *text)
     while (text[read] != '\0') {
         unsigned char value = (unsigned char)text[read++];
 
-        if (value >= 0x80) {
-            text[used++] = (char)value;
-            if (text[read] == '\0') break;
-            text[used++] = text[read++];
-        } else if (value == '\\') {
+        if (value == '\\') {
             char escaped = text[read];
 
             if (escaped == '\0') break;
@@ -12660,9 +12652,9 @@ static void profile_copy_text(char *output, size_t capacity, const char *text)
         return;
     }
     while (used < size) {
-        size_t width = (unsigned char)text[used] >= 0x80 ? 2 : 1;
+        size_t width = cg_utf8_width(text[used]);
 
-        if (width > capacity - used - 1) break;
+        if (width == 0 || width > size - used || width > capacity - used - 1) break;
         memcpy(output + used, text + used, width);
         used += width;
     }

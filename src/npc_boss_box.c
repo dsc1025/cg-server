@@ -1,4 +1,5 @@
 #include "npc_boss_box.h"
+#include "utf8.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -8,9 +9,9 @@ static void copy_token(char *out, size_t capacity, const char *text, size_t leng
     size_t copied = 0;
 
     while (copied < length && copied < capacity - 1) {
-        size_t width = (unsigned char)text[copied] >= 0x80 ? 2 : 1;
+        size_t width = cg_utf8_width(text[copied]);
 
-        if (width > length - copied || width > capacity - 1 - copied) break;
+        if (width == 0 || width > length - copied || width > capacity - 1 - copied) break;
         copied += width;
     }
     memcpy(out, text, copied);

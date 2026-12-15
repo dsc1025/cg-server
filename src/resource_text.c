@@ -12,18 +12,18 @@ int cg_resource_text_convert(iconv_t converter, char *input, char *output, size_
     return 1;
 }
 
-cg_map_result cg_resource_text_detect_utf8(FILE *file, int *utf8)
+static cg_map_result check_encoding(FILE *file, const char *encoding, int *valid)
 {
     char line[65536];
-    char checked[sizeof(line)];
-    iconv_t validator = iconv_open("UTF-8", "UTF-8");
+    char checked[sizeof(line) * 2];
+    iconv_t validator = iconv_open("UTF-8", encoding);
 
     if (validator == (iconv_t)-1) return CG_MAP_IO_ERROR;
-    *utf8 = 1;
+    *valid = 1;
     while (fgets(line, sizeof(line), file) != NULL) {
         if (line[0] == '#') continue;
         if (!cg_resource_text_convert(validator, line, checked, sizeof(checked))) {
-            *utf8 = 0;
+            *valid = 0;
             break;
         }
     }
@@ -34,12 +34,14 @@ cg_map_result cg_resource_text_detect_utf8(FILE *file, int *utf8)
 
 cg_map_result cg_resource_text_open(FILE *file, iconv_t *converter)
 {
-    int utf8;
+    int valid;
     cg_map_result result;
 
     *converter = (iconv_t)-1;
-    result = cg_resource_text_detect_utf8(file, &utf8);
-    if (result != CG_MAP_OK || !utf8) return result;
-    *converter = iconv_open("CP950", "UTF-8");
+    result = check_encoding(file, "UTF-8", &valid);
+    if (result != CG_MAP_OK || valid) return result;
+    result = check_encoding(file, "CP950", &valid);
+    if (result != CG_MAP_OK) return result;
+    *converter = iconv_open("UTF-8", valid ? "CP950" : "GBK");
     return *converter == (iconv_t)-1 ? CG_MAP_IO_ERROR : CG_MAP_OK;
 }

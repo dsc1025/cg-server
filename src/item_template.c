@@ -1,4 +1,5 @@
 #include "item_template.h"
+#include "utf8.h"
 #include "resource_text.h"
 
 #include <ctype.h>
@@ -132,9 +133,9 @@ static void copy_text(char out[32], const char *value, int delimited)
         size_t position = 0;
 
         while (position < length && position < 31) {
-            size_t width = (unsigned char)value[position] >= 0x80 ? 2 : 1;
+            size_t width = cg_utf8_width(value[position]);
 
-            if (width > length - position || width > 31 - position) break;
+            if (width == 0 || width > length - position || width > 31 - position) break;
             position += width;
         }
         length = position;
@@ -215,7 +216,7 @@ static int parse_template(char *line, cg_item_template *item, int *raw_id)
 cg_map_result cg_item_template_load(const char *path, cg_item_template_table **out)
 {
     char line[512];
-    char converted[sizeof(line)];
+    char converted[sizeof(line) * 2];
     size_t capacity = 0;
     int max_id = 0;
     int scanned = 0;

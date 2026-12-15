@@ -1,4 +1,5 @@
 #include "tech_data.h"
+#include "utf8.h"
 #include "resource_text.h"
 
 #include <limits.h>
@@ -126,9 +127,9 @@ static void copy_text(unsigned char text[256], const char *field)
     size_t position = 0;
 
     while (position < length && position < 255) {
-        size_t width = (unsigned char)field[position] >= 0x80 ? 2 : 1;
+        size_t width = cg_utf8_width(field[position]);
 
-        if (width > length - position || width > 255 - position) break;
+        if (width == 0 || width > length - position || width > 255 - position) break;
         position += width;
     }
     memcpy(text, field, position);
@@ -169,7 +170,7 @@ cg_map_result cg_tech_load(const char *path, const cg_skill_table *skills,
     char line[256];
     cg_tech_record pending;
     cg_tech_table *table;
-    char converted[sizeof(line)];
+    char converted[sizeof(line) * 2];
     size_t capacity = 0;
     cg_map_result result;
     iconv_t converter;

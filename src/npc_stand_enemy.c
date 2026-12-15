@@ -1,4 +1,5 @@
 #include "npc_stand_enemy.h"
+#include "utf8.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -40,9 +41,9 @@ static int32_t option_number(const char *text, size_t length)
     long long value;
 
     while (copied < length && copied < sizeof(token) - 1) {
-        size_t width = (unsigned char)text[copied] >= 0x80 ? 2 : 1;
+        size_t width = cg_utf8_width(text[copied]);
 
-        if (width > length - copied || width > sizeof(token) - 1 - copied) break;
+        if (width == 0 || width > length - copied || width > sizeof(token) - 1 - copied) break;
         copied += width;
     }
     memcpy(token, text, copied);

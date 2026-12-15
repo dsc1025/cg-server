@@ -1,4 +1,5 @@
 #include "character_pets.h"
+#include "utf8.h"
 
 #include <string.h>
 
@@ -12,9 +13,9 @@ static void copy_text(char *output, size_t capacity, const char *source, size_t 
     size_t position = 0;
 
     while (position < size && source[position] != '\0' && position < capacity - 1) {
-        size_t width = (unsigned char)source[position] >= 128 ? 2 : 1;
+        size_t width = cg_utf8_width(source[position]);
 
-        if (width > size - position || width > capacity - position - 1) break;
+        if (width == 0 || width > size - position || width > capacity - position - 1) break;
         position += width;
     }
     if (position != 0) memcpy(output, source, position);

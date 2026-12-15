@@ -1,4 +1,5 @@
 #include "npc_warp.h"
+#include "utf8.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -10,9 +11,9 @@ static int32_t token_number(const char *start, size_t length)
     long long number;
 
     while (copied < length && copied < sizeof(text) - 1) {
-        size_t width = (unsigned char)start[copied] >= 0x80 ? 2 : 1;
+        size_t width = cg_utf8_width(start[copied]);
 
-        if (width > length - copied || width > sizeof(text) - 1 - copied) break;
+        if (width == 0 || width > length - copied || width > sizeof(text) - 1 - copied) break;
         copied += width;
     }
     memcpy(text, start, copied);

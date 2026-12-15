@@ -1,4 +1,5 @@
 #include "world_protocol.h"
+#include "utf8.h"
 #include "protocol_fields.h"
 
 #include <limits.h>
@@ -817,13 +818,13 @@ int cg_world_protocol_map_name(const char *name, char *output,
             unsigned char value = (unsigned char)name[position];
             char escape = value == '\n' ? 'n' : value == ',' ? 'c' :
                             value == '|' ? 'z' : value == '\\' ? 'y' : '\0';
-            size_t width = value >= 0x80 || escape != '\0' ? 2 : 1;
+            size_t width = escape != '\0' ? 2 : cg_utf8_next(name + position);
 
-            if (width > sizeof(prepared) - used - 1) break;
+            if (width == 0 || width > sizeof(prepared) - used - 1) break;
             if (value >= 0x80) {
-                if (name[position + 1] == '\0') return 0;
-                prepared[used++] = name[position++];
-                prepared[used++] = name[position++];
+                memcpy(prepared + used, name + position, width);
+                used += width;
+                position += width;
             } else {
                 if (escape != '\0') {
                     prepared[used++] = '\\';
@@ -1350,13 +1351,13 @@ static int prepare_inventory_text(const char *text, char *output, size_t capacit
             unsigned char value = (unsigned char)text[position];
             char escape = value == '\n' ? 'n' : value == ',' ? 'c' :
                             value == '|' ? 'z' : value == '\\' ? 'y' : '\0';
-            size_t width = value >= 0x80 || escape != '\0' ? 2 : 1;
+            size_t width = escape != '\0' ? 2 : cg_utf8_next(text + position);
 
-            if (width > capacity - used - 1) break;
+            if (width == 0 || width > capacity - used - 1) break;
             if (value >= 0x80) {
-                if (text[position + 1] == '\0') return 0;
-                output[used++] = text[position++];
-                output[used++] = text[position++];
+                memcpy(output + used, text + position, width);
+                used += width;
+                position += width;
             } else {
                 if (escape != '\0') {
                     output[used++] = '\\';
@@ -2524,9 +2525,9 @@ int cg_world_protocol_profile_mail_payload(const int date[5], const char *text,
     if (size >= sizeof(message)) {
         size = 0;
         while (size < sizeof(message) - 1) {
-            size_t width = (unsigned char)text[size] >= 0x80 ? 2 : 1;
+            size_t width = cg_utf8_width(text[size]);
 
-            if (width > sizeof(message) - 1 - size) break;
+            if (width == 0 || width > sizeof(message) - 1 - size) break;
             size += width;
         }
     }

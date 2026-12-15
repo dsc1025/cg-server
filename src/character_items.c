@@ -1,4 +1,5 @@
 #include "character_items.h"
+#include "utf8.h"
 
 #include <stdlib.h>
 #include <stdio.h>
@@ -556,9 +557,9 @@ static void copy_text(char output[32], const unsigned char *value, size_t length
     if (length < 32) position = length;
     else {
         while (position < 31) {
-            size_t width = value[position] >= 0x80 ? 2 : 1;
+            size_t width = cg_utf8_width(value[position]);
 
-            if (width > 31 - position) break;
+            if (width == 0 || width > 31 - position) break;
             position += width;
         }
     }
@@ -853,10 +854,9 @@ static int append_effects(char output[512], size_t *used, const char *text)
     size_t available = 511 - *used;
 
     while (position < available && text[position] != '\0') {
-        size_t width = (unsigned char)text[position] >= 0x80 ? 2 : 1;
+        size_t width = cg_utf8_next(text + position);
 
-        if (width > available - position ||
-            (width == 2 && text[position + 1] == '\0')) break;
+        if (width == 0 || width > available - position) break;
         position += width;
     }
     memcpy(output + *used, text, position);
@@ -985,10 +985,9 @@ static int append_item_footer(const cg_character_item *item, const cg_localized_
     if (lines < 1) lines = 1;
     limit = (size_t)lines * 30 + 1;
     while (description_size < limit && description[description_size] != '\0') {
-        size_t width = (unsigned char)description[description_size] >= 0x80 ? 2 : 1;
+        size_t width = cg_utf8_next(description + description_size);
 
-        if (width > limit - description_size ||
-            (width == 2 && description[description_size + 1] == '\0')) break;
+        if (width == 0 || width > limit - description_size) break;
         description_size += width;
     }
     type = item->fields[3];
@@ -1067,10 +1066,9 @@ int cg_character_item_suit_text(const cg_character_item *item, int owner_kind,
                 }
             }
             while (tail_size < 31 && suit->text[2][tail_size] != '\0') {
-                size_t width = (unsigned char)suit->text[2][tail_size] >= 0x80 ? 2 : 1;
+                size_t width = cg_utf8_next(suit->text[2] + tail_size);
 
-                if (width > 31 - tail_size ||
-                    (width == 2 && suit->text[2][tail_size + 1] == '\0')) break;
+                if (width == 0 || width > 31 - tail_size) break;
                 tail_size += width;
             }
             memcpy(tail, suit->text[2], tail_size);
@@ -1163,10 +1161,9 @@ int cg_character_item_effects_text(const cg_character_item *item,
         }
         position = 0;
         while (position < 256 && description[position] != '\0') {
-            size_t width = (unsigned char)description[position] >= 0x80 ? 2 : 1;
+            size_t width = cg_utf8_next(description + position);
 
-            if (width > 256 - position ||
-                (width == 2 && description[position + 1] == '\0')) break;
+            if (width == 0 || width > 256 - position) break;
             position += width;
         }
         memcpy(fragment, description, position);

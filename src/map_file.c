@@ -1,4 +1,6 @@
 #include "map_file.h"
+#include "resource_text.h"
+#include "utf8.h"
 
 #include <limits.h>
 #include <stdio.h>
@@ -318,9 +320,9 @@ cg_map_result cg_map_file_clone_house(const cg_map_file *source, uint32_t id,
             size_t position = 0;
 
             while (position < sizeof(map->name) - 1) {
-                size_t width = name[position] >= 0x80 ? 2 : 1;
+                size_t width = cg_utf8_width(name[position]);
 
-                if (width > sizeof(map->name) - 1 - position) break;
+                if (width == 0 || width > sizeof(map->name) - 1 - position) break;
                 position += width;
             }
             length = position;
@@ -346,9 +348,12 @@ cg_map_result cg_map_file_save_dungeon(const char *path, const cg_map_file *map,
         map->cell_count != (size_t)map->width * map->height) {
         return CG_MAP_INVALID_ARGUMENT;
     }
-    while (length < sizeof(name) && map->name[length] != 0) {
-        name[length] = map->name[length];
-        ++length;
+    while (length < sizeof(name) - 1 && map->name[length] != 0) {
+        size_t width = cg_utf8_width(map->name[length]);
+
+        if (width == 0 || width >= sizeof(name) - length) break;
+        memcpy(name + length, map->name + length, width);
+        length += width;
     }
     file = fopen(path, "wb");
     if (file == NULL) {
@@ -453,8 +458,19 @@ cg_map_result cg_map_file_load_for_group(int group, const char *path, cg_map_fil
         goto fail;
     }
     map->id = decode_u16(header + 6);
-    memcpy(map->name, header + 8, 32);
-    map->name[31] = '\0';
+    header[39] = 0;
+    if (cg_utf8_valid((const char *)header + 8)) {
+        memcpy(map->name, header + 8, 32);
+    } else {
+        iconv_t converter = iconv_open("UTF-8", "CP950");
+        int converted;
+
+        if (converter == (iconv_t)-1) goto fail;
+        converted = cg_resource_text_convert(converter, (char *)header + 8,
+                                             (char *)map->name, sizeof(map->name));
+        iconv_close(converter);
+        if (!converted) map->name[0] = 0;
+    }
     map->width = decode_u16(header + 40);
     map->height = decode_u16(header + 42);
     if (map->width == 0 || map->height == 0 ||
