@@ -26038,7 +26038,7 @@ static int npc_event_run(cg_login_network *network, int slot, cg_character_runti
         int quoted = 0;
 
         if (strchr(line, '\n') == NULL && !feof(file)) goto done;
-        if (line[0] == '#') continue;
+        if (line[strspn(line, " \t")] == '#') continue;
         if (!cg_utf8_valid(line)) {
             if (converter == (iconv_t)-1) converter = iconv_open("UTF-8", "GBK");
             if (converter == (iconv_t)-1 ||
