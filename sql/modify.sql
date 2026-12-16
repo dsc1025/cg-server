@@ -19,3 +19,10 @@ FROM (
 WHERE NOT EXISTS (
   SELECT 1 FROM `tbl_user` AS u WHERE u.`CdKey` = a.id OR u.`AccountID` = a.id
 );
+
+CREATE TABLE IF NOT EXISTS `tbl_registration_quota` (
+  `source_ip` varchar(45) CHARACTER SET ascii NOT NULL,
+  `last_success` bigint NOT NULL DEFAULT 0,
+  `daily_count` int NOT NULL DEFAULT 0,
+  PRIMARY KEY (`source_ip`)
+) ENGINE=InnoDB;

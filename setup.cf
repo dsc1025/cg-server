@@ -347,3 +347,8 @@ dbdatabasename=cg_verify_utf8mb4_20261110
 topdir=.
 
 port=19032
+
+register_enable=1
+register_interval=60
+register_limit=5
+register_trial=8

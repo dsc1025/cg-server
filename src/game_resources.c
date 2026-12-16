@@ -1218,6 +1218,7 @@ static int open_workers(cg_game_resources *resources, const char *database_path,
             cg_database_busy_timeout(workers[i].database, busy_milliseconds) != CG_DATABASE_OK) goto fail;
         workers[i].server_name = name;
         workers[i].ip_limit = ip_limit;
+        workers[i].registration = cg_registration_config_read(resources->setup);
     }
     resources->character_lookup.jobs = resources->data->skills->jobs;
     for (i = 0; i < count; ++i) {

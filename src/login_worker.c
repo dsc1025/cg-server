@@ -165,7 +165,10 @@ int cg_login_worker_step(cg_login_worker *worker, cg_login_queue *queue)
     job.message[0] = '\0';
     if (job.kind != CG_LOGIN_JOB_SET_TRIAL) job.trial = 0;
     cg_account_sqlite_init(&sqlite_context, worker->database, &store);
-    if (job.kind == CG_LOGIN_JOB_AUTH) {
+    if (job.kind == CG_LOGIN_JOB_REGISTER_INFO || job.kind == CG_LOGIN_JOB_REGISTER) {
+        cg_registration_process(worker->database, &worker->registration, &job);
+        memset(job.password, 0, sizeof(job.password));
+    } else if (job.kind == CG_LOGIN_JOB_AUTH) {
         int bad_message = 0;
 
         result = cg_account_authenticate(&store, job.cdkey, job.password, job.ip,

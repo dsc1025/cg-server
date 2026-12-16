@@ -182,6 +182,10 @@ static const setup_field fields[] = {
     {"aboutversion", 0, 4},
     {"mailcharge", 0, 4},
     {"version_conf", 64, 0},
+    {"register_enable", 32, 0},
+    {"register_interval", 32, 0},
+    {"register_limit", 32, 0},
+    {"register_trial", 32, 0},
 };
 
 enum { SETUP_FIELD_COUNT = sizeof(fields) / sizeof(*fields) };

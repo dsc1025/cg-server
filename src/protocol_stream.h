@@ -16,6 +16,8 @@ int cg_protocol_stream_append(cg_protocol_stream *stream, const void *data, size
 int cg_protocol_stream_next(cg_protocol_stream *stream, char *output,
                             size_t capacity, size_t *length);
 
+enum { CG_WIRE_REGISTRATION = 3 };
+
 typedef struct {
     unsigned char receive_key[16];
     unsigned char send_key[16];

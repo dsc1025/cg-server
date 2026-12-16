@@ -122,6 +122,10 @@ int cg_login_service_complete(cg_login_session *session, int slot, const cg_logi
     cg_login_reply reply;
 
     if (session == NULL || job == NULL || emit == NULL || slot != job->slot) return 0;
+    if (job->kind == CG_LOGIN_JOB_REGISTER_INFO || job->kind == CG_LOGIN_JOB_REGISTER) {
+        if (!session->active || session->closing || session->authorized || session->serial != job->serial) return 0;
+        return emit(context, slot, job->message, strlen(job->message));
+    }
     if (job->kind == CG_LOGIN_JOB_CREATE) {
         char packet[8192];
         size_t length;

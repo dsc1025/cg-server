@@ -13002,6 +13002,63 @@ static int receive_logout(cg_login_network *network, int slot, const char *packe
     return decoded == 1 ? logout_player(network, slot) : decoded;
 }
 
+static int registration_password(const char *password)
+{
+    size_t length = strlen(password);
+    if (length < 6 || length > 15 || !cg_utf8_valid(password)) return 0;
+    for (const unsigned char *p = (const unsigned char *)password; *p; p += cg_utf8_width(*p)) {
+        if (*p <= 32 || *p == 127 || (*p == 0xc2 && p[1] <= 0xa0)) return 0;
+        if ((*p == 0xe1 && p[1] == 0x9a && p[2] == 0x80) ||
+            (*p == 0xe2 && p[1] == 0x80 && (p[2] <= 0x8a || p[2] == 0xa8 || p[2] == 0xa9 || p[2] == 0xaf)) ||
+            (*p == 0xe2 && p[1] == 0x81 && p[2] == 0x9f) ||
+            (*p == 0xe3 && p[1] == 0x80 && p[2] == 0x80)) return 0;
+    }
+    return 1;
+}
+
+static int receive_registration(cg_login_network *network, int slot, char *packet)
+{
+    cg_login_connection *connection = &network->connections[slot];
+    cg_login_session *session = &connection->session;
+    cg_login_job job = {0};
+    char *fields[5];
+    size_t count;
+    int submit = strncmp(packet, "RegisterAccount ", 16) == 0;
+    const char *reason = "invalid";
+    if (!session->active || session->closing || session->authorized || session->phase != 0 ||
+        session->cdkey[0] || !connection->ip[0]) return 0;
+    if (!cg_protocol_fields_split(packet, fields, 5, &count)) goto reject;
+    if (count && !fields[count-1][0]) --count;
+    if (submit) {
+        if (count != 3 || strlen(fields[1]) < 4 || strlen(fields[1]) > 16 ||
+            strspn(fields[1], "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != strlen(fields[1]) ||
+            !cg_protocol_string_decode(fields[2], job.password, sizeof(session->password)) ||
+            !registration_password(job.password)) goto reject;
+        strcpy(job.cdkey, fields[1]);
+        for (size_t i = 0; i < network->gm_account_count; ++i) {
+            if (strcasecmp(network->gm_accounts[i], job.cdkey) == 0) {
+                reason = "duplicate";
+                goto reject;
+            }
+        }
+        if (cg_debugger_contains(network->gm_debuggers, job.cdkey) ||
+            (network->creation_options && cg_debugger_contains(network->creation_options->debuggers, job.cdkey))) {
+            reason = "duplicate";
+            goto reject;
+        }
+    } else if (count != 1) goto reject;
+    job.kind = submit ? CG_LOGIN_JOB_REGISTER : CG_LOGIN_JOB_REGISTER_INFO;
+    job.slot = slot;
+    job.serial = session->serial;
+    snprintf(job.ip, sizeof(job.ip), "%s", connection->ip);
+    if (!session->busy && cg_login_queue_submit(network->queue, &job)) return 1;
+    reason = "busy";
+reject:
+    snprintf(job.message, sizeof(job.message), "%s %s 0 0 0 0 0 \n",
+             submit ? "RegisterAccountResult" : "RegisterInfoResult", reason);
+    return cg_login_network_emit(network, slot, job.message, strlen(job.message));
+}
+
 static int receive_creation(cg_login_network *network, int slot, char *packet)
 {
     cg_login_connection *connection = network->connections + slot;
@@ -13682,7 +13739,9 @@ static int login_network_step(cg_login_network *network, int draining)
                 handled = cg_login_network_upstream_receive(network, (int)slot, packet);
             } else {
                 if (!cg_utf8_valid(packet)) goto disconnected;
-                handled = receive_client_report(network, (int)slot, packet);
+                handled = connection->client_wire.active == CG_WIRE_REGISTRATION ?
+                    receive_registration(network, (int)slot, packet) :
+                    receive_client_report(network, (int)slot, packet);
                 if (handled < 0) handled = receive_client_clock(network, (int)slot, packet, wall_time);
                 if (handled < 0) handled = receive_logout(network, (int)slot, packet);
                 if (handled < 0) handled = receive_creation(network, (int)slot, packet);

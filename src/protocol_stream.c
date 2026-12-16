@@ -193,6 +193,7 @@ int cg_protocol_client_wire_next(cg_protocol_client_wire *client, cg_protocol_st
     size_t line;
 
     if (input->used < 2) return 0;
+    if (client->active == CG_WIRE_REGISTRATION) return -1;
     size = input->data[0] | (size_t)input->data[1] << 8;
     if (size < 8 || size > 0x4000 || (size & 7u) != 0 || size + 2 > input->capacity) return -1;
     if (input->used < size + 2) return 0;
@@ -215,8 +216,12 @@ int cg_protocol_client_wire_next(cg_protocol_client_wire *client, cg_protocol_st
     }
     else wire_opcode(packet, "uCYPWdjs", "MsItMVhgbWP", 1);
     if (client->active == 1) {
-        if (strncmp(packet, "JFVf ", 5) != 0 || !wire_auth_fields(client, packet)) return -1;
-        client->active = 2;
+        if (strncmp(packet, "RegisterInfo ", 13) == 0 || strncmp(packet, "RegisterAccount ", 16) == 0) {
+            client->active = CG_WIRE_REGISTRATION;
+        } else {
+            if (strncmp(packet, "JFVf ", 5) != 0 || !wire_auth_fields(client, packet)) return -1;
+            client->active = 2;
+        }
     }
     memcpy(client->receive_key, frame, used < sizeof(client->receive_key) ? used : sizeof(client->receive_key));
     memmove(input->data, frame + size, input->used - size - 2);
@@ -252,7 +257,9 @@ int cg_protocol_client_wire_queue(cg_protocol_client_wire *client, cg_protocol_s
         frame[1] = (unsigned char)(size >> 8);
         memset(frame + 2, 0, size);
         memcpy(frame + 2, data, line);
-        wire_opcode((char *)frame + 2, client->account, client->password, 0);
+        if (client->active == CG_WIRE_REGISTRATION)
+            wire_opcode((char *)frame + 2, "uCYPWdjs", "MsItMVhgbWP", 0);
+        else wire_opcode((char *)frame + 2, client->account, client->password, 0);
         frame[size] = (unsigned char)line;
         frame[size + 1] = (unsigned char)(line >> 8);
         {
