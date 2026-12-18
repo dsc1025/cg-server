@@ -13,7 +13,7 @@ func parseMorph(raw string, initial int32) Morph {
 	var out Morph
 	var v [3]int32
 	fill(v[:], initial)
-	rows(raw, 256, func(f []string) {
+	rows(raw, func(f []string) {
 		columns(f, v[:])
 		if len(f) >= 3 {
 			out = append(out, v)
@@ -33,7 +33,7 @@ func (d *Data) appearance() Appearance {
 	}
 	a.Covers = map[int32]int32{}
 	a.Gear = map[int32]int{}
-	rows(d.Raw("headcoverlistfile"), 256, func(f []string) { a.Covers[decimal(f[0])] = decimal(f[min(1, len(f)-1)]) })
+	rows(d.Raw("headcoverlistfile"), func(f []string) { a.Covers[decimal(f[0])] = decimal(f[min(1, len(f)-1)]) })
 	if root != nil && root.Kind == yaml.MappingNode {
 		for i, k := range []string{"front", "back", "pet0", "pet1", "pet2"} {
 			for j := 0; j < len(root.Content); j += 2 {

@@ -13,7 +13,10 @@ import (
 	"time"
 )
 
-type selectionFixture struct{ row storage.ListColumns }
+type selectionFixture struct {
+	row    storage.ListColumns
+	locked bool
+}
 
 func (f *selectionFixture) CreateCharacter(_ context.Context, _ character.AccountID, b storage.Bundle, _ uint32) (int32, error) {
 	if f.row[0].Valid {
@@ -24,7 +27,7 @@ func (f *selectionFixture) CreateCharacter(_ context.Context, _ character.Accoun
 	return 62, nil
 }
 func (f *selectionFixture) ListCharacters(context.Context, character.AccountID, string, int32) (storage.CharacterList, error) {
-	return storage.CharacterList{Trial: 8, Entries: []storage.ListColumns{f.row}}, nil
+	return storage.CharacterList{Locked: f.locked, Trial: 8, Entries: []storage.ListColumns{f.row}}, nil
 }
 func TestSelectionFlow(t *testing.T) {
 	s, p, b := authServer(t, nil)
@@ -53,5 +56,8 @@ func TestSelectionFlow(t *testing.T) {
 	create := "aSEl 1 Alice " + protocol.Number(100002) + " a f f 0 0 0 a 0 0 0 \n"
 	run(create, "DZ successful 10  \n")
 	run(create, "DZ failed -1 DuplicateCharName \n")
+	db.locked = true
+	run("Gp \n", "Daj 1 locked \n")
+	db.locked = false
 	run("Gp \n", "PfM 8 \nDaj 0 "+protocol.Escape("Alice|"+strings.Join([]string{"1", "10", "1", "15", "15", "0", "0", "0", "0", "0", "0", "0", "0", "Alice", "62", "?", "0", "100002", "-1"}, "\\z")+"|")+" \n")
 }

@@ -24,3 +24,9 @@ func TestSetup(t *testing.T) {
 		t.Fatal(s, e)
 	}
 }
+
+func TestUTF8Capacity(t *testing.T) {
+	if limited("甲乙", 6) != "甲" || limited("甲乙", 7) != "甲乙" || limited("😀", 4) != "" {
+		t.Fatal("invalid UTF-8 boundary")
+	}
+}

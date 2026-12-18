@@ -109,3 +109,36 @@ func TestVersionBlocksList(t *testing.T) {
 		t.Fatal("list submitted")
 	}
 }
+
+func TestDuplicateLoginUntilSaveCompletes(t *testing.T) {
+	s, p, b := authServer(t, func(context.Context, string, string, string, int32) error { return nil })
+	first := s.table.Attach("other", 0, false)
+	if !first.BeginAuth("alice") || !s.table.Authenticated(first.ID, true) {
+		t.Fatal("first login")
+	}
+	login := func(want string) {
+		t.Helper()
+		status, reply := s.route.route(p.entry, p.entry.Owner(), []byte("JFVf user secret alice x \n"), time.Now())
+		if status != handled || reply != nil {
+			t.Fatal(status, string(reply))
+		}
+		drainUntil(t, s.saves.queue, func() bool { return len(s.saves.queue.pending) == 0 })
+		got := make([]byte, len(want))
+		if _, err := io.ReadFull(b, got); err != nil || string(got) != want {
+			t.Fatal(err, string(got))
+		}
+	}
+	login("whV 3 faild \n")
+	if !first.Select(1) || !s.table.Loaded(first.ID, first.Owner(), true) {
+		t.Fatal("select")
+	}
+	login("whV 3 faild \n")
+	if !s.table.Disconnect(first.ID, true) || first.Flags&session.RecoveryFlag == 0 {
+		t.Fatal("disconnect")
+	}
+	login("whV 3 faild \n")
+	if !s.table.Saved(first.ID, first.Owner(), true) {
+		t.Fatal("save")
+	}
+	login("whV 0  \n")
+}

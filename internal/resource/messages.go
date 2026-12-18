@@ -9,7 +9,7 @@ type Messages map[int32]string
 
 func parseMessages(raw string, bad bool) Messages {
 	out := Messages{}
-	rows(raw, 2048, func(f []string) {
+	rows(raw, func(f []string) {
 		if len(f) < 2 {
 			return
 		}

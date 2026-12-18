@@ -21,7 +21,11 @@ func (s *server) accountActor(e *session.Entry, allowed bool) *link {
 		return nil
 	}
 	p := s.links[e.ID.Slot]
-	if p == nil || p.entry != e || !e.Owns(p.owner) || s.saves == nil || s.saves.players[e.ID] == nil {
+	if p == nil || p.entry != e || !e.Owns(p.owner) || s.saves == nil {
+		return nil
+	}
+	v := s.saves.players[e.ID]
+	if v == nil || v.login.State.Debugger == 0 || v.login.State.CDKey != string(p.owner.Account) {
 		return nil
 	}
 	return p

@@ -92,3 +92,19 @@ func TestRealMapLayers(t *testing.T) {
 		t.Fatal("no maps")
 	}
 }
+
+func TestMapNameEncoding(t *testing.T) {
+	for raw, want := range map[string]string{
+		"地图":                       "地图",
+		"\xdc\xbd\xc0\xd9\xd1\xc5": "芙蕾雅",
+		"\xd2\xbd\xd4\xba":         "医院",
+		"\xa4\x40":                 "一",
+	} {
+		if name := mapName(0, []byte(raw)); name != want {
+			t.Fatalf("%x: %q, want %q", raw, name, want)
+		}
+	}
+	if name := mapName(1, []byte("ҽԺ")); name != "ҽԺ" {
+		t.Fatal(name)
+	}
+}

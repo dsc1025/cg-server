@@ -119,6 +119,9 @@ func (p *persistence) save(id session.ID) bool {
 		v.stopAccount()
 	}
 	job := p.queue.submit(orderedJob{kind: jobSAVE, key: lock.Key, work: func(ctx context.Context) error { return db.Save(ctx, lock, snap, limits) }, done: func(err error) {
+		if err == nil {
+			p.queue.events.print("[存档] 会话 %d，角色编号 %d，离线存档完成", id.Serial, lock.Key.Registration)
+		}
 		if p.table.Saved(id, lock.Key, err == nil) && p.returned != nil {
 			p.returned(id, lock.Key)
 		}

@@ -1,6 +1,9 @@
 package session
 
-import "math"
+import (
+	"math"
+	"strings"
+)
 
 const RecoveryFlag uint32 = 1 << 9
 
@@ -84,9 +87,18 @@ func (t *Table) Locked(key string) bool {
 	}
 	return false
 }
+func (t *Table) AccountInUse(e *Entry) bool {
+	for _, other := range t.entries {
+		if other != e && other.phase >= Selecting && other.phase <= Saving && strings.EqualFold(string(other.account), string(e.account)) {
+			return true
+		}
+	}
+	return false
+}
+
 func (t *Table) OnlineElsewhere(e *Entry) bool {
 	for _, other := range t.entries {
-		if other != e && !other.Closing && other.phase == Online && other.account == e.account {
+		if other != e && other.Locked(string(e.account)) {
 			return true
 		}
 	}

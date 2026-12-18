@@ -36,8 +36,8 @@ func (d *Data) loadCrafting() error {
 	var r Recipe
 	fill(r.Fields[:], -1)
 	var high int32
-	rows(d.Raw("itemrecipefile"), 256, func(f []string) {
-		r.Name = legacyPrefix(f[0], 63)
+	rows(d.Raw("itemrecipefile"), func(f []string) {
+		r.Name = clip(f[0], 63)
 		for i, v := range f[1:min(len(f), 15)] {
 			if v == "" {
 				continue
@@ -71,8 +71,8 @@ func (d *Data) loadCrafting() error {
 	}
 	high = 0
 	var m Material
-	rows(d.Raw("itemmaterialfile"), 256, func(f []string) {
-		m.Name = legacyPrefix(f[0], 63)
+	rows(d.Raw("itemmaterialfile"), func(f []string) {
+		m.Name = clip(f[0], 63)
 		if len(f) > 1 && f[1] != "" {
 			m.ID = decimal(f[1])
 			high = max(high, m.ID)
@@ -122,12 +122,12 @@ func (d *Data) loadCrafting() error {
 func (d *Data) loadSuits() {
 	var s Suit
 	fill(s.Fields[:], -1)
-	rows(d.Raw("suitfile"), 4096, func(f []string) {
+	rows(d.Raw("suitfile"), func(f []string) {
 		for i, v := range f[:min(40, len(f))] {
-			v = legacyPrefix(v, 255)
+			v = clip(v, 255)
 			switch i {
 			case 1, 5, 9:
-				s.Text[i/4] = legacyPrefix(v, 127)
+				s.Text[i/4] = clip(v, 127)
 			case 8:
 				for j, raw := range strings.Split(v, ",") {
 					if j >= 128 {
@@ -165,7 +165,7 @@ func (d *Data) loadSuits() {
 	})
 }
 func (c *Crafting) loadLimits(raw string) {
-	lines(raw, 1024, func(line string) {
+	lines(raw, func(line string) {
 		if strings.HasPrefix(line, "#") {
 			return
 		}

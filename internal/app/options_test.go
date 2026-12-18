@@ -27,7 +27,7 @@ func TestOptions(t *testing.T) {
 		t.Fatal("export")
 	}
 	data, e := os.ReadFile("out")
-	if e != nil || len(data) != 95642 {
-		t.Fatal("export size", e)
+	if e != nil || !bytes.Contains(data, []byte("[信息]")) {
+		t.Fatal("UTF-8 export", e)
 	}
 }

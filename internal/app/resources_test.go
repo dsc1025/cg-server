@@ -146,7 +146,7 @@ func TestRepositoryResources(t *testing.T) {
 		}
 		for _, key := range []string{"loginpointfile", "passivefile", "skillgroupfile", "itemmaterialextfile", "petstylefile"} {
 			path := s.runtime.Paths[key]
-			data, e := resource.ReadText(path, resource.YAMLCharset(key))
+			data, e := resource.ReadText(path)
 			if e != nil {
 				return e
 			}

@@ -19,15 +19,11 @@ func decimal(s string) int32 {
 	n, _ := strconv.ParseInt(s[:i], 10, 64)
 	return int32(n)
 }
-func lines(data string, size int, yield func(string)) {
+func lines(data string, yield func(string)) {
 	for len(data) > 0 {
-		n := min(size-1, len(data))
-		if i := strings.IndexByte(data[:n], '\n'); i >= 0 {
-			n = i + 1
-		}
-		line := data[:n]
-		data = data[n:]
-		if i := strings.IndexAny(line, "\x00\r\n"); i >= 0 {
+		line, rest, _ := strings.Cut(data, "\n")
+		data = rest
+		if i := strings.IndexAny(line, "\x00\r"); i >= 0 {
 			line = line[:i]
 		}
 		yield(line)
@@ -58,7 +54,7 @@ func normalize(s string) string {
 }
 func ParseTiles(raw string) Tiles {
 	t := make(Tiles)
-	lines(raw, 512, func(line string) {
+	lines(raw, func(line string) {
 		line = normalize(line)
 		if strings.HasPrefix(line, "#") {
 			return

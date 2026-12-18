@@ -85,6 +85,7 @@ func (s *server) enter(p *link, selected storage.Selected, options [2]int32) boo
 		}
 	})
 	v.entryNotice = ""
+	s.cfg.events.print("[进入游戏] 会话 %d，角色编号 %d，地图 %d/%d，坐标 (%d,%d)", id.Serial, key.Registration, a.MapID, a.Floor, a.X, a.Y)
 	return true
 }
 
@@ -120,6 +121,7 @@ func (s *server) logout(id session.ID, key character.Key) bool {
 	if s.saves.pending == nil {
 		s.saves.pending = make(map[session.ID]storage.Snapshot)
 	}
+	s.cfg.events.print("[退出游戏] 会话 %d，角色编号 %d，准备存档", id.Serial, key.Registration)
 	s.saves.pending[id] = snap
 	s.saves.save(id)
 	return true

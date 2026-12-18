@@ -23,6 +23,7 @@ type Listener struct {
 	upstream     chan net.Conn
 	disconnected chan struct{}
 	failed       chan error
+	dialFailed   chan error
 	cancel       context.CancelFunc
 	group        sync.WaitGroup
 	once         sync.Once
@@ -45,7 +46,7 @@ func Listen(parent context.Context, c Config) (*Listener, error) {
 		cancel()
 		return nil, err
 	}
-	l := &Listener{cfg: c, socket: socket, incoming: make(chan net.Conn), upstream: make(chan net.Conn), disconnected: make(chan struct{}, 1), failed: make(chan error, 1), cancel: cancel}
+	l := &Listener{cfg: c, socket: socket, incoming: make(chan net.Conn), upstream: make(chan net.Conn), disconnected: make(chan struct{}, 1), failed: make(chan error, 1), dialFailed: make(chan error, 1), cancel: cancel}
 	l.group.Go(func() {
 		for {
 			conn, err := socket.Accept()
@@ -73,10 +74,19 @@ func Listen(parent context.Context, c Config) (*Listener, error) {
 	return l, nil
 }
 func (l *Listener) connect(ctx context.Context, interval time.Duration) {
+	reported := false
 	dialer := net.Dialer{Timeout: 10 * time.Second}
 	for ctx.Err() == nil {
 		conn, err := dialer.DialContext(ctx, "tcp4", l.cfg.Upstream)
+		if err != nil && !reported && ctx.Err() == nil {
+			select {
+			case l.dialFailed <- err:
+				reported = true
+			default:
+			}
+		}
 		if err == nil {
+			reported = false
 			select {
 			case l.upstream <- conn:
 			case <-ctx.Done():
@@ -100,6 +110,7 @@ func (l *Listener) connect(ctx context.Context, interval time.Duration) {
 }
 func (l *Listener) Incoming() <-chan net.Conn { return l.incoming }
 func (l *Listener) Upstream() <-chan net.Conn { return l.upstream }
+func (l *Listener) DialFailed() <-chan error  { return l.dialFailed }
 func (l *Listener) Failed() <-chan error      { return l.failed }
 func (l *Listener) Disconnected() {
 	select {

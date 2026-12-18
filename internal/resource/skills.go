@@ -104,8 +104,8 @@ func columns(f []string, dst []int32) {
 		}
 	}
 }
-func rows(raw string, size int, fn func([]string)) {
-	lines(raw, size, func(line string) {
+func rows(raw string, fn func([]string)) {
+	lines(raw, func(line string) {
 		if line != "" && line[0] != '#' {
 			fn(strings.Split(line, "\t"))
 		}
@@ -118,7 +118,7 @@ func (d *Data) loadSkills(levels int) error {
 	c := &Skills{JobIndex: map[int32]int{}, SkillIndex: map[int32]int{}, TechIndex: map[int32]int{}, Experience: map[int32][]int32{}, Groups: map[int32][]int32{}}
 	var j Job
 	fill(j.Fields[:9], -1)
-	rows(strings.TrimPrefix(d.Raw("jobsfile"), "\ufeff"), 512, func(f []string) {
+	rows(d.Raw("jobsfile"), func(f []string) {
 		if len(f) < 2 {
 			return
 		}
@@ -141,7 +141,7 @@ func (d *Data) loadSkills(levels int) error {
 	var s Skill
 	reset := func() { s = Skill{Jobs: map[int32]int32{}}; fill(s.Fields[:], -1); clear(s.Fields[11:15]) }
 	reset()
-	rows(d.Raw("skillfile"), 256, func(f []string) {
+	rows(d.Raw("skillfile"), func(f []string) {
 		s.Name = clip(f[0], 63)
 		columns(f[1:], s.Fields[:])
 		if len(f) < 19 {
@@ -159,7 +159,7 @@ func (d *Data) loadSkills(levels int) error {
 	})
 	// The C loader counts all rows but advances its write position only for complete rows.
 	pos := 0
-	rows(d.Raw("skillexpfile"), 1024, func(f []string) {
+	rows(d.Raw("skillexpfile"), func(f []string) {
 		c.ExperienceRows = append(c.ExperienceRows, SkillExperience{-1, make([]int32, levels)})
 		r := &c.ExperienceRows[pos]
 		r.ID = decimal(f[0])
@@ -179,27 +179,16 @@ func (d *Data) loadSkills(levels int) error {
 	}
 	var a Ancestry
 	fill(a.Fields[:], -1)
-	rows(d.Raw("jobs_ancestryfile"), 256, func(f []string) {
+	rows(d.Raw("jobs_ancestryfile"), func(f []string) {
 		columns(f[1:], a.Fields[:])
 		if len(f) < 17 {
 			return
 		}
-		n := 0
-		for n < len(f[0]) {
-			w := 1
-			if f[0][n] >= 128 {
-				w++
-			}
-			if n+w > min(63, len(f[0])) {
-				break
-			}
-			n += w
-		}
-		a.Name = f[0][:n]
+		a.Name = clip(f[0], 63)
 		c.Ancestry = append(c.Ancestry, a)
 		fill(a.Fields[:], -1)
 	})
-	rows(d.Raw("skilllvfile"), 256, func(f []string) {
+	rows(d.Raw("skilllvfile"), func(f []string) {
 		if len(f) < 4 {
 			return
 		}

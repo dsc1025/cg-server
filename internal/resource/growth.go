@@ -74,7 +74,7 @@ func titleRule(line string) (TitleRule, bool) {
 		if i >= 20 {
 			return v, false
 		}
-		s := strings.ToUpper(legacyPrefix(raw, 255))
+		s := strings.ToUpper(clip(raw, 255))
 		if strings.HasPrefix(s, "TITLE") {
 			_, id, ok := strings.Cut(s, "=")
 			if !ok {
@@ -119,7 +119,7 @@ func titleRule(line string) (TitleRule, bool) {
 			if j >= 20 {
 				return v, false
 			}
-			c.Args = append(c.Args, decimal(legacyPrefix(val, 63)))
+			c.Args = append(c.Args, decimal(clip(val, 63)))
 		}
 		v.Conditions = append(v.Conditions, c)
 	}
@@ -127,13 +127,17 @@ func titleRule(line string) (TitleRule, bool) {
 }
 func (d *Data) growth() Growth {
 	g := Growth{Titles: map[int32]string{}, Rides: map[int32][2]int32{}}
-	rows(d.Raw("titlenamefile"), 1024, func(f []string) {
+	rows(d.Raw("titlenamefile"), func(f []string) {
 		id := decimal(f[0])
 		if _, ok := g.Titles[id]; !ok && len(f) > 1 {
-			g.Titles[id] = clip(f[1], 31)
+			name := f[1]
+			if len(f) > 2 && strings.TrimSpace(f[2]) != "" {
+				name = f[2]
+			}
+			g.Titles[id] = clip(name, 31)
 		}
 	})
-	rows(d.Raw("ridepetfile"), 256, func(f []string) {
+	rows(d.Raw("ridepetfile"), func(f []string) {
 		id := decimal(f[0])
 		if _, ok := g.Rides[id]; !ok && len(f) >= 3 {
 			g.Rides[id] = [2]int32{decimal(f[1]), decimal(f[2])}
@@ -141,7 +145,7 @@ func (d *Data) growth() Growth {
 	})
 	var block bool
 	var text string
-	lines(d.Raw("titleconfigfile"), 1024, func(line string) {
+	lines(d.Raw("titleconfigfile"), func(line string) {
 		if line == "" || line[0] == '#' {
 			return
 		}

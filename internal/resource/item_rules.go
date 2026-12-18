@@ -9,7 +9,7 @@ type GeneRates [][2]int32
 
 func geneRates(raw string) GeneRates {
 	var rates GeneRates
-	rows(raw, 1024, func(f []string) {
+	rows(raw, func(f []string) {
 		if len(f) >= 2 {
 			rates = append(rates, [2]int32{decimal(f[0]), decimal(f[1])})
 		}
@@ -35,7 +35,7 @@ type RSS map[int32][32]int32
 func parseRSS(raw string) RSS {
 	t := RSS{}
 	var r [32]int32
-	rows(raw, 256, func(f []string) {
+	rows(raw, func(f []string) {
 		columns(f, r[:])
 		if len(f) < 32 {
 			return

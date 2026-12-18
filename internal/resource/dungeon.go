@@ -26,7 +26,7 @@ func imageID(n int32) int32 {
 	return n
 }
 func (d *Data) loadDungeons(raw string) error {
-	rows(raw, 1024, func(f []string) {
+	rows(raw, func(f []string) {
 		if len(f) < 119 {
 			return
 		}
@@ -50,7 +50,7 @@ func (d *Data) loadDungeons(raw string) error {
 }
 func parseTimes(raw string) map[int32]Schedule {
 	out := map[int32]Schedule{}
-	rows(raw, 256, func(f []string) {
+	rows(raw, func(f []string) {
 		if len(f) < 5 {
 			return
 		}

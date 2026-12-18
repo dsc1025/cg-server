@@ -47,7 +47,10 @@ func (s *server) deleteCharacter(remove func(context.Context, character.Key) err
 		}
 		j := orderedJob{kind: jobDELETE, key: k, work: func(ctx context.Context) error { return remove(ctx, k) }, done: func(err error) {
 			if err == nil {
+				s.cfg.events.print("[删除角色] 会话 %d，角色编号 %d，删除成功", id.Serial, k.Registration)
 				s.notifyCleanup(k, id.Serial, true)
+			} else {
+				s.cfg.events.print("[删除角色] 会话 %d，角色编号 %d，失败，%s", id.Serial, k.Registration, businessError(err))
 			}
 			if s.links[id.Slot] != p || s.table.Find(id) != e || e.Closing || !s.table.Deleted(id) {
 				return
@@ -61,6 +64,7 @@ func (s *server) deleteCharacter(remove func(context.Context, character.Key) err
 			s.sendSelection(p, reply)
 		}}
 		if s.saves.queue.submit(j) == nil {
+			s.cfg.events.print("[删除角色] 会话 %d，任务未入队", id.Serial)
 			s.table.Deleted(id)
 			return handled, fail
 		}

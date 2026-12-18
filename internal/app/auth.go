@@ -58,6 +58,7 @@ func (s *server) authentication(check authenticateUser) handler {
 		login, pass := loginFields(q.fields)
 		name := character.AccountID(login.cdkey)
 		if !e.BeginAuth(name) {
+			s.cfg.events.print("[登录] 会话 %d，当前状态不允许认证", e.ID.Serial)
 			return handled, []byte("whV 3 faild \n")
 		}
 		p.login = login
@@ -70,8 +71,20 @@ func (s *server) authentication(check authenticateUser) handler {
 			if err == nil {
 				err = authErr
 			}
-			if s.links[id.Slot] != p || s.table.Find(id) != e || e.Closing || !s.table.Authenticated(id, err == nil) {
+			if s.links[id.Slot] != p || s.table.Find(id) != e || e.Closing {
 				return
+			}
+			if err == nil && s.table.AccountInUse(e) {
+				err = storage.AccountLocked{}
+			}
+			if !s.table.Authenticated(id, err == nil) {
+				return
+			}
+			if err == nil {
+				s.cfg.events.print("[登录] 会话 %d，认证成功", id.Serial)
+			} else {
+				p.login = loginIdentity{}
+				s.cfg.events.print("[登录] 会话 %d，认证失败，%s", id.Serial, businessError(err))
 			}
 			reply := "whV 0  \n"
 			if errors.Is(err, storage.ErrAccountVersion) {
@@ -85,6 +98,8 @@ func (s *server) authentication(check authenticateUser) handler {
 			}
 		}}
 		if s.saves == nil || s.saves.queue.submit(j) == nil {
+			s.cfg.events.print("[登录] 会话 %d，认证任务未入队", id.Serial)
+			p.login = loginIdentity{}
 			s.table.Authenticated(id, false)
 			return handled, []byte("hPUd failed authorization\\Srequired\\n \n")
 		}

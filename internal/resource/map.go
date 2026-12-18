@@ -4,6 +4,9 @@ import (
 	"encoding/binary"
 	"errors"
 	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 var ErrMap = errors.New("invalid LS2MAP")
@@ -22,6 +25,26 @@ type Map struct {
 	Tiles, Objects, Collision        []uint16
 }
 
+func mapName(group int, raw []byte) string {
+	name, err := Field(raw, UTF8, 64)
+	if err == nil && (group == 1 || strings.IndexFunc(name, func(r rune) bool { return utf8.RuneLen(r) >= 3 }) >= 0) {
+		return name
+	}
+	// Some static GBK names such as 医院 are also valid two-byte UTF-8 sequences.
+	gbk, gbkErr := Field(raw, CP936, 64)
+	if err == nil {
+		if gbkErr == nil && strings.IndexFunc(gbk, func(r rune) bool { return unicode.Is(unicode.Han, r) }) >= 0 {
+			return gbk
+		}
+		return name
+	}
+	if gbkErr == nil {
+		return gbk
+	}
+	name, _ = Field(raw, CP950, 64)
+	return name
+}
+
 func ParseMap(group int, b []byte) (*Map, error) {
 	if len(b) < 44 || string(b[:6]) != "LS2MAP" {
 		return nil, ErrMap
@@ -31,11 +54,7 @@ func ParseMap(group int, b []byte) (*Map, error) {
 	if m.Width == 0 || m.Height == 0 {
 		return nil, ErrMap
 	}
-	name, err := Field(b[8:39], UTF8, 64)
-	if err != nil {
-		name, _ = Field(b[8:39], CP950, 64)
-	}
-	m.Name = name
+	m.Name = mapName(group, b[8:39])
 	b = b[44:]
 	layers := 2
 	if group == 0 && m.ID == 65535 {

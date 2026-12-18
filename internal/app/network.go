@@ -9,18 +9,14 @@ import (
 )
 
 func networkConfig(s config.Setup) (network.Config, error) {
-	for _, k := range []string{"acserv", "gameservname", "acpasswd"} {
-		if _, ok := s.Text[k]; !ok {
-			return network.Config{}, fmt.Errorf("missing %s", k)
-		}
+	if s.Text["gameservname"] == "" {
+		return network.Config{}, fmt.Errorf("missing gameservname")
 	}
-	for _, k := range []string{"acservport", "servernumber", "fdnum", "port"} {
+	for _, k := range []string{"servernumber", "fdnum", "port"} {
 		if _, ok := s.Numbers[k]; !ok {
 			return network.Config{}, fmt.Errorf("missing %s", k)
 		}
 	}
-	addr := func(host, key string) string {
-		return net.JoinHostPort(host, strconv.Itoa(int(uint16(s.Numbers[key]))))
-	}
-	return network.Config{Address: addr("", "port"), Upstream: addr(s.Text["acserv"], "acservport"), Slots: int(s.Numbers["fdnum"]), NoDelay: s.Numbers["nodelay"] != 0, Reuse: s.Numbers["reuseaddr"] != 0}, nil
+	addr := net.JoinHostPort("", strconv.Itoa(int(uint16(s.Numbers["port"]))))
+	return network.Config{Address: addr, Slots: int(s.Numbers["fdnum"]), NoDelay: s.Numbers["nodelay"] != 0, Reuse: s.Numbers["reuseaddr"] != 0}, nil
 }

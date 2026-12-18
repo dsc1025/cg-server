@@ -25,7 +25,26 @@ func setupActor(t *testing.T) (*server, *link, io.Reader) {
 	}
 	p.owner = e.Owner()
 	s.saves.players = map[session.ID]*player{e.ID: {trial: 8}}
+	s.saves.players[e.ID].login.State.CDKey = string(p.owner.Account)
+	s.saves.players[e.ID].login.State.Debugger = 1
 	return s, p, b
+}
+func TestAccountActorDebugger(t *testing.T) {
+	s, p, _ := setupActor(t)
+	state := &s.saves.players[p.entry.ID].login.State
+	state.Debugger = 0
+	if s.accountActor(p.entry, true) != nil {
+		t.Fatal("ordinary character authorized")
+	}
+	state.Debugger = 1
+	state.CDKey = "other"
+	if s.accountActor(p.entry, true) != nil {
+		t.Fatal("mismatched character authorized")
+	}
+	state.CDKey = string(p.owner.Account)
+	if s.accountActor(p.entry, false) != nil || s.accountActor(p.entry, true) != p {
+		t.Fatal("debugger permission")
+	}
 }
 func TestVersionTask(t *testing.T) {
 	s, p, b := setupActor(t)

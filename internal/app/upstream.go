@@ -8,6 +8,7 @@ import (
 )
 
 type upstream struct {
+	events  eventLog
 	id      session.ID
 	ready   bool
 	locked  func(string) bool
@@ -30,6 +31,11 @@ func (u *upstream) receive(id session.ID, line []byte) (outcome, []byte) {
 	switch field(0) {
 	case "ACServerLogin":
 		u.ready = field(1) == "successful"
+		if u.ready {
+			u.events.print("[上游] 认证成功")
+		} else {
+			u.events.print("[警告] 上游认证失败")
+		}
 		return handled, nil
 	case "ACUCheck":
 		key := field(1)

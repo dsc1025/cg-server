@@ -115,17 +115,17 @@ func (d *Data) progression(s Sources) Progression {
 	p.UsePlayer = d.Available("explistfile")
 	p.UseEnemy = s.Enabled("useenemyexplist")
 	p.UseParty = d.Available("partyexplistfile")
-	lines(d.Raw("explistfile"), 256, func(line string) {
+	lines(d.Raw("explistfile"), func(line string) {
 		if line != "" && line[0] != '#' {
 			p.Player = append(p.Player, decimal(line))
 		}
 	})
-	lines(d.Raw("enemyexplistfile"), 256, func(line string) {
+	lines(d.Raw("enemyexplistfile"), func(line string) {
 		if line != "" && line[0] != '#' {
 			p.Enemy = append(p.Enemy, decimal(line))
 		}
 	})
-	rows(d.Raw("partyexplistfile"), 256, func(f []string) { p.Party = append(p.Party, [2]int32{decimal(f[0]), decimal(f[min(1, len(f)-1)])}) })
+	rows(d.Raw("partyexplistfile"), func(f []string) { p.Party = append(p.Party, [2]int32{decimal(f[0]), decimal(f[min(1, len(f)-1)])}) })
 	for i := range s.RebirthLevels {
 		n := int32(i + 1)
 		for j := range p.Rebirth {
@@ -134,7 +134,7 @@ func (d *Data) progression(s Sources) Progression {
 		a, b := max(150, n*100), 90+n*10
 		p.Battle = append(p.Battle, [20]int32{n * 600, 10, a, 10, 0, 0, 10000 / a, 10, n * 60, 10, n * 60, 10, a, 10, b, 10, 10000 / b, 10, 200, 10})
 	}
-	rows(d.Raw("rebirthfile"), 256, func(f []string) {
+	rows(d.Raw("rebirthfile"), func(f []string) {
 		if len(f) < 8 {
 			return
 		}
@@ -145,7 +145,7 @@ func (d *Data) progression(s Sources) Progression {
 		}
 	})
 	pos := 0
-	rows(d.Raw("battlerebirthfile"), 512, func(f []string) {
+	rows(d.Raw("battlerebirthfile"), func(f []string) {
 		if pos >= len(p.Battle) {
 			return
 		}

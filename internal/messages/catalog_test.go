@@ -26,7 +26,7 @@ func TestCatalog(t *testing.T) {
 	if len(base) != 3136 || fmt.Sprintf("%x", digest.Sum(nil)) != "ac228ccbda7092628ef1c1b04017e9f36d17909519f3a3946aa038a15b53362b" {
 		t.Fatalf("CP950 mismatch: %d %x", len(base), digest.Sum(nil))
 	}
-	for data, want := range map[string]string{"3: 你好": "你好", "3: \xc4\xe3\xba\xc3": "你好", "3: [": base[3], "3: new\n9000: bad\n4: later": "new"} {
+	for data, want := range map[string]string{"3: 你好": "你好", "3: \xc4\xe3\xba\xc3": base[3], "3: [": base[3], "3: new\n9000: bad\n4: later": "new"} {
 		if e := os.WriteFile("msg.yml", []byte(data), 0600); e != nil {
 			t.Fatal(e)
 		}
@@ -39,7 +39,7 @@ func TestCatalog(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, e := os.ReadFile("export")
-	if e != nil || fmt.Sprintf("%x", sha256.Sum256(b)) != "11f39e7225596876771b578bdab54b357ea7f271ea6a4f7e53d35dca3d6027d7" {
-		t.Fatal("raw export mismatch")
+	if e != nil || fmt.Sprintf("%x", sha256.Sum256(b)) != "382e5c392531dd8538d9e3857a8f00f4ebbc46721deebdf58c334358e4c11ab9" {
+		t.Fatal("UTF-8 export mismatch")
 	}
 }

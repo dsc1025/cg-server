@@ -91,7 +91,7 @@ func (a *Auxiliary) Mask(loc Location, t time.Time) uint32 {
 }
 func (d *Data) loadAux(s Sources) error {
 	d.Warps = map[Point]Point{}
-	rows(d.Raw("warpfile"), 256, func(f []string) {
+	rows(d.Raw("warpfile"), func(f []string) {
 		if len(f) < 7 {
 			return
 		}
@@ -106,8 +106,8 @@ func (d *Data) loadAux(s Sources) error {
 	for _, key := range []string{"techareafile", "tech_areafile"} {
 		var a Area
 		fill(a.Fields[:], -1)
-		rows(d.Raw(key), 1024, func(f []string) {
-			a.Name = legacyPrefix(f[0], 63)
+		rows(d.Raw(key), func(f []string) {
+			a.Name = clip(f[0], 63)
 			columns(f[1:], a.Fields[:])
 			if len(f) < 34 {
 				return
@@ -116,13 +116,13 @@ func (d *Data) loadAux(s Sources) error {
 			fill(a.Fields[:], -1)
 		})
 	}
-	rows(d.Raw("effectfile"), 256, func(f []string) {
+	rows(d.Raw("effectfile"), func(f []string) {
 		if len(f) < 9 || strings.HasPrefix(f[0], " ") {
 			return
 		}
 		e := Effect{Location: Location{int(decimal(f[0])), uint32(decimal(f[1]))}, Mask: uint32(decimal(f[2])), Enabled: decimal(f[3]) != 0}
 		for i := range e.Schedule {
-			e.Schedule[i] = legacyPrefix(f[i+4], 255)
+			e.Schedule[i] = clip(f[i+4], 255)
 		}
 		d.Effects = append(d.Effects, e)
 	})
@@ -137,7 +137,7 @@ func (d *Data) houses(s Sources, name string) error {
 		}
 		return 1
 	}
-	rows(d.Raw("houseroomfile"), 256, func(f []string) {
+	rows(d.Raw("houseroomfile"), func(f []string) {
 		var r [18]int32
 		columns(f, r[:15])
 		highest = max(highest, r[0])

@@ -7,7 +7,6 @@ import (
 	"github.com/dsc1025/cg-server/internal/protocol"
 	"github.com/dsc1025/cg-server/internal/session"
 	"github.com/dsc1025/cg-server/internal/storage"
-	"os"
 	"strconv"
 	"strings"
 	"unicode"
@@ -15,8 +14,8 @@ import (
 )
 
 type registrationConfig struct {
-	policy    storage.RegistrationPolicy
-	gm, debug map[string]bool
+	policy storage.RegistrationPolicy
+	debug  map[string]bool
 }
 
 func registrationPolicy(values map[string]string) storage.RegistrationPolicy {
@@ -38,26 +37,12 @@ func registrationPolicy(values map[string]string) storage.RegistrationPolicy {
 	return storage.RegistrationPolicy{Enabled: setting("enable", 0, 1) == 1 && interval >= 0 && limit > 0 && setting("trial", 8, 8) == 8, Interval: interval, Limit: limit}
 }
 func registrationSettings(cfg settings) registrationConfig {
-	c := registrationConfig{policy: registrationPolicy(cfg.setup.Text), gm: map[string]bool{}, debug: map[string]bool{}}
+	c := registrationConfig{policy: registrationPolicy(cfg.setup.Text), debug: map[string]bool{}}
 	if cfg.data != nil {
 		for _, line := range strings.Split(cfg.data.Raw("debuggerfile"), "\n") {
 			if line != "" && line[0] != '#' {
 				c.debug[strings.TrimSuffix(line, "\r")] = true
 			}
-		}
-	}
-	raw, err := os.ReadFile("data/gmset.txt")
-	if err == nil {
-		for _, line := range strings.Split(string(raw), "\n") {
-			line = strings.TrimSuffix(line, "\r")
-			if line == "" {
-				continue
-			}
-			if len(line) >= 32 || strings.IndexFunc(line, func(r rune) bool { return r <= 32 || r == 127 || r == ',' }) >= 0 {
-				clear(c.gm)
-				break
-			}
-			c.gm[strings.ToLower(line)] = true
 		}
 	}
 	return c
@@ -96,7 +81,7 @@ func (c registrationConfig) parse(line string) (name, password, reason string) {
 	if len(pass) < 6 || len(pass) > 15 || !utf8.ValidString(pass) || strings.IndexFunc(pass, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
 		return "", "", "invalid"
 	}
-	if c.gm[strings.ToLower(f[1])] || c.debug[f[1]] {
+	if c.debug[f[1]] {
 		return "", "", "duplicate"
 	}
 	return f[1], pass, ""
@@ -108,6 +93,9 @@ func (s *server) register(p *link, line []byte) (outcome, []byte) {
 	}
 	submit := strings.HasPrefix(string(line), "RegisterAccount ")
 	reject := func(status string) (outcome, []byte) {
+		if submit {
+			s.cfg.events.registration(e.ID.Serial, status)
+		}
 		return handled, registrationReply(submit, storage.RegistrationPolicy{}, storage.RegistrationResult{Status: status})
 	}
 	name, password, reason := s.registration.parse(string(line))
@@ -127,11 +115,14 @@ func (s *server) register(p *link, line []byte) (outcome, []byte) {
 		result = db.Registration(ctx, policy, ip, name, password)
 		return nil
 	}, done: func(err error) {
-		if s.table.Find(id) != e || s.links[id.Slot] != p || e.Closing || e.Phase() != session.Connected {
-			return
-		}
 		if err != nil {
 			result = storage.RegistrationResult{Status: "error"}
+		}
+		if submit {
+			s.cfg.events.registration(id.Serial, result.Status)
+		}
+		if s.table.Find(id) != e || s.links[id.Slot] != p || e.Closing || e.Phase() != session.Connected {
+			return
 		}
 		b, err := p.stream.Encode(registrationReply(submit, policy, result), s.dict, false)
 		if err != nil || !p.peer.Queue(b) {

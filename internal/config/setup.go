@@ -2,9 +2,11 @@ package config
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 )
 
 type Setup struct {
@@ -31,14 +33,15 @@ func LoadSetup(path, host string, debug uint8) (Setup, error) {
 			return Setup{}, err
 		}
 	}
+	if !utf8.Valid(b) {
+		return Setup{}, errors.New("invalid UTF-8 in " + path)
+	}
+	b = bytes.TrimPrefix(b, []byte("\xef\xbb\xbf"))
 	s := Setup{path, make(map[string]string), make(map[string]int32)}
 	for len(b) > 0 {
-		n := min(255, len(b))
-		if i := bytes.IndexByte(b[:n], '\n'); i >= 0 {
-			n = i + 1
-		}
-		line := string(b[:n])
-		b = b[n:]
+		raw, rest, _ := bytes.Cut(b, []byte{'\n'})
+		b = rest
+		line := string(raw)
 		if i := strings.IndexAny(line, "\r\n\x00"); i >= 0 {
 			line = line[:i]
 		}
@@ -73,7 +76,7 @@ func LoadSetup(path, host string, debug uint8) (Setup, error) {
 		capacity, _, joined := setupField(k)
 		if joined {
 			p := s.Text["topdir"] + "/" + v
-			s.Text[k] = limited(p[:min(len(p), 255)], capacity)
+			s.Text[k] = limited(p, min(capacity, 256))
 		}
 	}
 	s.Numbers["debuglevel"] = max(int32(debug), s.Numbers["debuglevel"])

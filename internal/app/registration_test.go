@@ -8,8 +8,8 @@ import (
 )
 
 func TestRegistrationWireFields(t *testing.T) {
-	c := registrationConfig{gm: map[string]bool{"root": true}, debug: map[string]bool{"Debug": true}}
-	for line, want := range map[string]string{"RegisterInfo \n": "", "RegisterAccount abc_ 密码 \n": "", "RegisterAccount abcd aa\\Saaa \n": "invalid", "RegisterAccount abcd 12345 \n": "invalid", "RegisterAccount ROOT 123456 \n": "duplicate", "RegisterAccount Debug 123456 \n": "duplicate", "RegisterInfo x \n": "invalid", "RegisterAccount abc- 123456 \n": "invalid"} {
+	c := registrationConfig{debug: map[string]bool{"Debug": true}}
+	for line, want := range map[string]string{"RegisterInfo \n": "", "RegisterAccount abc_ 密码 \n": "", "RegisterAccount abcd aa\\Saaa \n": "invalid", "RegisterAccount abcd 12345 \n": "invalid", "RegisterAccount ROOT 123456 \n": "", "RegisterAccount Debug 123456 \n": "duplicate", "RegisterInfo x \n": "invalid", "RegisterAccount abc- 123456 \n": "invalid"} {
 		if _, _, got := c.parse(line); got != want {
 			t.Fatal(got, want)
 		}

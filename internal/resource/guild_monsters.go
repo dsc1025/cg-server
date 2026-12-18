@@ -20,7 +20,7 @@ type GuildMonsters struct {
 func (d *Data) guildTable(key string) error {
 	g := &d.Guild
 	var data [][]string
-	rows(d.Raw(key), 1024, func(f []string) { data = append(data, f) })
+	rows(d.Raw(key), func(f []string) { data = append(data, f) })
 	bad := errors.New("invalid guild monster table")
 	switch key {
 	case "guildmonsterfile":
@@ -89,7 +89,7 @@ func (d *Data) guildTable(key string) error {
 			}
 			var text string
 			if len(f) > 3 {
-				text = legacyPrefix(f[3], 63)
+				text = clip(f[3], 63)
 			}
 			entries[v[0]] = append(entries[v[0]], GuildText{v[1], v[2], text})
 		}

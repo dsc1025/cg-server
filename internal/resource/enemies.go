@@ -46,7 +46,7 @@ func (d *Data) loadEnemies() error {
 	var b EnemyBase
 	reset := func() { fill(b.Fields[:], -1); b.Fields[34] = 0; b.Style = 1 }
 	reset()
-	rows(d.Raw("enemybasefile"), 256, func(f []string) {
+	rows(d.Raw("enemybasefile"), func(f []string) {
 		b.Name = clip(label(f[0]), 31)
 		for i, v := range f[1:min(len(f), 46)] {
 			if v != "" {
@@ -79,7 +79,7 @@ func (d *Data) loadEnemies() error {
 			}
 		}
 	}
-	rows(d.Raw("enemyfile"), 256, func(f []string) {
+	rows(d.Raw("enemyfile"), func(f []string) {
 		if len(f) < 48 {
 			return
 		}
@@ -103,7 +103,7 @@ func (d *Data) loadEnemies() error {
 		c.Last[id] = len(c.Enemies)
 		c.Enemies = append(c.Enemies, v)
 	})
-	rows(d.Raw("groupfile"), 256, func(f []string) {
+	rows(d.Raw("groupfile"), func(f []string) {
 		if len(f) < 35 {
 			return
 		}
@@ -111,7 +111,7 @@ func (d *Data) loadEnemies() error {
 		for strings.HasPrefix(f[0], "  ") {
 			f[0] = f[0][1:]
 		}
-		g.Names = [2]string{legacyPrefix(f[0], 31), legacyPrefix(f[1], 31)}
+		g.Names = [2]string{clip(f[0], 31), clip(f[1], 31)}
 		fill(g.Fields[:], -1)
 		columns(f[2:], g.Fields[:])
 		seen := map[int32]bool{}
@@ -136,7 +136,7 @@ func (d *Data) loadEnemies() error {
 	c.AI = parseAI(d.Raw("enemyaifile"))
 	var talk [26]int32
 	fill(talk[:], -1)
-	rows(d.Raw("enemymsgfile"), 256, func(f []string) {
+	rows(d.Raw("enemymsgfile"), func(f []string) {
 		columns(f, talk[:])
 		if len(f) < 26 {
 			return

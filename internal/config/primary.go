@@ -6,6 +6,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 const spaces = " \t\r\n\v\f"
@@ -20,7 +21,10 @@ func LoadPrimary(path string) (Primary, error) {
 	if err != nil {
 		return nil, err
 	}
-	return parsePrimary(b), nil
+	if !utf8.Valid(b) {
+		return nil, errors.New("invalid UTF-8 in " + path)
+	}
+	return parsePrimary(bytes.TrimPrefix(b, []byte("\xef\xbb\xbf"))), nil
 }
 func parsePrimary(b []byte) Primary {
 	p := make(Primary)
@@ -77,9 +81,9 @@ func (p Primary) Text(key, fallback string, capacity int) string {
 	}
 	v := p[strings.ToLower(key)]
 	if v == "" {
-		return fallback[:min(len(fallback), capacity-1)]
+		return limited(fallback, capacity)
 	}
-	v = v[:min(len(v), capacity-1)]
+	v = limited(v, capacity)
 	if len(v) >= 2 && (v[0] == '\'' || v[0] == '"') && v[0] == v[len(v)-1] {
 		return v[1 : len(v)-1]
 	}

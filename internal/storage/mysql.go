@@ -53,7 +53,7 @@ func Open(ctx context.Context, c MySQL) (*Store, error) {
 }
 func openPool(ctx context.Context, connector driver.Connector) (*Store, error) {
 	db := sql.OpenDB(connector)
-	db.SetMaxOpenConns(4)
+	db.SetMaxOpenConns(5) // Four workers and one pinned instance connection.
 	db.SetMaxIdleConns(4)
 	db.SetConnMaxIdleTime(5 * time.Minute)
 	db.SetConnMaxLifetime(time.Hour)
@@ -97,6 +97,11 @@ func (s *Store) transaction(ctx context.Context, fn func(*sql.Tx) error) (err er
 	}
 	if err = ctx.Err(); err != nil {
 		return err
+	}
+	if id, ok := ctx.Value(instanceKey{}).(int64); ok {
+		if err = checkInstance(ctx, tx, id); err != nil {
+			return err
+		}
 	}
 	err = tx.Commit()
 	settled = true

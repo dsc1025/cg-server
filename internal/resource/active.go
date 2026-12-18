@@ -33,11 +33,7 @@ func dungeonRow(line string, npc bool) (DungeonKey, bool, bool) {
 }
 func (a *ActiveDungeons) Contains(k DungeonKey) bool { _, ok := a.active[k]; return ok }
 func (a *ActiveDungeons) load(raw string, npc bool) {
-	size := 1024
-	if npc {
-		size = 65536
-	}
-	lines(raw, size, func(line string) {
+	lines(raw, func(line string) {
 		k, dynamic, valid := dungeonRow(line, npc)
 		if !valid || dynamic && !a.Contains(k) {
 			return

@@ -109,7 +109,7 @@ func (c *Skills) tech(raw string) {
 	var t Tech
 	reset := func() { t = Tech{Handler: -1, Skill: -1}; fill(t.Fields[:], -1); fill(t.Parameters[:], -1) }
 	reset()
-	rows(raw, 256, func(f []string) {
+	rows(raw, func(f []string) {
 		for i, v := range f[:min(len(f), 3)] {
 			t.Text[i] = clip(v, 255)
 		}

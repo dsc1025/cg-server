@@ -26,7 +26,7 @@ func parseBorders(raw string) Borders {
 			b.Candidates[k] = append(b.Candidates[k], n)
 		}
 	}
-	lines(raw, 255, func(s string) {
+	lines(raw, func(s string) {
 		if strings.HasPrefix(s, "@") && len(b.Special) < 200 {
 			b.Special = append(b.Special, s)
 			return

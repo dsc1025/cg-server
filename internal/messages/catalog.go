@@ -5,7 +5,6 @@ import (
 	"encoding/binary"
 	"github.com/dsc1025/cg-server/internal/resource"
 	"gopkg.in/yaml.v3"
-	"os"
 )
 
 //go:embed defaults.bin
@@ -24,18 +23,11 @@ func Load(path string) Catalog {
 			entries[int32(id)] = string(v)
 		}
 	}
-	b, err := os.ReadFile(path)
+	b, err := resource.ReadText(path)
 	if err != nil {
 		return entries
 	}
 	root, err := resource.ParseYAML(path, b)
-	if err != nil {
-		decoded, e := resource.Decode(b, resource.CP936)
-		if e != nil {
-			return entries
-		}
-		root, err = resource.ParseYAML(path, decoded)
-	}
 	if err != nil || root == nil || root.Kind != yaml.MappingNode {
 		return entries
 	}

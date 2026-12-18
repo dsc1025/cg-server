@@ -36,6 +36,7 @@ type pendingJob struct {
 	failure error
 }
 type ordered struct {
+	events  eventLog
 	pool    *game.Workers[*pendingJob, struct{}]
 	pending []*pendingJob
 	limit   int
@@ -100,9 +101,11 @@ func (q *ordered) dispatch() {
 	}
 }
 func (q *ordered) complete(p *pendingJob, e error) {
+	previous := p.failure
 	p.failure = e
 	j := p.job
 	if errors.Is(e, storage.ErrUncertain) || errors.Is(e, game.ErrOutcomeUnknown) {
+		q.events.print("[警告] 数据库任务 %s 结果未知，需核对后再处理", jobLabel(j.kind))
 		p.phase = uncertain
 		return
 	}
@@ -112,8 +115,16 @@ func (q *ordered) complete(p *pendingJob, e error) {
 		return
 	}
 	if e != nil && (j.kind == jobCHECKPOINT || j.kind == jobSAVE || j.kind == jobUNLOCK_SELECTION) {
+		if errors.Is(e, storage.ErrConflict) {
+			q.events.print("[警告] %s，角色编号 %d，数据冲突，暂停自动重试", jobLabel(j.kind), j.key.Registration)
+		} else if previous == nil {
+			q.events.print("[警告] %s，角色编号 %d，失败，等待重试", jobLabel(j.kind), j.key.Registration)
+		}
 		p.phase = retryable
 		return
+	}
+	if previous != nil && e == nil {
+		q.events.print("[数据库] %s，角色编号 %d，任务已恢复", jobLabel(j.kind), j.key.Registration)
 	}
 	idx := slices.Index(q.pending, p)
 	q.pending = slices.Delete(q.pending, idx, idx+1)

@@ -14,7 +14,7 @@ type Categories struct {
 
 func categories(raw string, version int32) Categories {
 	c := Categories{Version: version}
-	rows(raw, 256, func(f []string) {
+	rows(raw, func(f []string) {
 		if len(f) >= 3 && !strings.HasPrefix(f[0], " ") {
 			c.Entries = append(c.Entries, Category{ID: decimal(f[0]), Value: decimal(f[1]), Text: f[2]})
 		}
@@ -50,7 +50,7 @@ type MailRules [][3]int32
 func mailRules(raw string) MailRules {
 	var m MailRules
 	r := [3]int32{-1, -1, -1}
-	rows(raw, 256, func(f []string) {
+	rows(raw, func(f []string) {
 		columns(f, r[:])
 		if len(f) >= 3 {
 			m = append(m, r)

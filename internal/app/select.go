@@ -15,16 +15,6 @@ type characterLoader interface {
 }
 type selectionReady func(*link, storage.Selected, [2]int32) bool
 
-func (s *server) checkLock(server, account string) {
-	u := s.upstream
-	if u == nil {
-		return
-	}
-	p := s.links[u.id.Slot]
-	if p != nil && p.entry.ID == u.id && p.entry.Upstream {
-		p.peer.Queue(u.check(server, account))
-	}
-}
 func (s *server) selectCharacter(db characterLoader, ready selectionReady) handler {
 	return func(q request) (outcome, []byte) {
 		e, id := q.entry, q.entry.ID
@@ -60,6 +50,7 @@ func (s *server) selectCharacter(db characterLoader, ready selectionReady) handl
 				if !locked && result.Lock == lock && ready(p, result, options) {
 					return true
 				}
+				s.cfg.events.print("[进入游戏] 会话 %d，角色编号 %d，入场校验失败，重复在线 %t", id.Serial, key.Registration, locked)
 				s.table.Loaded(id, key, false)
 				if locked {
 					failure = []byte("hPUd failed locked \n")
@@ -71,14 +62,15 @@ func (s *server) selectCharacter(db characterLoader, ready selectionReady) handl
 					return
 				}
 				s.table.Loaded(id, key, false)
+				s.cfg.events.print("[选择角色] 会话 %d，加载失败，%s", id.Serial, businessError(err))
 				var held storage.AccountLocked
 				if errors.As(err, &held) || errors.Is(err, storage.ErrIPLimit) {
-					s.checkLock(held.Server, string(key.Account))
 					failure = []byte("hPUd failed locked \n")
 				}
 				s.sendSelection(p, failure)
 			}}
 		if s.saves.queue.submit(j) == nil {
+			s.cfg.events.print("[选择角色] 会话 %d，任务未入队", id.Serial)
 			s.table.Loaded(id, key, false)
 			return handled, failure
 		}

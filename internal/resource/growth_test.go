@@ -12,3 +12,11 @@ func TestGrowth(t *testing.T) {
 		t.Fatal("ride")
 	}
 }
+
+func TestChineseTitles(t *testing.T) {
+	d := Data{files: map[string][]byte{"titlenamefile": []byte("1\t原名\t中文名\n2\t备用\t \n3\t旧名\n1\t重复\t后值")}}
+	titles := d.growth().Titles
+	if titles[1] != "中文名" || titles[2] != "备用" || titles[3] != "旧名" {
+		t.Fatal(titles)
+	}
+}

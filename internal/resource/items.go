@@ -229,7 +229,7 @@ func (c *Items) Choose(category, rank int, random func(int, int) int) (int32, bo
 func (d *Data) loadItems() error {
 	c := &Items{Index: map[int32]int{}, Auto: map[int32]AutoItem{}}
 	var count, highest int32
-	rows(d.Raw("itemfile"), 512, func(f []string) {
+	rows(d.Raw("itemfile"), func(f []string) {
 		if len(f) < 12 {
 			return
 		}
@@ -253,11 +253,11 @@ func (d *Data) loadItems() error {
 		c.Limit = highest + 1
 	}
 	bad := false
-	rows(d.Raw("itemautofile"), 256, func(f []string) {
+	rows(d.Raw("itemautofile"), func(f []string) {
 		if len(f) < 16 {
 			return
 		}
-		a := AutoItem{Name: legacyPrefix(f[0], 31)}
+		a := AutoItem{Name: clip(f[0], 31)}
 		columns(f[1:], a.Fields[:])
 		if a.Fields[0] < 0 {
 			bad = true
@@ -280,18 +280,4 @@ func (d *Data) loadItems() error {
 	}
 	d.Items = c
 	return nil
-}
-func legacyPrefix(s string, n int) string {
-	i := 0
-	for i < len(s) {
-		w := 1
-		if s[i] >= 128 {
-			w++
-		}
-		if i+w > min(len(s), n) {
-			break
-		}
-		i += w
-	}
-	return s[:i]
 }

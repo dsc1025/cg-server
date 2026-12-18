@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 type HouseContract struct {
@@ -21,7 +22,7 @@ func contractFile(dir string, floor, x, y int) (string, error) {
 }
 func (c HouseContract) valid() bool {
 	for _, v := range []string{c.Account, c.Character, c.Identifier} {
-		if v == "" || strings.ContainsAny(v, "\r\n\x00") {
+		if v == "" || !utf8.ValidString(v) || strings.ContainsAny(v, "\r\n\x00") {
 			return false
 		}
 	}
@@ -40,7 +41,7 @@ func LoadContract(dir string, floor, x, y int) (HouseContract, error) {
 	if err != nil {
 		return c, err
 	}
-	b, err := os.ReadFile(p)
+	b, err := ReadText(p)
 	if err != nil {
 		return c, err
 	}

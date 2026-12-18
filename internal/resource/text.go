@@ -15,12 +15,10 @@ import (
 type Charset uint8
 
 const (
-	Auto Charset = iota
-	UTF8
+	UTF8 Charset = iota
 	CP950
 	CP936
 )
-const chunk = 65535
 
 func Decode(data []byte, charset Charset) ([]byte, error) {
 	var converter encoding.Encoding
@@ -42,33 +40,6 @@ func Decode(data []byte, charset Charset) ([]byte, error) {
 		return nil, errors.New("invalid legacy text")
 	}
 	return result, nil
-}
-
-// Detect probes the same fgets-sized chunks as the legacy resource reader.
-func Detect(data []byte) Charset {
-	for _, cs := range []Charset{UTF8, CP950} {
-		valid := true
-		for rest := data; len(rest) > 0; {
-			n := min(chunk, len(rest))
-			if i := bytes.IndexByte(rest[:n], '\n'); i >= 0 {
-				n = i + 1
-			}
-			line := rest[:n]
-			rest = rest[n:]
-			if line[0] == '#' {
-				continue
-			}
-			line, _, _ = bytes.Cut(line, []byte{0})
-			if _, e := Decode(line, cs); e != nil {
-				valid = false
-				break
-			}
-		}
-		if valid {
-			return cs
-		}
-	}
-	return CP936
 }
 
 // glibc CP950 reserves C6A1 through C8FE for private use. Big5-HKSCS assigns other runes there.
@@ -128,40 +99,20 @@ func Field(data []byte, cs Charset, capacity int) (string, error) {
 	}
 	return string(decoded), nil
 }
-func ReadText(path string, cs Charset) ([]byte, error) {
-	b, e := os.ReadFile(path)
-	if e != nil {
-		return nil, e
+func ReadText(path string) ([]byte, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
 	}
-	if cs == Auto {
-		cs = Detect(b)
-		var out bytes.Buffer
-		for len(b) > 0 {
-			line, rest, found := bytes.Cut(b, []byte{'\n'})
-			b = rest
-			if len(line) == 0 || line[0] != '#' {
-				v, err := Decode(line, cs)
-				if err != nil {
-					return nil, fmt.Errorf("%s: %w", path, err)
-				}
-				out.Write(v)
+	b = bytes.TrimPrefix(b, []byte("\xef\xbb\xbf"))
+	if !utf8.Valid(b) {
+		line := 1
+		for part := range bytes.SplitSeq(b, []byte{'\n'}) {
+			if !utf8.Valid(part) {
+				return nil, fmt.Errorf("%s:%d: invalid UTF-8", path, line)
 			}
-			if found {
-				out.WriteByte('\n')
-			}
+			line++
 		}
-		return out.Bytes(), nil
 	}
-	v, e := Decode(b, cs)
-	if e != nil {
-		return nil, fmt.Errorf("%s: %w", path, e)
-	}
-	return v, nil
-}
-
-func YAMLCharset(key string) Charset {
-	if key == "petstylefile" {
-		return CP936
-	}
-	return UTF8
+	return b, nil
 }

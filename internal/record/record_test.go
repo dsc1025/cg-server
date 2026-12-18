@@ -12,7 +12,7 @@ func TestRecords(t *testing.T) {
 		}
 	}
 	s := strings.Repeat("中", 11)
-	if len(PetName(s)) != 30 || len(GuildName(s)) != 30 || len(PetMailName(s)) != 31 || len(ProfileMail(s)) != 33 {
+	if len(PetName(s)) != 30 || len(GuildName(s)) != 30 || len(PetMailName(s)) != 30 || len(ProfileMail(s)) != 33 {
 		t.Fatal("capacity")
 	}
 	v, ok := PetBackup(strings.Repeat(",", 31))

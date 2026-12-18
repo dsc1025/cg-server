@@ -81,6 +81,10 @@ func TestUpstreamHandshake(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if c.Upstream != "" {
+		t.Fatal("legacy setup unexpectedly enabled upstream")
+	}
+	c.Upstream = mock.Addr().String()
 	c.Address = "127.0.0.1:0"
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -112,5 +116,15 @@ func TestUpstreamHandshake(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("stop timeout")
+	}
+}
+
+func TestStandaloneConfig(t *testing.T) {
+	c, err := networkConfig(config.Setup{
+		Text:    map[string]string{"gameservname": "local"},
+		Numbers: map[string]int32{"servernumber": 1, "fdnum": 8, "port": 19032},
+	})
+	if err != nil || c.Upstream != "" || c.Address != ":19032" {
+		t.Fatal(c, err)
 	}
 }

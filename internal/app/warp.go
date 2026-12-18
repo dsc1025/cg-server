@@ -143,7 +143,9 @@ func (s *server) warpParty(p *link, to resource.Point, now time.Time) bool {
 				s.sendSelection(other, []byte(t.notice))
 			}
 		})
+		s.cfg.events.print("[传送] 会话 %d，地图 %d/%d，坐标 (%d,%d)", q.entry.ID.Serial, c.Map, c.Floor, c.X, c.Y)
 		if s.saves.queue != nil && !s.saves.checkpoint(q.entry.ID) {
+			s.cfg.events.print("[警告] 会话 %d，传送检查点保存请求失败", q.entry.ID.Serial)
 			q.entry.Closing = true
 		}
 	}

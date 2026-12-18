@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 type Options struct {
@@ -17,16 +18,12 @@ func limited(s string, capacity int) string {
 	if len(s) < capacity {
 		return s
 	}
-	i := 0
-	for i < len(s) {
-		n := 1
-		if s[i] >= 128 && i+1 < len(s) {
-			n++
-		}
-		if i+n >= capacity {
-			break
-		}
-		i += n
+	if capacity <= 1 {
+		return ""
+	}
+	i := capacity - 1
+	for i > 0 && !utf8.RuneStart(s[i]) {
+		i--
 	}
 	return s[:i]
 }

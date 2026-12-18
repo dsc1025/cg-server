@@ -18,6 +18,7 @@ type Sources struct {
 	DungeonLimit                 int32
 	Path                         func(string) string
 	Enabled                      func(string) bool
+	Loaded                       func(string, *Data)
 }
 type Data struct {
 	savedAreas                  []Area
@@ -50,6 +51,7 @@ type Data struct {
 
 func (d *Data) Raw(key string) string         { return string(d.files[key]) }
 func (d *Data) Available(key string) bool     { _, ok := d.files[key]; return ok }
+func (d *Data) ProblemCount() int             { return len(d.degraded) }
 func (d *Data) Problem(key string) error      { return d.degraded[key] }
 func (d *Data) Directory(key string) []string { return append([]string(nil), d.directories[key]...) }
 
@@ -159,6 +161,9 @@ func Load(s Sources) (*Data, error) {
 				}
 				break
 			}
+			if s.Loaded != nil {
+				s.Loaded(key, d)
+			}
 		}
 	}
 	if s.RebirthLevels < 0 || s.RebirthLevels > 30 {
@@ -183,20 +188,7 @@ func (d *Data) read(key, path string) error {
 		})
 	}
 	stored := key == "tech_areafile" || key == "dungeonnpcfile"
-	charset := Auto
-	switch key {
-	case "loginpointfile", "petstylefile", "skillgroupfile", "passivefile", "itemmaterialextfile", "headgear":
-		charset = YAMLCharset(key)
-	}
-	var b []byte
-	var e error
-	if key == "npcfile" || key == "shipfile" || key == "profilelist" || key == "aboutlist" || key == "titlenamefile" || key == "badmsgtxtfile" || key == "msgtxtfile" || key == "jobsfile" || key == "skillfile" || key == "techfile" || key == "itemfile" || key == "enemybasefile" || key == "enemyfile" || key == "dungeonconffile" {
-		b, e = ReadText(path, Auto)
-	} else if charset == Auto {
-		b, e = os.ReadFile(path)
-	} else {
-		b, e = ReadText(path, charset)
-	}
+	b, e := ReadText(path)
 	if stored && errors.Is(e, os.ErrNotExist) {
 		return nil
 	}
@@ -206,7 +198,8 @@ func (d *Data) read(key, path string) error {
 	if bytes.IndexByte(b, 0) >= 0 {
 		return errors.New("embedded NUL")
 	}
-	if charset != Auto {
+	switch key {
+	case "loginpointfile", "petstylefile", "skillgroupfile", "passivefile", "itemmaterialextfile", "headgear":
 		if _, e = ParseYAML(path, b); e != nil {
 			return e
 		}

@@ -11,7 +11,7 @@ func parseAI(raw string) map[int32]AI {
 	out := make(map[int32]AI)
 	var f [41]int32
 	fill(f[:], -1)
-	rows(raw, 256, func(row []string) {
+	rows(raw, func(row []string) {
 		columns(row, f[:])
 		if len(row) < 41 {
 			return

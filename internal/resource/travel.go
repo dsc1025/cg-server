@@ -42,7 +42,7 @@ func (t *Travel) ships(raw string) error {
 	groups := map[int32]bool{}
 	var highest int32
 	stopped := false
-	rows(raw, 256, func(f []string) {
+	rows(raw, func(f []string) {
 		if stopped {
 			return
 		}
@@ -68,7 +68,7 @@ func (t *Travel) ships(raw string) error {
 func (t *Travel) harbors(raw string) error {
 	t.Harbors = make(map[int32]Harbor)
 	var highest int32
-	rows(raw, 256, func(f []string) {
+	rows(raw, func(f []string) {
 		h := Harbor{Name: clip(f[0], 31)}
 		columns(f[1:], h.Fields[:])
 		id := h.Fields[0]
@@ -86,9 +86,9 @@ func (t *Travel) harbors(raw string) error {
 }
 func (t *Travel) bosses(raw string) {
 	var entries []Boss
-	rows(raw, 256, func([]string) { entries = append(entries, Boss{}) })
+	rows(raw, func([]string) { entries = append(entries, Boss{}) })
 	front, back, count := 0, len(entries), 0
-	rows(raw, 256, func(f []string) {
+	rows(raw, func(f []string) {
 		if len(f) < 8 {
 			return
 		}
@@ -97,7 +97,7 @@ func (t *Travel) bosses(raw string) {
 		if len(f) >= 9 {
 			b.Name = f[8]
 			if len(f) > 9 || len(b.Name) >= 64 {
-				b.Name = legacyPrefix(b.Name, 63)
+				b.Name = clip(b.Name, 63)
 			}
 			count++
 		}

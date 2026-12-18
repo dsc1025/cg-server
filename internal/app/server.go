@@ -50,13 +50,23 @@ type server struct {
 }
 
 func runServer(ctx context.Context, cfg settings, c network.Config, out io.Writer) error {
+	begin := time.Now()
 	l, err := network.Listen(ctx, c)
 	if err != nil {
-		return fmt.Errorf("listen: %w", err)
+		return fmt.Errorf("游戏端口监听失败：%w", err)
 	}
 	defer l.Close()
+	cfg.events.print("[网络] 已监听 %s，连接槽位 %d，耗时 %s", l.Address(), c.Slots, elapsed(begin))
+	if c.Upstream != "" {
+		cfg.events.print("[上游] 正在连接 %s", c.Upstream)
+	}
 	s := server{cfg: cfg, socket: l, table: session.NewTable(c.Slots, cfg.setup.Text["extraipaddress"], cfg.setup.Numbers["allowerrornum"]), links: make(map[int]*link)}
 	s.registration = registrationSettings(cfg)
+	if s.registration.policy.Enabled {
+		cfg.events.print("[注册] 已开放，间隔 %d 秒，每个地址每日上限 %d", s.registration.policy.Interval, s.registration.policy.Limit)
+	} else {
+		cfg.events.print("[注册] 未开放")
+	}
 	v := cfg.setup.Numbers
 	s.policy = session.Policy{Interval: uint32(v["fctime"]), Count: uint32(v["fccount"]), Wait: uint32(v["fcwait"]), KickFast: v["unfairuserdown"] == 1, KickMacro: v["macrouserdown"] == 1}
 	s.route.onlineElsewhere = s.table.OnlineElsewhere
@@ -74,10 +84,13 @@ func runServer(ctx context.Context, cfg settings, c network.Config, out io.Write
 		file.Close()
 	}
 	steps := map[game.Phase]game.Step{game.Accept: s.accept, game.Connections: s.step}
+	var instanceLost <-chan error
 	if cfg.store != nil {
+		begin = time.Now()
 		if err := s.initWorld(); err != nil {
-			return err
+			return fmt.Errorf("世界初始化失败：%w", err)
 		}
+		cfg.events.print("[世界] 初始化完成，耗时 %s", elapsed(begin))
 		epoch := time.Now()
 		rng := random.New(random.Seed(epoch.UnixNano(), time.Since(epoch).Nanoseconds(), os.Getpid()))
 		s.luckRoll = rng.Selection.Next
@@ -92,12 +105,20 @@ func runServer(ctx context.Context, cfg settings, c network.Config, out io.Write
 		s.route.handlers["delete"] = s.deleteCharacter(cfg.store.DeleteCharacter)
 		s.route.handlers["creation"] = s.createCharacter(cfg.store)
 		s.route.handlers["authenticate"] = s.authentication(cfg.store.Login)
-		workerCtx, stopWorkers := context.WithCancel(context.WithoutCancel(ctx))
+		instance, recovered, err := cfg.store.StartInstance(ctx, cfg.setup.Text["gameservname"])
+		if err != nil {
+			return fmt.Errorf("取得单实例锁或恢复在线锁失败：%w", err)
+		}
+		defer instance.Close()
+		instanceLost = instance.Lost()
+		cfg.events.print("[在线锁] 已取得数据库独占运行权，回收残留账号及 IP 锁记录共 %d 行", recovered)
+		workerCtx, stopWorkers := context.WithCancel(instance.Context(context.WithoutCancel(ctx)))
 		q, err := newOrdered(workerCtx, 4, int(v["dbquenum"]))
 		if err != nil {
 			stopWorkers()
 			return err
 		}
+		q.events = cfg.events
 		defer func() {
 			stopWorkers()
 			q.pool.Stop()
@@ -113,7 +134,7 @@ func runServer(ctx context.Context, cfg settings, c network.Config, out io.Write
 	if e != nil {
 		return e
 	}
-	if _, err = fmt.Fprintf(out, "cg-server %s/%s (%s) listening on %s\n", runtime.GOOS, runtime.GOARCH, runtime.Version(), l.Address()); err != nil {
+	if _, err = fmt.Fprintf(out, "%s [就绪] cg-server %s/%s (%s)，启动耗时 %s，等待客户端连接 %s\n", time.Now().Format(time.DateTime), runtime.GOOS, runtime.GOARCH, runtime.Version(), elapsed(cfg.started), l.Address()); err != nil {
 		return err
 	}
 	delay := max(time.Millisecond, cfg.runtime.Idle)
@@ -122,21 +143,26 @@ func runServer(ctx context.Context, cfg settings, c network.Config, out io.Write
 	for {
 		select {
 		case <-ctx.Done():
+			cfg.events.print("[关闭] 收到停止请求，正在处理存档及待完成任务")
 			s.draining = true
 			loop.Drain()
 			if s.saves != nil {
 				deadline, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 				defer cancel()
 				if err := s.saves.drain(deadline); err != nil {
-					return err
+					return fmt.Errorf("停止时存档未完成：%w", err)
 				}
 			}
 			if cfg.data != nil {
-				return cfg.data.FlushRuntime(cfg.sources())
+				if err := cfg.data.FlushRuntime(cfg.sources()); err != nil {
+					return fmt.Errorf("运行数据写入失败：%w", err)
+				}
 			}
 			return nil
+		case err := <-instanceLost:
+			return fmt.Errorf("单实例锁连接失效，已停止服务，未存档进度可能丢失：%w", err)
 		case err := <-l.Failed():
-			return err
+			return fmt.Errorf("网络监听中断：%w", err)
 		case now := <-ticker.C:
 			if e := loop.Step(now); e != nil {
 				return e
@@ -145,6 +171,11 @@ func runServer(ctx context.Context, cfg settings, c network.Config, out io.Write
 	}
 }
 func (s *server) accept(t game.Tick) error {
+	select {
+	case err := <-s.socket.DialFailed():
+		s.cfg.events.print("[警告] 上游连接失败，将自动重试，连续失败不重复提示：%v", err)
+	default:
+	}
 	select {
 	case conn := <-s.socket.Upstream():
 		s.attach(conn, true, t.Wall)
@@ -164,6 +195,7 @@ func (s *server) attach(conn net.Conn, up bool, now time.Time) {
 	host, _, _ := net.SplitHostPort(conn.RemoteAddr().String())
 	e := s.table.Attach(host, uint32(now.Unix()), up)
 	if e == nil {
+		s.cfg.events.print("[网络] 连接未获分配会话，来源 %s", host)
 		conn.Close()
 		if up {
 			s.socket.Disconnected()
@@ -174,8 +206,12 @@ func (s *server) attach(conn net.Conn, up bool, now time.Time) {
 	s.links[e.ID.Slot] = p
 	index, _ := slices.BinarySearch(s.slots, e.ID.Slot)
 	s.slots = slices.Insert(s.slots, index, e.ID.Slot)
+	if !up {
+		s.cfg.events.print("[连接] 会话 %d，来源 %s", e.ID.Serial, host)
+	}
 	if up {
-		s.upstream = &upstream{id: e.ID, locked: s.table.Locked}
+		s.cfg.events.print("[上游] TCP 已连接 %s，等待认证", conn.RemoteAddr())
+		s.upstream = &upstream{events: s.cfg.events, id: e.ID, locked: s.table.Locked}
 		c := s.cfg.setup
 		if !p.peer.Queue(s.upstream.login(c.Text["gameservname"], c.Text["acpasswd"], c.Numbers["servernumber"])) {
 			p.peer.Close()
@@ -190,14 +226,23 @@ func (s *server) step(t game.Tick) error {
 			continue
 		}
 		p.peer.Close()
-		s.table.Disconnect(p.entry.ID, p.peer.ReadFailed() || p.entry.Expired(uint32(t.Wall.Unix())))
-		if s.saves != nil && p.entry.Phase() == session.Saving {
-			s.saves.save(p.entry.ID)
+		dropped := p.entry.Phase() == session.Online
+		s.table.Disconnect(p.entry.ID, dropped)
+		if dropped && s.saves != nil {
+			s.cfg.events.print("[掉线] 会话 %d，角色编号 %d，正在存档", p.entry.ID.Serial, p.owner.Registration)
+			if !s.saves.save(p.entry.ID) {
+				if _, queued := s.saves.pending[p.entry.ID]; !queued {
+					s.cfg.events.print("[警告] 会话 %d，无法生成离线存档，保留账号锁", p.entry.ID.Serial)
+				}
+			}
 		}
 		delete(s.links, slot)
 		if p.entry.Upstream {
+			s.cfg.events.print("[上游] 连接已断开，将自动重连")
 			s.upstream = nil
 			s.socket.Disconnected()
+		} else {
+			s.cfg.events.print("[断开] 会话 %d，来源 %s", p.entry.ID.Serial, p.ip)
 		}
 	}
 	s.slots = slices.DeleteFunc(s.slots, func(slot int) bool { return s.links[slot] == nil })

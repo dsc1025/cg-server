@@ -30,16 +30,29 @@ func TestText(t *testing.T) {
 			t.Fatal("invalid tail")
 		}
 	}
-	if Detect([]byte("#\xff\n中文")) != UTF8 || Detect([]byte("\xa4\xa4")) != CP950 || Detect([]byte("\x81\x40")) != CP936 {
-		t.Fatal("probe order")
-	}
 	t.Chdir(t.TempDir())
-	s := strings.Repeat("x", 70000) + ",,\r\n"
-	if e := os.WriteFile("资源", []byte("#\xff\n"+s), 0600); e != nil {
+	if e := os.WriteFile("资源", []byte("正常\n\xbc\xf2"), 0600); e != nil {
 		t.Fatal(e)
 	}
-	v, e := ReadText("资源", Auto)
-	if e != nil || string(v) != "\n"+s {
+	if _, e := ReadText("资源"); e == nil || !strings.Contains(e.Error(), ":2:") {
+		t.Fatal("missing UTF-8 error on line 2", e)
+	}
+	s := strings.Repeat("中", 24000) + ",,\r\n"
+	if e := os.WriteFile("资源", []byte("\ufeff"+s), 0600); e != nil {
+		t.Fatal(e)
+	}
+	v, e := ReadText("资源")
+	if e != nil || string(v) != s {
 		t.Fatal(len(v), e)
+	}
+	count := 0
+	lines(string(v), func(line string) {
+		count++
+		if line != strings.TrimSuffix(s, "\r\n") {
+			t.Fatal("split UTF-8 record")
+		}
+	})
+	if count != 1 || clip("甲乙", 5) != "甲" || clip("甲😀", 6) != "甲" {
+		t.Fatal("UTF-8 boundary")
 	}
 }

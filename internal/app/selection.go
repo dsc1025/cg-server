@@ -72,6 +72,7 @@ func (s *server) listCharacters(db selectionStore) handler {
 				return
 			}
 			if err != nil {
+				s.cfg.events.print("[角色列表] 会话 %d，读取失败，%s", id.Serial, businessError(err))
 				e.Closing = true
 				return
 			}
@@ -80,11 +81,8 @@ func (s *server) listCharacters(db selectionStore) handler {
 				e.Closing = true
 				return
 			}
-			if list.Locked {
-				s.checkLock(list.Server, string(account))
-			} else {
-				s.table.Listed(id)
-			}
+			s.cfg.events.print("[角色列表] 会话 %d，角色 %d，锁定 %t", id.Serial, len(list.Entries), list.Locked)
+			s.table.Listed(id)
 			s.sendSelection(p, reply)
 		}}
 		if s.saves.queue.submit(j) == nil {
@@ -109,7 +107,10 @@ func (s *server) createCharacter(db selectionStore) handler {
 		if p == nil || p.entry != e || p.login.cdkey == "" {
 			return handled, nil
 		}
-		reject := func(message string) (outcome, []byte) { return handled, creationResponse(false, -1, message) }
+		reject := func(message string) (outcome, []byte) {
+			s.cfg.events.print("[创建角色] 会话 %d，请求未通过或任务未入队", id.Serial)
+			return handled, creationResponse(false, -1, message)
+		}
 		switch e.Phase() {
 		case session.Connected, session.Authenticating:
 			return reject("authorization required\n")
@@ -145,6 +146,11 @@ func (s *server) createCharacter(db selectionStore) handler {
 			reg, createErr = db.CreateCharacter(ctx, account, b, uint32(current))
 			return nil
 		}, done: func(err error) {
+			if failure := errors.Join(err, createErr); failure == nil {
+				s.cfg.events.print("[创建角色] 会话 %d，创建成功，角色编号 %d", id.Serial, reg)
+			} else {
+				s.cfg.events.print("[创建角色] 会话 %d，失败，%s", id.Serial, businessError(failure))
+			}
 			if s.table.Find(id) != e || s.links[id.Slot] != p || e.Closing || !s.table.Created(id) {
 				return
 			}
