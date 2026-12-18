@@ -1,4 +1,4 @@
-#ItemID:道具ID	HeadImageID:显示的图档ID
+#ItemID:閬撳叿ID	HeadImageID:鏄剧ず鐨勫浘妗D
 18195	21503
 607700	114170
 607701	114171

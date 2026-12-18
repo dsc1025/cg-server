@@ -1,5 +1,5 @@
 block ItemSpace == 0
-	 ##1100001	\n\n\n\n\n@cÎïÆ·À¸ÒÑ¾­ÂúÁË¡£	1
+	 ##1100001	\n\n\n\n\n@cç‰©å“æ å·²ç»æ»¡äº†ã€‚	1
 	 EndWindow 1100001
 block Item 18324>0
 	 if LocalCount6 > 14
