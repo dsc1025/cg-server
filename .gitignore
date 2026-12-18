@@ -1,6 +1,7 @@
 .DS_Store
 .vscode
 .agents
+bin
 agents.md
 map
 npc
