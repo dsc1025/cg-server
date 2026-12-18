@@ -134,22 +134,50 @@ REA_ANALYSIS_PROVIDER = 'ghidra'
 
 重新打开 Codex，查看 REA 工具是否出现。排障先核对 `node.exe`、`rea.mjs`、`JAVA_HOME\bin\java.exe` 和 Ghidra 安装根目录。工具可见之后，如需实际分析，再用获准的本地样本验证。
 
-## 4. Windows 开发环境
+## 4. Windows 开发环境清单
 
-原机 Windows amd64，Go 安装目录 `C:\Program Files\Go`，版本文件为 **go1.27.3**。[go.mod](go.mod) 声明 Go 1.27.0。建议家中同版本，准备 PowerShell、Git、OpenSSH 客户端。断点调试另配 Delve，Windows 竞态检查需要可用的 cgo 和兼容 C 编译器。原机当前 PATH 未找到 dlv、gcc，普通 Go 服务端构建不依赖旧 C 工程。
+下表记录原机配置，供家中电脑逐项对照。路径中的 `%USERPROFILE%` 使用家中登录用户的目录，原机为 `C:\Users\ding`。
 
-~~~powershell
-Set-Location C:\Work\CG\cg-server
-go version
-go env GOOS GOARCH CGO_ENABLED GOPATH
-go mod download
-go mod verify
-go test ./...
-go vet ./...
-gofmt -l ./cmd ./internal
-~~~
+### 系统与工具
 
-首次下载需能访问模块源。依赖版本以 `go.mod` 和 `go.sum` 为准，不执行自动升级。前两项代码检查应无失败，gofmt 应无文件输出。资源测试会使用仓库内配置与地图。若失败，先核对资源目录和工作目录。
+| 项目 | 原机版本或设置 | 路径与说明 |
+|---|---|---|
+| Windows | 25H2，x64，系统版本 26200.8037 | Go 本地目标为 `windows/amd64` |
+| 项目根目录 | `C:\Work\CG\cg-server` | 启动和调试的工作目录，入口为 `./cmd/cg-server` |
+| Go SDK | **1.27.3** | `C:\Program Files\Go`，其中 `bin` 包含 `go.exe` 和 `gofmt.exe` |
+| Git for Windows | 2.45.1.windows.1 | `C:\Program Files\Git\cmd\git.exe` |
+| Windows OpenSSH 客户端 | 9.5p2 | `C:\Windows\System32\OpenSSH\ssh.exe`，用户配置为 `%USERPROFILE%\.ssh\config` |
+| PowerShell | 7.7.0 | 本次 Codex 会话内置的 PowerShell 版本，未核实独立终端版本 |
+| VS Code 与调试工具 | 项目 `.vscode/settings.json` 为空对象，未见 `launch.json` | 当前 PATH 未找到 `code`、`dlv`、`gopls` 或 `gcc`，未确认编辑器插件和断点调试配置 |
+| Linux 交叉编译目标 | Debian 13，`linux/amd64` | 仅交叉编译窗口设置 `CGO_ENABLED=0`，详见第 6 节 |
+
+### Go 环境变量
+
+| 项目 | 原机值 | 设置来源 |
+|---|---|---|
+| 系统 PATH 相关条目 | `C:\Program Files\Go\bin`、`C:\Program Files\Git\cmd`、`C:\Windows\System32\OpenSSH\` | 保留家中已有的其他 PATH 条目 |
+| 用户 PATH 相关条目 | `%USERPROFILE%\go\bin` | 用户安装的 Go 工具目录 |
+| `GOPATH` | `%USERPROFILE%\go` | 用户环境变量 |
+| `GOPROXY` | `https://proxy.golang.org,direct` | Go SDK 的 `go.env` 默认值 |
+| `GOSUMDB` | `sum.golang.org` | Go SDK 的 `go.env` 默认值 |
+| `GOTOOLCHAIN` | `auto` | Go SDK 的 `go.env` 默认值 |
+| `GOROOT`、`GOBIN`、`GOMODCACHE`、`GOFLAGS`、`GOWORK` | 未显式设置 | 使用工具链默认行为 |
+| `GOOS`、`GOARCH`、`GOAMD64`、`CGO_ENABLED`、`CC` | 原机当前会话未显式设置 | 避免把 Linux 交叉编译变量永久写入 Windows 用户环境 |
+
+原机未发现用户级 `%APPDATA%\go\env` 覆盖文件。家中若已有自定义配置，需核对其是否覆盖上表默认值。
+
+### 项目依赖
+
+模块名为 `github.com/dsc1025/cg-server`。[go.mod](go.mod) 声明的 Go 版本为 `1.27.0`，原机安装的 SDK 为 `1.27.3`。两台电脑使用同一份 `go.mod` 和 [go.sum](go.sum)。
+
+| 模块 | 版本 | 依赖类型 |
+|---|---|---|
+| `github.com/go-sql-driver/mysql` | v1.9.3 | 直接 |
+| `golang.org/x/text` | v0.34.0 | 直接 |
+| `gopkg.in/yaml.v3` | v3.0.1 | 直接 |
+| `filippo.io/edwards25519` | v1.1.0 | 间接 |
+
+Codex 技能及调用策略见第 2 节，REA、Ghidra、JDK 和 Node 见第 3 节，MySQL 见第 5 节。日常构建与测试命令见 [readme.md](readme.md)。
 
 ## 5. 选择数据库与配置
 
