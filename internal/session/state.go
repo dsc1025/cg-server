@@ -9,6 +9,8 @@ const (
 	Authenticating
 	Selecting
 	Listing
+	Creating
+	Deleting
 	Loading
 	Online
 	Saving
@@ -129,4 +131,36 @@ func (t *Table) Saved(id ID, key character.Key, success bool) bool {
 
 func (e *Entry) Locked(account string) bool {
 	return string(e.account) == account && (e.phase == Loading || e.phase == Online || e.phase == Saving)
+}
+
+func (e *Entry) BeginCreate() bool {
+	if e.phase != Selecting {
+		return false
+	}
+	e.phase = Creating
+	return true
+}
+func (t *Table) Created(id ID) bool {
+	e := t.Find(id)
+	if e == nil || e.phase != Creating {
+		return false
+	}
+	e.phase = Selecting
+	return true
+}
+
+func (e *Entry) BeginDelete(k character.Key) bool {
+	if e.phase != Selecting || e.account != k.Account || e.Closing {
+		return false
+	}
+	e.phase = Deleting
+	return true
+}
+func (t *Table) Deleted(id ID) bool {
+	e := t.Find(id)
+	if e == nil || e.phase != Deleting {
+		return false
+	}
+	e.phase = Selecting
+	return true
 }

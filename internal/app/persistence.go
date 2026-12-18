@@ -5,6 +5,7 @@ import (
 	"errors"
 	"github.com/dsc1025/cg-server/internal/character"
 	"github.com/dsc1025/cg-server/internal/game"
+	"github.com/dsc1025/cg-server/internal/resource"
 	"github.com/dsc1025/cg-server/internal/session"
 	"github.com/dsc1025/cg-server/internal/storage"
 	"time"
@@ -15,14 +16,36 @@ type writer interface {
 	Save(context.Context, storage.Lock, storage.Snapshot, storage.Limits) error
 }
 type player struct {
-	lock        storage.Lock
-	limits      storage.Limits
-	state       character.State
-	bundle      storage.Bundle
-	unavailable bool
-	checkpoint  *pendingJob
+	walk        walkState
+	regionPoint resource.Point
+	techAreas   map[int32]techArea
+
+	displaySlot            int
+	petFrame, petDirection int32
+	guildName, guildTitle  string
+	entryNotice            string
+	area                   resource.EncounterArea
+	effectMask             uint32
+	world                  *game.World
+	presence               *game.Presence
+	accountCtx             context.Context
+	stopAccount            context.CancelFunc
+	lock                   storage.Lock
+	limits                 storage.Limits
+	login                  character.Login
+	timers                 character.Timers
+	position               positionRules
+	petEat                 [5]int32
+	options                [2]int32
+	trial                  int32
+	resolved               int
+	bundle                 storage.Bundle
+	unavailable            bool
+	checkpoint             *pendingJob
 }
 type persistence struct {
+	leaving   func(session.ID, *player)
+	returned  func(session.ID, character.Key)
 	db        writer
 	table     *session.Table
 	queue     *ordered
@@ -34,7 +57,7 @@ type persistence struct {
 func (p *persistence) checkpoint(id session.ID) bool {
 	e := p.table.Find(id)
 	v := p.players[id]
-	if e == nil || e.Closing || v == nil || !e.Owns(v.lock.Key) || v.state.WhichType != 1 {
+	if e == nil || e.Closing || v == nil || !e.Owns(v.lock.Key) || v.login.State.WhichType != 1 {
 		return false
 	}
 	if v.checkpoint != nil || v.unavailable {
@@ -44,14 +67,18 @@ func (p *persistence) checkpoint(id session.ID) bool {
 	if v.bundle.Validate(lock.Key, limits) != nil {
 		return false
 	}
-	snap, err := v.bundle.Freeze(lock.Key, v.state)
+	snap, err := v.snapshot(e, false, time.Now())
 	if err != nil {
 		return false
 	}
 	db := p.db
+	sequence := v.walk.sequence
 	v.checkpoint = p.queue.submit(orderedJob{kind: jobCHECKPOINT, key: lock.Key, work: func(ctx context.Context) error { return db.Checkpoint(ctx, lock, snap, limits) }, done: func(err error) {
 		if p.players[id] == v {
 			v.checkpoint = nil
+			if v.walk.sequence != sequence && e.Owns(lock.Key) && !e.Closing && !p.checkpoint(id) {
+				e.Closing = true
+			}
 		}
 	}})
 	return v.checkpoint != nil
@@ -69,7 +96,7 @@ func (p *persistence) save(id session.ID) bool {
 			return false
 		}
 		var err error
-		snap, err = v.bundle.Freeze(lock.Key, v.state)
+		snap, err = v.snapshot(e, true, time.Now())
 		if err != nil {
 			return false
 		}
@@ -78,7 +105,24 @@ func (p *persistence) save(id session.ID) bool {
 		}
 		p.pending[id] = snap
 	}
-	job := p.queue.submit(orderedJob{kind: jobSAVE, key: lock.Key, work: func(ctx context.Context) error { return db.Save(ctx, lock, snap, limits) }, done: func(err error) { p.table.Saved(id, lock.Key, err == nil) }})
+	if v.presence != nil {
+		if p.leaving != nil {
+			p.leaving(id, v)
+		}
+		if !v.world.Leave(v.presence) {
+			return false
+		}
+		v.walk = walkState{}
+		v.presence = nil
+	}
+	if v.stopAccount != nil {
+		v.stopAccount()
+	}
+	job := p.queue.submit(orderedJob{kind: jobSAVE, key: lock.Key, work: func(ctx context.Context) error { return db.Save(ctx, lock, snap, limits) }, done: func(err error) {
+		if p.table.Saved(id, lock.Key, err == nil) && p.returned != nil {
+			p.returned(id, lock.Key)
+		}
+	}})
 	if job == nil {
 		return false
 	}

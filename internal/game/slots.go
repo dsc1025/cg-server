@@ -34,9 +34,9 @@ func NewSlots[T any](base, capacity int) (*Slots[T], error) {
 
 func (s *Slots[T]) Acquire(value T) (Handle[T], bool) {
 	i := len(s.entries)
-	if n := len(s.free); n > 0 {
-		i = s.free[n-1]
-		s.free = s.free[:n-1]
+	if i == s.limit && len(s.free) > 0 {
+		i = s.free[0]
+		s.free = s.free[1:]
 	} else {
 		if i == s.limit {
 			return Handle[T]{}, false

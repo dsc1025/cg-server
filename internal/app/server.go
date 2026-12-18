@@ -7,6 +7,7 @@ import (
 	"github.com/dsc1025/cg-server/internal/game"
 	"github.com/dsc1025/cg-server/internal/network"
 	"github.com/dsc1025/cg-server/internal/protocol"
+	"github.com/dsc1025/cg-server/internal/random"
 	"github.com/dsc1025/cg-server/internal/session"
 	"io"
 	"net"
@@ -17,6 +18,8 @@ import (
 )
 
 type link struct {
+	login     loginIdentity
+	ip        string
 	remainder []byte
 	eof       bool
 	recipient game.Recipient
@@ -27,16 +30,23 @@ type link struct {
 	stream    protocol.Stream
 }
 type server struct {
-	saves    *persistence
-	policy   session.Policy
-	cfg      settings
-	socket   *network.Listener
-	table    *session.Table
-	links    map[int]*link
-	slots    []int
-	dict     []byte
-	upstream *upstream
-	route    router
+	lastEffectSecond int64
+	guildTimeActive  bool
+	world            *game.World
+	draining         bool
+	luckRoll         func() uint32
+	itemRoll         func(int, int) int
+	registration     registrationConfig
+	saves            *persistence
+	policy           session.Policy
+	cfg              settings
+	socket           *network.Listener
+	table            *session.Table
+	links            map[int]*link
+	slots            []int
+	dict             []byte
+	upstream         *upstream
+	route            router
 }
 
 func runServer(ctx context.Context, cfg settings, c network.Config, out io.Writer) error {
@@ -46,6 +56,7 @@ func runServer(ctx context.Context, cfg settings, c network.Config, out io.Write
 	}
 	defer l.Close()
 	s := server{cfg: cfg, socket: l, table: session.NewTable(c.Slots, cfg.setup.Text["extraipaddress"], cfg.setup.Numbers["allowerrornum"]), links: make(map[int]*link)}
+	s.registration = registrationSettings(cfg)
 	v := cfg.setup.Numbers
 	s.policy = session.Policy{Interval: uint32(v["fctime"]), Count: uint32(v["fccount"]), Wait: uint32(v["fcwait"]), KickFast: v["unfairuserdown"] == 1, KickMacro: v["macrouserdown"] == 1}
 	s.route.onlineElsewhere = s.table.OnlineElsewhere
@@ -64,6 +75,23 @@ func runServer(ctx context.Context, cfg settings, c network.Config, out io.Write
 	}
 	steps := map[game.Phase]game.Step{game.Accept: s.accept, game.Connections: s.step}
 	if cfg.store != nil {
+		if err := s.initWorld(); err != nil {
+			return err
+		}
+		epoch := time.Now()
+		rng := random.New(random.Seed(epoch.UnixNano(), time.Since(epoch).Nanoseconds(), os.Getpid()))
+		s.luckRoll = rng.Selection.Next
+		s.route.handlers["warp_event"] = s.receiveWarp
+		s.route.handlers["walk"] = s.receiveWalk
+		s.route.handlers["client_flags"] = s.clientFlags
+		s.route.handlers["map"] = s.mapRequest
+		s.route.handlers["select"] = s.selectCharacter(cfg.store, s.enter)
+		s.route.handlers["logout"] = reports(s.policy, cfg.messages[1382], s.logout)["logout"]
+		s.itemRoll = func(a, b int) int { return int(rng.Battle.Between(int32(a), int32(b))) }
+		s.route.handlers["list"] = s.listCharacters(cfg.store)
+		s.route.handlers["delete"] = s.deleteCharacter(cfg.store.DeleteCharacter)
+		s.route.handlers["creation"] = s.createCharacter(cfg.store)
+		s.route.handlers["authenticate"] = s.authentication(cfg.store.Login)
 		workerCtx, stopWorkers := context.WithCancel(context.WithoutCancel(ctx))
 		q, err := newOrdered(workerCtx, 4, int(v["dbquenum"]))
 		if err != nil {
@@ -77,7 +105,8 @@ func runServer(ctx context.Context, cfg settings, c network.Config, out io.Write
 			for q.collect() > 0 {
 			}
 		}()
-		s.saves = &persistence{db: cfg.store, table: s.table, queue: q, players: make(map[session.ID]*player)}
+		s.saves = &persistence{leaving: s.removePlayer, returned: s.returnToSelection, db: cfg.store, table: s.table, queue: q, players: make(map[session.ID]*player)}
+		steps[game.Walk] = s.tickWalk
 		steps[game.Results] = s.saves.results
 	}
 	loop, e := game.NewLoop(time.Now(), 0, steps)
@@ -93,11 +122,17 @@ func runServer(ctx context.Context, cfg settings, c network.Config, out io.Write
 	for {
 		select {
 		case <-ctx.Done():
+			s.draining = true
 			loop.Drain()
 			if s.saves != nil {
 				deadline, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 				defer cancel()
-				return s.saves.drain(deadline)
+				if err := s.saves.drain(deadline); err != nil {
+					return err
+				}
+			}
+			if cfg.data != nil {
+				return cfg.data.FlushRuntime(cfg.sources())
 			}
 			return nil
 		case err := <-l.Failed():
@@ -135,7 +170,7 @@ func (s *server) attach(conn net.Conn, up bool, now time.Time) {
 		}
 		return
 	}
-	p := &link{recipient: game.Recipient{ID: e.ID, Team: -1, Guild: -1, Battle: -1}, entry: e, peer: network.Open(conn), stream: protocol.Stream{Upstream: up}}
+	p := &link{ip: host, recipient: game.Recipient{ID: e.ID, Team: -1, Guild: -1, Battle: -1}, entry: e, peer: network.Open(conn), stream: protocol.Stream{Upstream: up}}
 	s.links[e.ID.Slot] = p
 	index, _ := slices.BinarySearch(s.slots, e.ID.Slot)
 	s.slots = slices.Insert(s.slots, index, e.ID.Slot)
@@ -148,11 +183,10 @@ func (s *server) attach(conn net.Conn, up bool, now time.Time) {
 	}
 }
 func (s *server) step(t game.Tick) error {
-	next := s.slots[:0]
+	s.refreshEffects(t.Wall)
 	for _, slot := range s.slots {
 		p := s.links[slot]
 		if s.advance(p, t.Wall) {
-			next = append(next, slot)
 			continue
 		}
 		p.peer.Close()
@@ -166,7 +200,7 @@ func (s *server) step(t game.Tick) error {
 			s.socket.Disconnected()
 		}
 	}
-	s.slots = next
+	s.slots = slices.DeleteFunc(s.slots, func(slot int) bool { return s.links[slot] == nil })
 	return nil
 }
 func (s *server) advance(p *link, now time.Time) bool {
@@ -222,6 +256,8 @@ func (s *server) advance(p *link, now time.Time) bool {
 		var reply []byte
 		if e.Upstream {
 			status, reply = s.upstream.receive(e.ID, line)
+		} else if p.stream.Registration() {
+			status, reply = s.register(p, line)
 		} else {
 			status, reply = s.route.route(e, p.owner, line, now)
 		}
@@ -240,4 +276,11 @@ func (s *server) advance(p *link, now time.Time) bool {
 		b, err := p.stream.Encode(raw, s.dict, false)
 		return err == nil && p.peer.Queue(b)
 	})
+}
+
+func (s *server) initWorld() error {
+	n := s.cfg.setup.Numbers
+	var err error
+	s.world, err = game.NewWorld(s.cfg.data, game.Capacity{Connections: int(n["fdnum"]), Dummies: int(n["dummynum"]), Pets: int(n["petnum"]), NPCs: int(n["othercharnum"]), Objects: int(n["objnum"]), Items: int(n["itemnum"]), Battles: int(n["battlenum"]), Dungeons: int(n["autodungeonnum"]), MapJobs: int(n["mapjobnum"])})
+	return err
 }

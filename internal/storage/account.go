@@ -34,6 +34,9 @@ func accountName(v string) (string, error) {
 	}
 	return string(b), nil
 }
+func accountDigest(name, password string) string {
+	return fmt.Sprintf("md5:%x", md5.Sum([]byte(password+"_cgmsv_"+strings.ToLower(name))))
+}
 func (a accountRow) verify(name, password string) (string, error) {
 	if a.enabled != 1 {
 		return "", ErrRejected
@@ -45,7 +48,7 @@ func (a accountRow) verify(name, password string) (string, error) {
 		return "", ErrRejected
 	}
 	// Only for existing legacy records; do not expose either representation in logs.
-	digest := fmt.Sprintf("md5:%x", md5.Sum([]byte(password+"_cgmsv_"+strings.ToLower(name))))
+	digest := accountDigest(name, password)
 	if strings.HasPrefix(a.password.String, "md5:") {
 		if subtle.ConstantTimeCompare([]byte(a.password.String), []byte(digest)) != 1 {
 			return "", ErrRejected
@@ -69,7 +72,7 @@ func (s *Store) Authenticate(ctx context.Context, account, password, ip string, 
 			if e := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM tbl_lock2 WHERE IP=?", ip).Scan(&count); e != nil {
 				return e
 			}
-			if count >= limit {
+			if count < 0 || count >= limit {
 				return ErrIPLimit
 			}
 		}
@@ -115,6 +118,26 @@ func one(ctx context.Context, tx *sql.Tx, q string, args ...any) error {
 	}
 	if n != 1 {
 		return ErrConflict
+	}
+	return nil
+}
+
+var ErrAccountVersion = errors.New("account version mismatch")
+
+func (s *Store) Login(ctx context.Context, account, password, ip string, limit int32) error {
+	if _, err := s.Authenticate(ctx, account, password, ip, limit); err != nil {
+		return err
+	}
+	name, err := accountName(account)
+	if err != nil {
+		return err
+	}
+	var trial, down sql.NullInt32
+	if err = s.db.QueryRowContext(ctx, "SELECT TrialFlg,DownFlg FROM tbl_user WHERE CdKey=?", name).Scan(&trial, &down); err != nil {
+		return err
+	}
+	if !trial.Valid || trial.Int32 != 8 {
+		return ErrAccountVersion
 	}
 	return nil
 }

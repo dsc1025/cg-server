@@ -13,12 +13,13 @@ type Lock struct {
 }
 
 func (s *Store) Acquire(ctx context.Context, l Lock, ip string) error {
-	return s.transaction(ctx, func(tx *sql.Tx) error {
-		if e := one(ctx, tx, "INSERT INTO tbl_lock (CdKey,ServerName,RegistNumber,LoginTime) VALUES (?,?,?,?)", l.Key.Account, l.Server, l.Key.Registration, l.LoginTime); e != nil {
-			return e
-		}
-		return one(ctx, tx, "INSERT INTO tbl_lock2 (CdKey,IP) VALUES (?,?)", l.Key.Account, ip)
-	})
+	return s.transaction(ctx, func(tx *sql.Tx) error { return acquire(ctx, tx, l, ip) })
+}
+func acquire(ctx context.Context, tx *sql.Tx, l Lock, ip string) error {
+	if e := one(ctx, tx, "INSERT INTO tbl_lock (CdKey,ServerName,RegistNumber,LoginTime) VALUES (?,?,?,?)", l.Key.Account, l.Server, l.Key.Registration, l.LoginTime); e != nil {
+		return e
+	}
+	return one(ctx, tx, "INSERT INTO tbl_lock2 (CdKey,IP) VALUES (?,?)", l.Key.Account, ip)
 }
 
 const owned = "CdKey=? AND ServerName=? AND RegistNumber=? AND LoginTime=?"

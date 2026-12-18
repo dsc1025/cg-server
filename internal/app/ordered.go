@@ -11,6 +11,9 @@ import (
 
 type operation func(context.Context) error
 type orderedJob struct {
+	second character.AccountID
+	accept func() bool
+	ip     string
 	kind   jobKind
 	key    character.Key
 	work   operation
@@ -47,15 +50,23 @@ func newOrdered(ctx context.Context, count, limit int) (*ordered, error) {
 }
 func (q *ordered) submit(j orderedJob) *pendingJob {
 	switch j.kind {
+	case jobAUTH, jobREGISTER, jobREGISTER_INFO:
+		if j.ip == "" {
+			return nil
+		}
 	case jobSELECT:
 		if j.stale == nil || j.unlock == nil {
 			return nil
 		}
-	case jobSAVE, jobCHECKPOINT, jobDELETE, jobCREATE_GUILD, jobUNLOCK_SELECTION:
+	case jobMOVE_CHARACTER:
+		if j.second == "" || j.second == j.key.Account {
+			return nil
+		}
+	case jobCDKEY_SEARCH, jobISAO_SEARCH, jobCHANGE_ISAO_ID, jobSET_TRIAL, jobRESET_VERUP_KEY, jobVERUP, jobLIST, jobCREATE, jobSAVE, jobCHECKPOINT, jobDELETE, jobCREATE_GUILD, jobUNLOCK_SELECTION:
 	default:
 		return nil
 	}
-	if len(q.pending) >= q.limit || j.key.Account == "" || j.work == nil {
+	if len(q.pending) >= q.limit || (j.key.Account == "" && j.kind != jobREGISTER_INFO) || j.work == nil {
 		return nil
 	}
 	p := &pendingJob{job: j}
@@ -67,12 +78,22 @@ func (q *ordered) submit(j orderedJob) *pendingJob {
 // A failed head stays in place. Other accounts can continue independently.
 func (q *ordered) dispatch() {
 	seen := make(map[character.AccountID]bool)
+	ips := map[string]bool{}
 	for _, p := range q.pending {
 		a := p.job.key.Account
-		if seen[a] {
+		blocked := seen[a] || ips[p.job.ip] || seen[p.job.second]
+		if p.job.second != "" {
+			seen[p.job.second] = true
+		}
+		if a != "" {
+			seen[a] = true
+		}
+		if p.job.ip != "" {
+			ips[p.job.ip] = true
+		}
+		if blocked {
 			continue
 		}
-		seen[a] = true
 		if p.phase == waiting && q.pool.TrySubmit(p) {
 			p.phase = running
 		}
@@ -85,8 +106,8 @@ func (q *ordered) complete(p *pendingJob, e error) {
 		p.phase = uncertain
 		return
 	}
-	if j.kind == jobSELECT && e == nil && j.stale() {
-		p.job = orderedJob{kind: jobUNLOCK_SELECTION, key: j.key, work: j.unlock}
+	if j.kind == jobSELECT && e == nil && (j.stale() || j.accept != nil && !j.accept()) {
+		p.job = orderedJob{kind: jobUNLOCK_SELECTION, key: j.key, ip: j.ip, work: j.unlock}
 		p.phase = waiting
 		return
 	}

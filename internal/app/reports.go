@@ -42,7 +42,9 @@ func reports(policy session.Policy, warning string, save submitSave) map[string]
 				if !save(e.ID, e.Owner()) {
 					return handled, []byte("HMNy failed Cannot\\Ssave \n")
 				}
-				e.Logout()
+				if e.Phase() == session.Online {
+					e.Logout()
+				}
 				return handled, nil
 			default:
 				return handled, []byte("HMNy failed Not\\SLogged\\Sin\\n \n")

@@ -207,7 +207,7 @@ func (r router) route(e *session.Entry, owner character.Key, line []byte, now ti
 	if e.Phase() == session.Online && !e.Owns(owner) {
 		return failed, nil
 	}
-	if (op == "PGXE" || op == "WA" || op == "DE") && len(line) > len(op) && line[len(op)] == 0x17 {
+	if (op == "PGXE" || op == "WA" || op == "DE" || op == "UUN") && len(line) > len(op) && line[len(op)] == 0x17 {
 		return unmatched, nil
 	}
 	req := request{string(line), f, e, now}
@@ -252,6 +252,9 @@ func (r router) route(e *session.Entry, owner character.Key, line []byte, now ti
 		if e.Phase() != session.Connected {
 			return handled, nil
 		}
+		if h := r.handlers["authenticate"]; h != nil {
+			return h(req)
+		}
 		return handled, []byte("whV 9 faild \n")
 	case "Xoee":
 		if e.Phase() == session.Selecting {
@@ -263,8 +266,17 @@ func (r router) route(e *session.Entry, owner character.Key, line []byte, now ti
 		case session.Connected:
 			return handled, nil
 		case session.Selecting:
+			if op == "Godf" && r.handlers["delete"] != nil {
+				return r.handlers["delete"](req)
+			}
+			if op == "Gp" && r.handlers["list"] != nil {
+				return r.handlers["list"](req)
+			}
 			if op == "emRV" && r.onlineElsewhere != nil && r.onlineElsewhere(e) {
 				return handled, []byte("hPUd failed locked \n")
+			}
+			if op == "emRV" && r.handlers["select"] != nil {
+				return r.handlers["select"](req)
 			}
 			return failed, nil
 		}

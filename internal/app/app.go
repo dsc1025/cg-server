@@ -12,10 +12,12 @@ import (
 
 	"github.com/dsc1025/cg-server/internal/config"
 	"github.com/dsc1025/cg-server/internal/messages"
+	"github.com/dsc1025/cg-server/internal/resource"
 	"github.com/dsc1025/cg-server/internal/storage"
 )
 
 type settings struct {
+	data     *resource.Data
 	store    *storage.Store
 	primary  config.Primary
 	setup    config.Setup
@@ -74,6 +76,12 @@ func serve(cfg settings, stdout io.Writer) error {
 		if err != nil {
 			return err
 		}
+		var catalog resource.Catalog
+		if err = catalog.Reload(cfg.sources()); err != nil {
+			return err
+		}
+		l.own(func() (bool, error) { catalog.Close(); return true, nil })
+		cfg.data = catalog.Current()
 		db, err := databaseConfig(cfg.setup)
 		if err != nil {
 			return err

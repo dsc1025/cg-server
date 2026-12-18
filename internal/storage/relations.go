@@ -215,17 +215,20 @@ func (s *Store) LoadBundle(ctx context.Context, k character.Key, l Limits) (Bund
 		if e != nil {
 			return e
 		}
-		for _, r := range b.relations() {
-			if e = r.load(ctx, tx, k); e != nil {
-				return e
-			}
-		}
-		return b.Validate(k, l)
+		return b.loadRelations(ctx, tx, k, l)
 	})
 	if err != nil {
 		return Bundle{}, err
 	}
 	return b, nil
+}
+func (b *Bundle) loadRelations(ctx context.Context, tx *sql.Tx, k character.Key, l Limits) error {
+	for _, r := range b.relations() {
+		if e := r.load(ctx, tx, k); e != nil {
+			return e
+		}
+	}
+	return b.Validate(k, l)
 }
 func EatDeadline(remaining int32, now uint32) int32 {
 	if remaining <= 0 {

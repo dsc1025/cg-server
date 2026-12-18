@@ -5,6 +5,7 @@ import (
 	"errors"
 	"github.com/dsc1025/cg-server/internal/character"
 	"github.com/dsc1025/cg-server/internal/game"
+	"github.com/dsc1025/cg-server/internal/resource"
 	"github.com/dsc1025/cg-server/internal/session"
 	"github.com/dsc1025/cg-server/internal/storage"
 	"testing"
@@ -48,8 +49,8 @@ func attachPlayer(t *testing.T, p *persistence, name string) (session.ID, *playe
 	v := &player{}
 	v.bundle.Main[265] = storage.Cell{Text: name, Valid: true}
 	v.bundle.Main[49] = storage.Cell{Text: "1", Valid: true}
-	v.state, _ = v.bundle.Main.Decode()
-	v.state.WhichType = 1
+	v.login.State, _ = v.bundle.Main.Decode()
+	v.login.State.WhichType = 1
 	if !e.BeginAuth(character.AccountID(name)) || !p.table.Authenticated(e.ID, true) || !e.Select(1) || !p.table.Loaded(e.ID, e.Owner(), true) {
 		t.Fatal("online")
 	}
@@ -65,18 +66,18 @@ func TestCheckpoint(t *testing.T) {
 	p, f := newPersistenceTest(t, 3)
 	id, v := attachPlayer(t, p, "a")
 	for i := int32(1); i <= 2; i++ {
-		v.state.Gold = i
+		v.login.State.Gold = i
 		if !p.checkpoint(id) || !p.checkpoint(id) {
 			t.Fatal("queue")
 		}
-		v.state.Gold = 99
+		v.login.State.Gold = 99
 		drainUntil(t, p.queue, func() bool { return v.checkpoint == nil })
 		if len(f.calls) != 1 || <-f.calls != i || !p.table.Find(id).Owns(v.lock.Key) {
 			t.Fatal(i)
 		}
 	}
-	v.state.Gold = 3
-	s, e := v.bundle.Freeze(v.lock.Key, v.state)
+	v.login.State.Gold = 3
+	s, e := v.bundle.Freeze(v.lock.Key, v.login.State)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -90,11 +91,11 @@ func TestCheckpoint(t *testing.T) {
 func TestDisconnectRetry(t *testing.T) {
 	p, f := newPersistenceTest(t, 1)
 	id, v := attachPlayer(t, p, "a")
-	v.state.Gold = 44
+	v.login.State.Gold = 44
 	if !p.checkpoint(id) || !p.table.Disconnect(id, true) || p.save(id) || p.players[id] != v || len(p.pending) != 1 {
 		t.Fatal("queue full")
 	}
-	v.state.Gold = 55
+	v.login.State.Gold = 55
 	drainUntil(t, p.queue, func() bool { return v.checkpoint == nil })
 	if <-f.calls != 44 {
 		t.Fatal("checkpoint")
@@ -119,8 +120,8 @@ func TestIndependentSaves(t *testing.T) {
 	p, f := newPersistenceTest(t, 4)
 	a, x := attachPlayer(t, p, "a")
 	b, y := attachPlayer(t, p, "b")
-	x.state.Gold = 60
-	y.state.Gold = 140
+	x.login.State.Gold = 60
+	y.login.State.Gold = 140
 	if !p.table.Disconnect(a, false) || !p.save(a) {
 		t.Fatal("first logout")
 	}
@@ -148,14 +149,51 @@ func TestIndependentSaves(t *testing.T) {
 func TestDrainPending(t *testing.T) {
 	p, f := newPersistenceTest(t, 1)
 	id, v := attachPlayer(t, p, "a")
-	v.state.Gold = 11
+	v.login.State.Gold = 11
 	if !p.checkpoint(id) {
 		t.Fatal("checkpoint")
 	}
-	v.state.Gold = 22
+	v.login.State.Gold = 22
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	if err := p.drain(ctx); err != nil || p.table.Count() != 0 || len(f.calls) != 2 || <-f.calls != 11 || <-f.calls != -22 {
 		t.Fatal(err)
+	}
+}
+
+func TestSnapshotBeforeLeave(t *testing.T) {
+	p, f := newPersistenceTest(t, 2)
+	d := &resource.Data{Maps: resource.Maps{{Floor: 1}: {Width: 5, Height: 5}}}
+	w, err := game.NewWorld(d, game.Capacity{Connections: 1, Items: 2, Pets: 1, Objects: 1, Battles: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 4 {
+		id, v := attachPlayer(t, p, "a")
+		v.login.State.Floor = 1
+		v.login.State.Gold = 43
+		v.world = w
+		presence, ok := w.Enter(id, v.lock.Key, &v.login)
+		if !ok {
+			t.Fatal("admission")
+		}
+		v.presence = presence
+		v.walk.commands = "cc"
+		p.leaving = func(key session.ID, owner *player) {
+			if key != id || owner != v || len(p.pending) != 1 {
+				t.Fatal("missing snapshot")
+			}
+			owner.login.State.Gold = 0
+		}
+		if !p.table.Disconnect(id, true) || !p.save(id) || v.presence != nil || v.walk.commands != "" {
+			t.Fatal("detach")
+		}
+		if _, ok := w.Player(presence.Actor); ok {
+			t.Fatal("actor")
+		}
+		drainUntil(t, p.queue, func() bool { return p.table.Find(id) == nil })
+		if <-f.calls != -43 {
+			t.Fatal("snapshot")
+		}
 	}
 }

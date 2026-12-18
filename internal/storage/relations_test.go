@@ -13,11 +13,19 @@ import (
 )
 
 type script struct {
-	calls  []string
-	fail   int
-	data   Bundle
-	owned  bool
-	writes [][]driver.NamedValue
+	noChange   int
+	missUnlock bool
+	selection  map[string]Rows
+	flags      Rows
+	users      Rows
+	ipCount    int
+	quota      Rows
+	exists     bool
+	calls      []string
+	fail       int
+	data       Bundle
+	owned      bool
+	writes     [][]driver.NamedValue
 }
 
 func (s *script) step(q string) error {
@@ -36,6 +44,9 @@ func (c *testConn) ExecContext(_ context.Context, q string, args []driver.NamedV
 		return nil, e
 	}
 	s.writes = append(s.writes, args)
+	if s.noChange == len(s.calls) || s.missUnlock && strings.HasPrefix(q, "DELETE FROM tbl_lock WHERE ") {
+		return driver.RowsAffected(0), nil
+	}
 	return driver.RowsAffected(1), nil
 }
 
@@ -60,6 +71,37 @@ func (c *testConn) QueryContext(_ context.Context, q string, args []driver.Named
 	s := c.p.script
 	if e := s.step(q); e != nil {
 		return nil, e
+	}
+	if rows, ok := s.selection[q]; ok {
+		width := 1
+		if q == byCDKey {
+			width = 16
+		} else if q == byAccount {
+			width = 9
+		}
+		if q == listSQL {
+			width = 20
+		}
+		return &resultRows{make([]string, width), rows}, nil
+	}
+	if strings.Contains(q, "FROM tbl_lock2 WHERE IP=") {
+		return &resultRows{[]string{"count"}, Rows{{value(s.ipCount)}}}, nil
+	}
+	if strings.HasPrefix(q, "SELECT CdKey,AccountID,AccountPassWord,") {
+		return &resultRows{strings.Split("CdKey,AccountID,AccountPassWord,EnableFlg,UseFlg,BadMsg", ","), s.users}, nil
+	}
+	if strings.HasPrefix(q, "SELECT TrialFlg,DownFlg FROM tbl_user") {
+		return &resultRows{[]string{"TrialFlg", "DownFlg"}, s.flags}, nil
+	}
+	if strings.HasPrefix(q, quotaQuery) {
+		return &resultRows{[]string{"last_success", "daily_count"}, s.quota}, nil
+	}
+	if q == accountQuery {
+		var rows Rows
+		if s.exists {
+			rows = Rows{{value(1)}}
+		}
+		return &resultRows{[]string{"1"}, rows}, nil
 	}
 	if strings.HasSuffix(q, " LIMIT 0") {
 		return &resultRows{cols: []string{"1"}}, nil
