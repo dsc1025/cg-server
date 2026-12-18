@@ -1,5 +1,5 @@
 ############################# 支持sqlite3数据库（默认开启）1=sqlite3; 0=mysql
-dbengine=1
+dbengine=0
 ############################# 假人数量，默认0
 dummynum=0
 ############################# 数据库端口
@@ -16,9 +16,9 @@ dbservname=127.0.0.1
 ############################# DB username  数据库账号
 dbusername=root
 ############################# DB password  数据库密码
-dbpassword=root
+dbpassword=221127
 ############################# DB database name  数据库库名
-dbdatabasename=cgmsv
+dbdatabasename=cgmsv_go
 ############################# DB charset  数据库字符集
 dbcharset=utf8mb4
 
@@ -338,12 +338,6 @@ mailcharge=100
 ################################ pet ride
 ridepetfile=data/ridepet.txt
 
-dbengine=0
-dbservname=127.0.0.1
-dbport=3306
-dbusername=root
-dbpassword=1127
-dbdatabasename=cg_verify_utf8mb4_20261110
 topdir=.
 
 port=19032
