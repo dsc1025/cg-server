@@ -5,7 +5,7 @@
 **离开前优先检查三件事**
 
 - 带齐当前工作区的本地修改、隐藏目录和被忽略的资源。仅克隆仓库可能缺文件。
-- 单独带齐用户级 Go 技能。需要逆向时再携带 REA、Ghidra、JDK 和 Node。
+- 三个项目技能随 Git 获取。七个全局 Go 技能可按第 2 节从 GitHub 安装，需要精确复现原机时携带原机的七个完整目录。需要逆向时再携带 REA、Ghidra、JDK 和 Node。
 - 确认回家后能否通过授权网络访问 201。若不能，提前准备独立本地测试库所需的结构与脱敏测试数据。不要带生产库、登录凭据或整个 `~/.codex`。
 
 ## 1. 迁移清单
@@ -15,15 +15,16 @@
 | 来源 | 在家放置及用途 |
 |---|---|
 | `C:\Work\CG\cg-server` | 主工作区。保留 `cmd/`、`internal/`、`go.mod`、`go.sum`、`src/`、`sql/`、CSV 和项目说明。Go 独立重写，C 仅作行为对照，不链接或调用 C 业务 |
-| `cg-server\.agents\skills\`、`cg-server\agents.md` | 项目技能与规则，均被本仓库忽略。技能目录连同各自的 `agents/openai.yaml` 一起迁移。规则文件含本机连接信息，迁移前脱敏 |
+| `cg-server\.agents\skills\` | 三个项目技能的 `SKILL.md` 和 `agents/openai.yaml` 均已纳入 Git。在家克隆或拉取包含这些文件的分支即可，无需另装到全局目录 |
+| `cg-server\agents.md` | 项目规则仍被 Git 忽略，含本机连接信息，单独迁移前脱敏 |
 | `cg-server\data\`、`cg-server\store\` | 保留相对目录结构，尤其是 `data/map`、`data/npc`、`data/material_map`、`store/dungeon`、`store/house` 和配置引用的文本。使用独立测试状态，避免覆盖已有数据 |
 | `cgmsv.cf`、`setup.cf` | 以脱敏后的完整配置为基础，在目标机器单独填入测试参数。若已有 `msg.yml` 一并核对 |
 | `~\.codex\AGENTS.md` | 用户级工作边界。与家中已有规则逐项合并，避免覆盖。仓库实际文件名为小写 `agents.md`，在区分大小写的系统上确认 Codex 能识别 `AGENTS.md` |
-| `~\.codex\skills\` | 只迁移下节列出的七个完整目录，保留引用文件 |
+| `~\.codex\skills\` | 按第 2 节安装七个全局技能，保留各自的引用文件和手动调用策略 |
 | `C:\Work\CG\cgmsv_26.8d` | 原版服务端对照资料，仅逆向核对时需要 |
 | `C:\Work\CG\CrossGate`、`C:\Work\CG\cg-client` | 旧客户端与资源、新 Rust 客户端。新客户端另有 `.agents/skills/cg-client-rust`，不属于 Go 服务端依赖 |
 
-本仓库 [.gitignore](.gitignore) 包含 `.agents`、`agents.md`、`map`、`npc`、`store`、`bin`、`.vscode`。**忽略清单不代表这些目录都可丢弃。** 家中已有同名项目时，先比对本地修改，不做镜像删除。配置、账号和密钥通过独立安全渠道管理，尤其检查 `setup.cf`、`agents.md`、`sql/user.sql` 和 `sql/modify.sql`，不要公开提交。
+本仓库 [.gitignore](.gitignore) 包含 `agents.md`、`map`、`npc`、`store`、`bin`、`.vscode`。**忽略清单不代表这些目录都可丢弃。** 家中已有同名项目时，先比对本地修改，不做镜像删除。配置、账号和密钥通过独立安全渠道管理，尤其检查 `setup.cf`、`agents.md`、`sql/user.sql` 和 `sql/modify.sql`，不要公开提交。
 
 ## 2. 恢复 Codex
 
@@ -37,7 +38,7 @@
 
 ### 调用策略 · 全局手动，项目自动
 
-每个技能的调用策略保存在其目录内的 `agents/openai.yaml`。迁移时连同 `SKILL.md` 和引用文件一起复制，保留原有策略。以下范围仅覆盖本项目使用的 10 个技能。
+每个技能的调用策略保存在其目录内的 `agents/openai.yaml`。项目策略随 Git 获取，全局策略在安装后核对。以下范围仅覆盖本项目使用的 10 个技能。
 
 | 层级 | 目录 | `policy.allow_implicit_invocation` | 使用方式 |
 |---|---|---|---|
@@ -46,19 +47,42 @@
 
 项目技能可以按自身说明读取全局规范作为参考。例如迁移登录协议时，项目协议技能可自动匹配；涉及存档事务时，项目技能可按需查阅 `golang-database/SKILL.md`。这不会开启全局技能的自动调用，也不会授予构建、测试、部署或数据库操作权限。
 
-| 全局手动技能 | 用途 |
-|---|---|
-| `go` | Go 基础编码规范 |
-| `go-architecture-review` | 包依赖、职责与接口审查 |
-| `go-concurrency-review` | 并发、锁顺序与队列 |
-| `golang-database` | MySQL 连接池、事务与重试 |
-| `golang-testing` | 回归测试与异常路径 |
-| `golang-benchmark` | 性能基准与可重复测量 |
-| `golang-performance` | 热点定位与性能优化 |
+### 全局 Go 技能的版本与下载
+
+下表记录原机安装版本。`go` 的版本来自 `.claude-plugin/plugin.json`，其余六个来自 `SKILL.md` 的 `metadata.version`。链接指向 GitHub 主分支，下载内容可能已更新。技能版本号不一定对应仓库标签。
+
+| 全局手动技能 | 原机版本 | GitHub 仓库 | 解压后要取的子目录 | 用途 |
+|---|---|---|---|---|
+| `go` | 1.1.0 | [spf13/go-skills](https://github.com/spf13/go-skills) | `go/` | Go 基础编码规范 |
+| `go-architecture-review` | 1.3.0 | [eduardo-sl/go-agent-skills](https://github.com/eduardo-sl/go-agent-skills) | `skills/go-architecture-review/` | 包依赖、职责与接口审查 |
+| `go-concurrency-review` | 1.8.0 | [eduardo-sl/go-agent-skills](https://github.com/eduardo-sl/go-agent-skills) | `skills/go-concurrency-review/` | 并发、锁顺序与队列 |
+| `golang-database` | 1.3.2 | [samber/cc-skills-golang](https://github.com/samber/cc-skills-golang) | `skills/golang-database/` | MySQL 连接池、事务与重试 |
+| `golang-testing` | 1.4.0 | [samber/cc-skills-golang](https://github.com/samber/cc-skills-golang) | `skills/golang-testing/` | 回归测试与异常路径 |
+| `golang-benchmark` | 1.3.2 | [samber/cc-skills-golang](https://github.com/samber/cc-skills-golang) | `skills/golang-benchmark/` | 性能基准与可重复测量 |
+| `golang-performance` | 1.3.2 | [samber/cc-skills-golang](https://github.com/samber/cc-skills-golang) | `skills/golang-performance/` | 热点定位与性能优化 |
+
+### Windows 安装方法
+
+1. 在项目目录外下载并解压三个 ZIP，每个仓库只需下载一次。[go-skills ZIP](https://github.com/spf13/go-skills/archive/refs/heads/main.zip) · [go-agent-skills ZIP](https://github.com/eduardo-sl/go-agent-skills/archive/refs/heads/main.zip) · [cc-skills-golang ZIP](https://github.com/samber/cc-skills-golang/archive/refs/heads/main.zip)
+2. 打开各自解压出的 `*-main` 目录，按上表检查技能名称、版本和引用文件。若需要与原机完全一致，优先复制原机七个完整技能目录，保留本地适配。仅凭版本号无法确认内容完全一致。
+3. 在资源管理器打开 `%USERPROFILE%\.codex\skills`，缺少目录时创建。只复制上表列出的七个子目录，保留内部的 `references/`、`assets/` 等文件。以数据库技能为例，最终路径应为 `%USERPROFILE%\.codex\skills\golang-database\SKILL.md`。已有同名目录时先比对，避免覆盖本地修改。
+4. 逐个检查全局技能的 `agents/openai.yaml`。缺少时创建该目录及文件。已有文件时合并下面的字段，保留其他设置，同一文件只保留一个 `policy` 节点。
+
+~~~yaml
+policy:
+  allow_implicit_invocation: false
+~~~
+
+5. 仓库内三个项目技能保持 Git 自带的配置。不要将上面的全局策略批量写入 `.agents/skills/`。
+
+~~~yaml
+policy:
+  allow_implicit_invocation: true
+~~~
 
 ### 换机后核对路径与调用策略
 
-在项目根目录执行以下只读检查。若文件缺失，从原机器迁移对应目录，勿自动下载同名替代品。
+在项目根目录执行以下只读检查。项目技能缺失时，先核对所拉取的分支是否包含这六个文件。全局技能缺失时按上节补装。
 
 ~~~powershell
 Set-Location C:\Work\CG\cg-server
