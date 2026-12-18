@@ -7,14 +7,16 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"runtime"
+
 	"time"
 
 	"github.com/dsc1025/cg-server/internal/config"
 	"github.com/dsc1025/cg-server/internal/messages"
+	"github.com/dsc1025/cg-server/internal/storage"
 )
 
 type settings struct {
+	store    *storage.Store
 	primary  config.Primary
 	setup    config.Setup
 	runtime  config.Runtime
@@ -68,8 +70,23 @@ func serve(cfg settings, stdout io.Writer) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		platform := runtime.GOOS + "/" + runtime.GOARCH
-		_, err := fmt.Fprintf(stdout, "cg-server %s (%s)\n", platform, runtime.Version())
-		return err
+		c, err := networkConfig(cfg.setup)
+		if err != nil {
+			return err
+		}
+		db, err := databaseConfig(cfg.setup)
+		if err != nil {
+			return err
+		}
+		pool, err := storage.Open(ctx, db)
+		if err != nil {
+			return err
+		}
+		l.own(func() (bool, error) { return true, pool.Close() })
+		if err = pool.CheckSchema(ctx); err != nil {
+			return err
+		}
+		cfg.store = pool
+		return runServer(ctx, cfg, c, stdout)
 	}, time.Sleep)
 }
