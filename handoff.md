@@ -35,7 +35,30 @@
 | [cg-server-compatibility](.agents/skills/cg-server-compatibility/SKILL.md) | 原版、现有 C、已确认修正和 Go 行为对照，资产、锁、失败恢复 |
 | [cg-server-protocol](.agents/skills/cg-server-protocol/SKILL.md) | TCP 长连接、分帧、编码、压缩、登录和世界协议 |
 
-三个项目技能均配置了允许隐式调用。用户级技能按任务读取，缺失时从原机器迁移同名目录，勿自动下载同名替代品。下面在项目根目录执行，只检查路径。
+### 调用策略 · 全局手动，项目自动
+
+每个技能的调用策略保存在其目录内的 `agents/openai.yaml`。迁移时连同 `SKILL.md` 和引用文件一起复制，保留原有策略。以下范围仅覆盖本项目使用的 10 个技能。
+
+| 层级 | 目录 | `policy.allow_implicit_invocation` | 使用方式 |
+|---|---|---|---|
+| 项目自动（上表 3 个） | `.agents/skills/<技能名>/` | `true` | 在 cg-server 工作区按任务描述匹配，可自动选用相关技能，无需每次点名 |
+| 全局手动（下表 7 个） | `~/.codex/skills/<技能名>/` | `false` | 直接调用时显式点名，例如 `$go-concurrency-review 检查存档队列的并发安全` |
+
+项目技能可以按自身说明读取全局规范作为参考。例如迁移登录协议时，项目协议技能可自动匹配；涉及存档事务时，项目技能可按需查阅 `golang-database/SKILL.md`。这不会开启全局技能的自动调用，也不会授予构建、测试、部署或数据库操作权限。
+
+| 全局手动技能 | 用途 |
+|---|---|
+| `go` | Go 基础编码规范 |
+| `go-architecture-review` | 包依赖、职责与接口审查 |
+| `go-concurrency-review` | 并发、锁顺序与队列 |
+| `golang-database` | MySQL 连接池、事务与重试 |
+| `golang-testing` | 回归测试与异常路径 |
+| `golang-benchmark` | 性能基准与可重复测量 |
+| `golang-performance` | 热点定位与性能优化 |
+
+### 换机后核对路径与调用策略
+
+在项目根目录执行以下只读检查。若文件缺失，从原机器迁移对应目录，勿自动下载同名替代品。
 
 ~~~powershell
 Set-Location C:\Work\CG\cg-server
@@ -47,11 +70,24 @@ $paths = @('agents.md', "$HOME\.codex\AGENTS.md", 'go.mod','go.sum','cgmsv.cf',
 foreach ($s in $project) {
     $paths += ".agents\skills\$s\SKILL.md", ".agents\skills\$s\agents\openai.yaml"
 }
-foreach ($s in $shared) { $paths += "$HOME\.codex\skills\$s\SKILL.md" }
+foreach ($s in $shared) {
+    $paths += "$HOME\.codex\skills\$s\SKILL.md", "$HOME\.codex\skills\$s\agents\openai.yaml"
+}
 $paths | Where-Object { -not (Test-Path -LiteralPath $_) }
+foreach ($s in ($project + $shared)) {
+    $isProject = $s -in $project
+    $root = if ($isProject) { '.agents\skills' } else { "$HOME\.codex\skills" }
+    $yaml = Join-Path $root "$s\agents\openai.yaml"
+    if (Test-Path -LiteralPath $yaml) {
+        $expected = $isProject.ToString().ToLowerInvariant()
+        if (-not (Select-String -LiteralPath $yaml -Pattern "^\s*allow_implicit_invocation:\s*$expected\s*$" -Quiet)) {
+            Write-Warning "$s 应配置 allow_implicit_invocation: $expected"
+        }
+    }
+}
 ~~~
 
-无输出只表示路径齐全。再让 Codex 列出实际可见的三个项目技能、七个共享规范及适用规则，确认能读取内容。若目录存在却未发现，检查当前用户主目录、打开的工作区和隐藏目录。
+无输出表示路径和策略行符合预期。再开新会话，分别用普通项目请求和显式点名的全局技能验证匹配。全局手动技能未出现在自动候选列表中时，先检查能否显式调用。
 
 ## 3. 可选的 REA + Ghidra
 
