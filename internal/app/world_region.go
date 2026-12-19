@@ -47,6 +47,8 @@ func (s *server) readRegion(bounds [6]int32, project bool) (mapRegion, error) {
 					break
 				}
 				raw |= 10
+			} else if _, ok := s.cfg.data.Warps[point(game.Cell{Map: group, Floor: floor, X: col, Y: row})]; ok {
+				raw |= 10
 			} else {
 				for _, h := range s.world.Objects.At(game.Cell{Map: group, Floor: floor, X: col, Y: row}) {
 					obj, ok := s.world.Objects.Get(h)

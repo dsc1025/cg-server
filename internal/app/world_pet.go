@@ -9,6 +9,13 @@ import (
 )
 
 func petStatus(l *character.Login, slot int, d *resource.Data, maximum int) (string, error) {
+	status, err := petSummary(l, slot, d, maximum)
+	if err != nil {
+		return "", err
+	}
+	return status + petDetails(l, slot), nil
+}
+func petSummary(l *character.Login, slot int, d *resource.Data, maximum int) (string, error) {
 	p := l.Pets[slot]
 	if slot < 0 || slot >= 5 || p == nil || p.Fields[0] != 3 {
 		return "", protocol.ErrFrame
@@ -36,15 +43,20 @@ func petStatus(l *character.Login, slot int, d *resource.Data, maximum int) (str
 	b.WriteString(p.Text[0] + "|" + p.Text[1] + "|")
 	decimalFields(&b, f[70], f[38])
 	n := protocol.Number(int32(slot))
-	status := textPacket("IsSy "+n, b.String())
-	b.Reset()
+	return textPacket("IsSy "+n, b.String()), nil
+}
+func petDetails(l *character.Login, slot int) string {
+	p := l.Pets[slot]
+	f, v := &p.Fields, &p.Status
+	n := protocol.Number(int32(slot))
+	var b strings.Builder
 	decimalFields(&b, 1)
 	for _, value := range f[11:16] {
 		decimalFields(&b, value/100)
 	}
 	decimalFields(&b, v.Modifiers[3:13]...)
 	decimalFields(&b, l.State.PetSequences[slot], p.Weight, p.Capacity, 5)
-	return status + textPacket("AU "+n, b.String()), nil
+	return textPacket("AU "+n, b.String())
 }
 func petSkills(l *character.Login, slot int, d *resource.Data, roll resource.Random) (string, error) {
 	p := l.Pets[slot]

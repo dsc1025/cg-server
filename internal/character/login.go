@@ -48,7 +48,6 @@ func (l *Login) Restore(d *resource.Data, p config.Primary) error {
 	}
 	for i := range l.Skills {
 		skill := &l.Skills[i]
-		skill.ExperienceAdjustment, skill.CostAdjustment = 0, 0
 		skill.Techs = nil
 		if skill.ID < 0 {
 			continue
@@ -72,12 +71,45 @@ func (l *Login) Restore(d *resource.Data, p config.Primary) error {
 			}
 		}
 		if int32(i) < l.State.HaveSkillLimit {
-			skill.techs(d.Skills, limit, int(capTech))
+			skill.techs(d.Skills, limit, int(capTech), nil)
 		}
 	}
+	image := l.State.OriginalImageNumber
+	if image < 1 {
+		image = l.State.BaseBaseImageNumber
+	}
+	if l.State.RenewalFlags == 0 && image >= 105000 && image < 105500 {
+		image -= 5000
+	} else if l.State.RenewalFlags == 1 && image >= 100000 && image < 100500 {
+		image += 5000
+	}
+	l.State.OriginalImageNumber, l.State.BaseBaseImageNumber = image, image
+	if err := l.recalculate(d, p, r); err != nil {
+		return err
+	}
+	l.restored = true
+	return nil
+}
+
+func (l *Login) Recalculate(d *resource.Data, p config.Primary) error {
+	if d == nil || d.Skills == nil || d.Crafting == nil {
+		return ErrStatus
+	}
+	r, err := ReadStatRules(p)
+	if err != nil {
+		return err
+	}
+	return l.recalculate(d, p, r)
+}
+
+func (l *Login) recalculate(d *resource.Data, p config.Primary, r StatRules) error {
+	var err error
 	l.Status, err = l.State.RestoreStatus(l.Items, d.Skills, d.Crafting.Suits, r)
 	if err != nil {
 		return err
+	}
+	for i := range l.Skills {
+		l.Skills[i].ExperienceAdjustment, l.Skills[i].CostAdjustment = 0, 0
 	}
 	var ids [8]int32
 	var enabled [8]bool
@@ -123,10 +155,9 @@ func (l *Login) Restore(d *resource.Data, p config.Primary) error {
 			return err
 		}
 	}
-	l.restored = true
 	return nil
 }
-func (s *Skill) techs(defs *resource.Skills, limit int32, capacity int) {
+func (s *Skill) techs(defs *resource.Skills, limit int32, capacity int, owner *State) {
 	var selected []int
 	for i, t := range defs.Techs {
 		f := t.Fields
@@ -145,6 +176,13 @@ func (s *Skill) techs(defs *resource.Skills, limit int32, capacity int) {
 		f := defs.Techs[index].Fields
 		if i+1 < len(selected) && f[9] == 0 {
 			if f[3] != limit {
+				if owner != nil {
+					for _, id := range f[10:12] {
+						if uint32(id) < 2048 {
+							owner.Recipes[id>>5] |= 1 << (id & 31)
+						}
+					}
+				}
 				continue
 			}
 			limit = -2
@@ -160,7 +198,7 @@ func (s Skill) DisplayTechs(defs *resource.Skills, job int32, capacity int) []in
 		return nil
 	}
 	s.Techs = nil
-	s.techs(defs, defs.Limit(s.ID, job), capacity)
+	s.techs(defs, defs.Limit(s.ID, job), capacity, nil)
 	return s.Techs
 }
 func (l *Login) RidingLevel() int32 {

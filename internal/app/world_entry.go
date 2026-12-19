@@ -68,6 +68,13 @@ func EntryHeader(a *character.State, m *resource.Map, object, now, server, adjus
 	return "hPUd successful  \n" + Numbers("PudO", object, now, server, adjust) + MapHeader(a, m, 256) + textPacket("HNP", fmt.Sprintf("%d|%d|%d|%d", options[0], options[1], options[2], options[3]))
 }
 func CharacterStatus(l *character.Login, d *resource.Data, maximum int, crystal bool) (string, error) {
+	status, err := characterSummary(l, d, maximum, crystal)
+	if err != nil {
+		return "", err
+	}
+	return status + characterDetails(l), nil
+}
+func characterSummary(l *character.Login, d *resource.Data, maximum int, crystal bool) (string, error) {
 	a, v := &l.State, &l.Status
 	if a.Level < 0 || a.Level == math.MaxInt32 || len(a.Name) >= 32 || len(a.OwnTitle) >= 32 {
 		return "", protocol.ErrFrame
@@ -96,16 +103,23 @@ func CharacterStatus(l *character.Login, d *resource.Data, maximum int, crystal 
 	if b.Len() >= 512 {
 		return "", protocol.ErrFrame
 	}
-	status := textPacket("aPc", b.String())
-	b.Reset()
+	return textPacket("aPc", b.String()), nil
+}
+func characterDetails(l *character.Login) string {
+	a, v := &l.State, &l.Status
+	var b strings.Builder
 	decimalFields(&b, 1)
 	decimalFields(&b, v.Modifiers[3:13]...)
 	decimalFields(&b, a.DuelPoint, a.Injury, v.Tribe, a.Penalty, v.Special, a.FaceImageNumber, a.HaveSkillLimit, 100, v.Modifiers[16], v.Modifiers[17], 0, 0, 0, 0)
-	return status + textPacket("UU", b.String()), nil
+	return textPacket("UU", b.String())
 }
 func SkillSummary(l *character.Login, d *resource.Skills) (string, error) {
+	return skillRange(l, d, 0, len(l.Skills))
+}
+func skillRange(l *character.Login, d *resource.Skills, first, end int) (string, error) {
 	var b strings.Builder
-	for slot, skill := range l.Skills {
+	for slot := first; slot < end; slot++ {
+		skill := l.Skills[slot]
 		index, ok := d.SkillIndex[skill.ID]
 		if !ok {
 			fmt.Fprintf(&b, "%d|||||||||||", slot)
@@ -163,6 +177,13 @@ func EntrySkills(l *character.Login, d *resource.Data) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	titles, err := titlePacket(l, d)
+	if err != nil {
+		return "", err
+	}
+	return job + summary + titles, nil
+}
+func titlePacket(l *character.Login, d *resource.Data) (string, error) {
 	var b strings.Builder
 	for _, v := range l.Titles {
 		entry := "|||"
@@ -177,5 +198,5 @@ func EntrySkills(l *character.Login, d *resource.Data) (string, error) {
 		}
 		b.WriteString(entry)
 	}
-	return job + summary + textPacket("Sc", strings.TrimSuffix(b.String(), "|")), nil
+	return textPacket("Sc", strings.TrimSuffix(b.String(), "|")), nil
 }

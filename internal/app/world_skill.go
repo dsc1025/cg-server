@@ -61,12 +61,15 @@ func techText(t *resource.Tech, d *resource.Data, active []int32, client int, la
 	return shortField(name, 127), shortField(desc, 127)
 }
 func TechPackets(l *character.Login, d *resource.Data, capacity, client int, labels map[int32]string) (string, error) {
+	return techPackets(l, d, capacity, client, labels, -1)
+}
+func techPackets(l *character.Login, d *resource.Data, capacity, client int, labels map[int32]string, only int32) (string, error) {
 	if capacity < 1 {
 		return "", protocol.ErrFrame
 	}
 	var out strings.Builder
 	for slot, s := range l.Skills {
-		if s.ID == -1 {
+		if s.ID == -1 || only != -1 && s.ID != only {
 			continue
 		}
 		var b strings.Builder

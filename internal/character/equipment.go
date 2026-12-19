@@ -104,10 +104,12 @@ func (s *Status) suits(items []*Item, table []resource.Suit, r StatRules, luck *
 	return nil
 }
 func (s *Status) equipment(items []*Item, r StatRules) {
+	s.PeriodicActive = false
 	for _, item := range items[min(8, len(items)):] {
 		if item == nil || item.Fields[45] != 22 || item.Fields[47] <= 0 {
 			continue
 		}
+		s.PeriodicActive = true
 		for i, k := range baseFields {
 			s.Values[i] += item.Fields[k]
 		}
@@ -233,16 +235,6 @@ func (s *State) RestoreStatus(items []*Item, defs *resource.Skills, sets []resou
 	v.injury(s.Injury)
 	s.HP = min(s.HP, v.Values[0])
 	s.ForcePoint = min(s.ForcePoint, v.Values[1])
-	image := s.OriginalImageNumber
-	if image < 1 {
-		image = s.BaseBaseImageNumber
-	}
-	if s.RenewalFlags == 0 && image >= 105000 && image < 105500 {
-		image -= 5000
-	} else if s.RenewalFlags == 1 && image >= 100000 && image < 100500 {
-		image += 5000
-	}
-	s.OriginalImageNumber, s.BaseBaseImageNumber = image, image
 	kind := int32(-1)
 	for _, i := range []int{2, 3} {
 		if i < len(items) && items[i] != nil && items[i].Fields[3] != 7 && items[i].Fields[3] != -1 {
@@ -252,6 +244,6 @@ func (s *State) RestoreStatus(items []*Item, defs *resource.Skills, sets []resou
 			break
 		}
 	}
-	s.BaseImageNumber = weaponImage(image, kind)
+	s.BaseImageNumber = weaponImage(s.BaseBaseImageNumber, kind)
 	return v, nil
 }

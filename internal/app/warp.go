@@ -43,6 +43,9 @@ func (s *server) receiveWarp(q request) (outcome, []byte) {
 	return handled, []byte(Numbers("EZ", n(2), success))
 }
 func (s *server) warpParty(p *link, to resource.Point, now time.Time) bool {
+	return s.transferParty(p, to, now, nil)
+}
+func (s *server) transferParty(p *link, to resource.Point, now time.Time, commit func() bool) bool {
 	leader := s.observer(p)
 	c := game.Cell{Map: int32(to.Group), Floor: int32(to.Floor), X: int32(to.X), Y: int32(to.Y)}
 	if leader == nil || leader.walk.follower || point(c) != to || !s.contains(c) {
@@ -59,6 +62,7 @@ func (s *server) warpParty(p *link, to resource.Point, now time.Time) bool {
 		before         game.Recipient
 		old            player
 		packet, notice string
+		events         string
 	}
 	var group []*transfer
 	members := map[*link]bool{}
@@ -86,6 +90,8 @@ func (s *server) warpParty(p *link, to resource.Point, now time.Time) bool {
 	moved := 0
 	defer func() {
 		for _, t := range group[:moved] {
+			t.v.login.State = t.old.login.State
+			t.old.login = t.v.login
 			*t.v = t.old
 			t.p.recipient = t.before
 			s.world.Objects.Move(t.v.presence.Object, cell(t.p))
@@ -111,19 +117,39 @@ func (s *server) warpParty(p *link, to resource.Point, now time.Time) bool {
 		if e != nil {
 			return false
 		}
-		t.notice = textPacket("nsY", rec) + v.injuryPacket()
-		t.packet = MapHeader(a, m, v.walk.sequence) + r.packet() + t.notice
+		t.events = v.parameterPacket(51, 0)
+		if q == p && len(group) > 1 {
+			t.events += v.parameterPacket(41, 1)
+		}
+		t.notice = textPacket("nsY", rec) + v.injuryPacket() + t.events
+		t.packet = Numbers("OaHi", v.area.Values[:]...)
+		pending := q.batch
+		pending.Flush(func(raw []byte) bool {
+			t.packet += string(raw)
+			return true
+		})
+		t.packet += MapHeader(a, m, v.walk.sequence)
 	}
+	region := r.packet()
 	for _, t := range group {
 		visible, e := s.visiblePlayers(t.p.recipient)
 		if e != nil {
 			return false
 		}
-		t.packet += visible + Numbers("OaHi", t.v.area.Values[:]...) + t.v.effectPackets(s.cfg.data, to.Location, now)
+		t.packet += visible + t.notice
+		for _, other := range group {
+			if other != t {
+				t.packet += other.events
+			}
+		}
+		t.packet += region + t.v.effectPackets(s.cfg.data, to.Location, now)
 		preview := t.p.stream
 		if _, e = preview.Encode([]byte(t.packet), s.dict, false); e != nil {
 			return false
 		}
+	}
+	if commit != nil && !commit() {
+		return false
 	}
 	moved = 0
 	for _, t := range group {
@@ -136,6 +162,11 @@ func (s *server) warpParty(p *link, to resource.Point, now time.Time) bool {
 	for _, t := range group {
 		q := t.p
 		q.entry.ChangeScene(q.recipient.Scene)
+		t.v.targets = nil
+		t.v.targetItem = nil
+		t.v.profileCard = nil
+		t.v.shovel = nil
+		s.cancelTrade(q.entry.ID, t.v)
 		q.batch = protocol.Batch{}
 		s.sendSelection(q, []byte(t.packet))
 		s.viewers(q.recipient, false, func(other *link, _ *player) {

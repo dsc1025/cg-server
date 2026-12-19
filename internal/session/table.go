@@ -8,8 +8,9 @@ import (
 const RecoveryFlag uint32 = 1 << 9
 
 type ID struct {
-	Slot   int
-	Serial int32
+	Slot     int
+	Serial   int32
+	assigned bool
 }
 type Entry struct {
 	State
@@ -38,7 +39,7 @@ func (t *Table) Attach(ip string, now uint32, upstream bool) *Entry {
 	for t.entries[i] != nil {
 		i++
 	}
-	id := ID{i, int32(t.next)}
+	id := ID{Slot: i, Serial: int32(t.next), assigned: true}
 	t.next++
 	normal := !upstream && ip != t.extra
 	if normal && t.capacity-i <= 4 {

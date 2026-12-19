@@ -62,6 +62,7 @@ type Status struct {
 	Modifiers                                [18]int32
 	BaseRecovery, Tribe, Special, LevelLimit int32
 	Suits                                    []int32
+	PeriodicActive                           bool
 }
 
 func trunc(v float64) int32 {

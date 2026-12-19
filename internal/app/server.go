@@ -36,6 +36,8 @@ type server struct {
 	draining         bool
 	luckRoll         func() uint32
 	itemRoll         func(int, int) int
+	itemEncounter    func(*player, int)
+	boxes            boxRuntime
 	registration     registrationConfig
 	saves            *persistence
 	policy           session.Policy
@@ -94,7 +96,35 @@ func runServer(ctx context.Context, cfg settings, c network.Config, out io.Write
 		epoch := time.Now()
 		rng := random.New(random.Seed(epoch.UnixNano(), time.Since(epoch).Nanoseconds(), os.Getpid()))
 		s.luckRoll = rng.Selection.Next
+		s.boxes.roll = rng.Selection.Between
 		s.route.handlers["warp_event"] = s.receiveWarp
+		s.route.handlers["growth"] = s.receiveGrowth
+		s.route.handlers["own_title"] = s.receiveTitle
+		s.route.handlers["title"] = s.receiveTitle
+		s.route.handlers["position"] = s.receivePosition
+		s.route.handlers["skill_order"] = s.receiveSkillOrder
+		s.route.handlers["pet_skill_order"] = s.receiveSkillOrder
+		s.route.handlers["inventory"] = s.receiveInventory
+		s.route.handlers["pet_name"] = s.receivePetName
+		s.route.handlers["pet_swap"] = s.receivePetSwap
+		s.route.handlers["pet_states"] = s.receivePetStates
+		s.route.handlers["pet_equipment"] = s.receivePetEquipment
+		s.route.handlers["bank_page"] = s.receiveBankPage
+		s.route.handlers["bank_window"] = s.receiveBankWindow
+		s.route.handlers["item_targets"] = s.receiveItemTargets
+		s.route.handlers["character_parameter"] = s.receiveParameter
+		s.route.handlers["skill"] = s.receiveSkill
+		s.route.handlers["recipe_list"] = s.receiveRecipes
+		s.route.handlers["item_stamp"] = s.receiveItemStamp
+		s.route.handlers["item_activation"] = s.receiveItem
+		s.route.handlers["item_use"] = s.receiveItem
+		s.route.handlers["trade_targets"] = s.receiveTrade
+		s.route.handlers["profile_window"] = s.receiveProfileWindow
+		s.route.handlers["shovel_window"] = s.receiveShovelWindow
+		s.route.handlers["profile_query"] = s.receiveProfileQuery
+		for _, name := range []string{"item_drop", "pet_drop", "gold_drop", "pickup"} {
+			s.route.handlers[name] = s.receiveGround
+		}
 		s.route.handlers["walk"] = s.receiveWalk
 		s.route.handlers["client_flags"] = s.clientFlags
 		s.route.handlers["map"] = s.mapRequest
@@ -128,6 +158,7 @@ func runServer(ctx context.Context, cfg settings, c network.Config, out io.Write
 		}()
 		s.saves = &persistence{leaving: s.removePlayer, returned: s.returnToSelection, db: cfg.store, table: s.table, queue: q, players: make(map[session.ID]*player)}
 		steps[game.Walk] = s.tickWalk
+		steps[game.Boxes] = s.tickBoxes
 		steps[game.Results] = s.saves.results
 	}
 	loop, e := game.NewLoop(time.Now(), 0, steps)

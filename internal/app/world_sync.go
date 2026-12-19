@@ -4,6 +4,7 @@ import (
 	"github.com/dsc1025/cg-server/internal/game"
 	"github.com/dsc1025/cg-server/internal/protocol"
 	"github.com/dsc1025/cg-server/internal/resource"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -109,5 +110,30 @@ func (s *server) entryPackets(p *link, v *player, m *resource.Map, at time.Time,
 		points = Numbers("kg", a.LevelUpPoint)
 	}
 	tail := s.entryTail(p, v, loc, at)
+	if a.Level < 30 && a.EndEvents[6]&0x100 != 0 {
+		a.EndEvents[7] |= 0x4000000
+		a.EndEvents[6] &^= 0x100
+		added, removed, ok := v.login.UpdateTitles(&d.Growth, 0)
+		if !ok {
+			return nil, protocol.ErrFrame
+		}
+		tail += s.titleChanges(removed, added)
+	}
 	return []byte(strings.Join([]string{head, status, skills, tech, inventory, area, pets, flags, r.packet(), own, others, points, tail, injury}, "")), nil
+}
+
+func (s *server) titleChanges(removed, added int) string {
+	var out string
+	for i, count := range [...]int{removed, added} {
+		if count == 0 {
+			continue
+		}
+		unit := int32(1347)
+		if count > 9 {
+			unit++
+		}
+		text := strings.Replace(s.cfg.messages[int32(1341+i)], "%d", strconv.Itoa(count), 1)
+		out += textPacket("Zd", loginText(strings.Replace(text, "%s", s.cfg.messages[unit], 1), 63))
+	}
+	return out
 }

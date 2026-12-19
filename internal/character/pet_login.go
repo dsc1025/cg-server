@@ -74,6 +74,41 @@ func (pet *Pet) loyalty(owner *Login, d *resource.Skills, p config.Primary) int3
 	}
 	return min(base, limit)
 }
+func (l *Login) BankPetStatus(slot int, d *resource.Data, cfg config.Primary) error {
+	pet := l.BankPets[slot]
+	if pet == nil {
+		return nil
+	}
+	r, err := ReadStatRules(cfg)
+	if err != nil {
+		return err
+	}
+	view := *pet
+	for i, item := range view.Equipment {
+		if item != nil {
+			copyItem := *item
+			view.Equipment[i] = &copyItem
+		}
+	}
+	if err := view.restore(l, d, r, cfg); err != nil {
+		return err
+	}
+	pet.Status, pet.Loyalty, pet.Weight = view.Status, view.Loyalty, view.Weight
+	return nil
+}
+
+func (l *Login) RecalculatePet(slot int, d *resource.Data, cfg config.Primary) error {
+	pet := l.Pets[slot]
+	if pet == nil || d == nil || d.Skills == nil || d.Crafting == nil {
+		return ErrStatus
+	}
+	r, err := ReadStatRules(cfg)
+	if err != nil {
+		return err
+	}
+	return pet.restore(l, d, r, cfg)
+}
+
 func (pet *Pet) restore(owner *Login, d *resource.Data, r StatRules, p config.Primary) error {
 	f := &pet.Fields
 	if f[0] != 3 {

@@ -146,6 +146,14 @@ func (s *server) removePlayer(id session.ID, v *player) {
 	if s.draining {
 		return
 	}
+	s.cancelTrade(id, v)
+	if v.presence != nil {
+		for _, h := range v.presence.FieldPets {
+			if h != (game.Handle[game.Object]{}) {
+				s.fieldPetNotice(h, true)
+			}
+		}
+	}
 	p := s.links[id.Slot]
 	if p == nil || p.recipient.ID != id || v.presence == nil {
 		return

@@ -2,6 +2,33 @@ package resource
 
 import "testing"
 
+func TestDungeonEntranceLifetime(t *testing.T) {
+	a := newActive(2)
+	k := DungeonKey{Config: 7, Sequence: 11}
+	from := Point{Location: Location{Floor: 200}, X: 3, Y: 4}
+	to := Point{Location: Location{Group: 1, Floor: 9}}
+	m := &Map{DungeonID: k.Config, Sequence: k.Sequence}
+	d := Data{Dungeons: a, Maps: Maps{to.Location: m}, Warps: map[Point]Point{from: to}}
+	if len(d.DungeonEntrances()) != 0 || !a.Publish(k, DungeonRows{}) {
+		t.Fatal("inactive entrance")
+	}
+	got := d.DungeonEntrances()
+	if len(got) != 1 || got[0].Point != from || got[0].DungeonKey != k || got[0].Index != 0 {
+		t.Fatal(got)
+	}
+	if !a.Release(k) || len(d.DungeonEntrances()) != 0 {
+		t.Fatal("expired entrance")
+	}
+	k.Sequence++
+	if !a.Publish(k, DungeonRows{}) || len(d.DungeonEntrances()) != 0 {
+		t.Fatal("old map reused")
+	}
+	m.Sequence = k.Sequence
+	if got := d.DungeonEntrances(); len(got) != 1 || got[0].DungeonKey != k {
+		t.Fatal(got)
+	}
+}
+
 func TestActive(t *testing.T) {
 	a := newActive(1)
 	k := DungeonKey{9, 3}

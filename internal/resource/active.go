@@ -32,6 +32,44 @@ func dungeonRow(line string, npc bool) (DungeonKey, bool, bool) {
 	return DungeonKey{decimal(f[0]), decimal(f[1])}, decimal(f[2]) == 1, true
 }
 func (a *ActiveDungeons) Contains(k DungeonKey) bool { _, ok := a.active[k]; return ok }
+
+func (a *ActiveDungeons) Keys() []DungeonKey {
+	return append([]DungeonKey(nil), a.order...)
+}
+
+type DungeonEntrance struct {
+	DungeonKey
+	Point
+	Index int32
+}
+
+func (d *Data) DungeonEntrances() []DungeonEntrance {
+	if d.Dungeons == nil {
+		return nil
+	}
+	locations := make(map[DungeonKey]Point)
+	for from, to := range d.Warps {
+		if from.Group == 1 || to.Group != 1 {
+			continue
+		}
+		m := d.FindMap(to.Location)
+		if m == nil {
+			continue
+		}
+		k := DungeonKey{m.DungeonID, m.Sequence}
+		old, ok := locations[k]
+		if !ok || from.Floor < old.Floor || from.Floor == old.Floor && (from.X < old.X || from.X == old.X && from.Y < old.Y) {
+			locations[k] = from
+		}
+	}
+	var result []DungeonEntrance
+	for i, k := range d.Dungeons.order {
+		if point, ok := locations[k]; ok {
+			result = append(result, DungeonEntrance{k, point, int32(i)})
+		}
+	}
+	return result
+}
 func (a *ActiveDungeons) load(raw string, npc bool) {
 	lines(raw, func(line string) {
 		k, dynamic, valid := dungeonRow(line, npc)

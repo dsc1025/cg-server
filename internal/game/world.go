@@ -25,6 +25,7 @@ type OwnedItem struct {
 	Item  *character.Item
 }
 type World struct {
+	ground                         map[Handle[Object]]*groundAsset
 	profiles                       map[int32]*Presence
 	profileCursor, profileCapacity int32
 	Objects                        *Objects
@@ -36,11 +37,12 @@ type World struct {
 	bySession                      map[session.ID]*Presence
 }
 type Presence struct {
-	profile int32
-	Actor   Handle[Actor]
-	Object  Handle[Object]
-	Pets    []Handle[OwnedPet]
-	Items   []Handle[OwnedItem]
+	profile   int32
+	Actor     Handle[Actor]
+	Object    Handle[Object]
+	Pets      []Handle[OwnedPet]
+	Items     []Handle[OwnedItem]
+	FieldPets [5]Handle[Object]
 }
 
 func NewWorld(d *resource.Data, c Capacity) (*World, error) {
@@ -146,6 +148,11 @@ func (w *World) Leave(p *Presence) bool {
 	delete(w.byKey, a.Key)
 	delete(w.bySession, a.Session)
 	w.Objects.Remove(p.Object)
+	for _, h := range p.FieldPets {
+		if h != (Handle[Object]{}) {
+			w.Objects.Remove(h)
+		}
+	}
 	for _, h := range p.Items {
 		w.items.Release(h)
 	}
@@ -161,6 +168,24 @@ func (w *World) Player(h Handle[Actor]) (Actor, bool) {
 	}
 	return *a, true
 }
+func (w *World) HasItemSpace() bool {
+	return w.FreeItemSlots() > 0
+}
+
+func (w *World) FreeItemSlots() int {
+	return w.items.limit - len(w.items.entries) + len(w.items.free)
+}
+
+func (w *World) ArmorRepairFallback(itemType int32) bool {
+	// The original armor check uses the item type as a runtime item number.
+	i := int(itemType) - w.items.base
+	if i < 0 || i >= len(w.items.entries) {
+		return false
+	}
+	other := w.items.entries[i].value
+	return other != nil && other.Item != nil && uint32(other.Item.Category()) < 5
+}
+
 func (w *World) Item(h Handle[OwnedItem]) (OwnedItem, bool) {
 	v, ok := w.items.Lookup(h)
 	if !ok {

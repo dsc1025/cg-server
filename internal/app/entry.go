@@ -44,9 +44,13 @@ func (s *server) enter(p *link, selected storage.Selected, options [2]int32) boo
 		return false
 	}
 	v := &player{lock: selected.Lock, limits: limits, bundle: selected.Bundle, position: r, options: options, trial: selected.Trial, resolved: resolved, timers: character.NewTimers(s.cfg.primary)}
+	v.periodicTime = now
 	v.timers.Eat = storage.EatDeadline(a.EatTime, uint32(now))
 	for slot, pet := range l.Pets {
 		v.petEat[slot] = storage.EatDeadline(pet.Fields[46], uint32(now))
+		if pet.Fields[70] == 3 {
+			pet.Fields[70] = 0
+		}
 	}
 	v.login = *l
 	v.displayPet()

@@ -26,9 +26,13 @@ func (e *Entry) OpenWindow(object, sequence, cancel int32, buttons ...int32) boo
 	return true
 }
 func (e *Entry) CloseWindow() { e.window = nil }
+func (e *Entry) HasWindow(object, sequence int32) bool {
+	w := e.window
+	return w != nil && !e.Closing && e.ID == w.session && e.Owns(w.owner) && e.scene == w.scene && object == w.object && sequence == w.sequence
+}
 func (e *Entry) Confirm(object, sequence, button int32) bool {
 	w := e.window
-	if w == nil || e.Closing || e.ID != w.session || !e.Owns(w.owner) || e.scene != w.scene || object != w.object || sequence != w.sequence {
+	if !e.HasWindow(object, sequence) {
 		return false
 	}
 	if button == w.cancel {

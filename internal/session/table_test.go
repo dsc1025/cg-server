@@ -5,6 +5,9 @@ import "testing"
 func TestCapacity(t *testing.T) {
 	tab := NewTable(6, "extra", 1)
 	a := tab.Attach("a", 1, false)
+	if a.ID == (ID{}) || a.ID.Serial != 0 || tab.Find(ID{}) != nil {
+		t.Fatal("first session must be distinct from an empty ID")
+	}
 	b := tab.Attach("b", 1, false)
 	if a.Busy || !b.Busy || tab.Attach("c", 1, false) != nil || tab.Count() != 2 {
 		t.Fatal("reserve")

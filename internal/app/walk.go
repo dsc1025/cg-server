@@ -38,6 +38,7 @@ func (s *server) contains(c game.Cell) bool {
 	return m != nil && c.X >= 0 && c.Y >= 0 && int(c.X) < m.Width && int(c.Y) < m.Height
 }
 func (s *server) motion(p *link, v *player, event int) {
+	s.petReactions(p, v, event)
 	a := &v.login.State
 	r := fmt.Sprintf("%s|%d|%d|%d|%d", protocol.Number(int32(v.presence.Object.Number())), a.X, a.Y, event, a.Dir)
 	if event == 1 {
@@ -95,6 +96,7 @@ func (s *server) stepPlayer(p *link, v *player, dir int) bool {
 		ar.Override8A4--
 		if ar.Override8A4 == 0 {
 			ar.Override89C, ar.Override8A0 = 0, 0
+			s.sendSelection(p, []byte(textPacket("Zd", s.cfg.messages[1339])))
 		}
 	}
 	prev := *ar
@@ -120,7 +122,9 @@ func (s *server) stepPlayer(p *link, v *player, dir int) bool {
 			w.cost++
 		}
 		if w.remaining < 0 {
-			w.riding = false
+			if out := s.dismount(p, v); out != "" {
+				s.sendSelection(p, []byte(out))
+			}
 		}
 	}
 	return true
@@ -190,10 +194,22 @@ func (s *server) tickWalk(t game.Tick) error {
 		return nil
 	}
 	var due []*link
+	s.watchGround(int32(t.Wall.Unix()))
 	for _, i := range s.slots {
 		p := s.links[i]
 		v := s.observer(p)
-		if v == nil || v.walk.commands == "" {
+		if v == nil {
+			continue
+		}
+		s.expireInventory(p, v, int32(t.Wall.Unix()))
+		s.tickPeriodic(p, v, int32(t.Wall.Unix()))
+		if v.walk.riding && v.timers.Fever != 0 {
+			v.walk.extraCost = v.timers.Active(&v.login.State, int32(t.Wall.Unix()), false)
+			if !v.walk.extraCost {
+				s.sendSelection(p, []byte(Numbers("MTg", v.login.State.FeverHaveTime, 0)))
+			}
+		}
+		if v.walk.commands == "" {
 			continue
 		}
 		w := v.walk

@@ -21,6 +21,16 @@ type player struct {
 	techAreas   map[int32]techArea
 
 	displaySlot            int
+	inventoryPage          int
+	bankPage               int
+	targets                []itemTarget
+	targetItem             *character.Item
+	profileCard            *character.Item
+	shovel                 *character.Item
+	profileID              int32
+	periodicTime           int32
+	trade                  tradeState
+	action, parameter      int32
 	petFrame, petDirection int32
 	guildName, guildTitle  string
 	entryNotice            string
