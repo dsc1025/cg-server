@@ -32,7 +32,9 @@ type World struct {
 	players                        *Slots[Actor]
 	pets                           *Slots[OwnedPet]
 	items                          *Slots[OwnedItem]
-	npcs                           *Slots[Actor]
+	npcs                           *Slots[NPC]
+	npcSpawns                      []npcSpawn
+	npcCursor                      int
 	byKey                          map[character.Key]*Presence
 	bySession                      map[session.ID]*Presence
 }
@@ -56,7 +58,7 @@ func NewWorld(d *resource.Data, c Capacity) (*World, error) {
 	players, _ := NewSlots[Actor](layout.Players.Base, layout.Players.Count)
 	pets, _ := NewSlots[OwnedPet](layout.Pets.Base, layout.Pets.Count)
 	items, _ := NewSlots[OwnedItem](1, layout.Items.Count-1)
-	npcs, _ := NewSlots[Actor](layout.NPCs.Base, layout.NPCs.Count)
+	npcs, _ := NewSlots[NPC](layout.NPCs.Base, layout.NPCs.Count)
 	return &World{Objects: newObjects(d, c.Objects), players: players, pets: pets, items: items, npcs: npcs, byKey: make(map[character.Key]*Presence), bySession: make(map[session.ID]*Presence), profiles: make(map[int32]*Presence), profileCapacity: int32(layout.NPCs.Base + layout.NPCs.Count)}, nil
 }
 func (w *World) Enter(id session.ID, k character.Key, l *character.Login) (*Presence, bool) {
@@ -161,6 +163,8 @@ func (w *World) Leave(p *Presence) bool {
 	}
 	return w.players.Release(p.Actor)
 }
+func (w *World) PresenceByKey(key character.Key) *Presence { return w.byKey[key] }
+
 func (w *World) Player(h Handle[Actor]) (Actor, bool) {
 	a, ok := w.players.Lookup(h)
 	if !ok {
@@ -199,6 +203,15 @@ func (w *World) Pet(h Handle[OwnedPet]) (OwnedPet, bool) {
 		return OwnedPet{}, false
 	}
 	return *v, true
+}
+
+func (w *World) Profile(index int32) *Presence { return w.profiles[index] }
+
+func (w *World) ProfileIndex(p *Presence) int32 {
+	if p != nil && w.profiles[p.profile] == p {
+		return p.profile
+	}
+	return -1
 }
 
 func (w *World) RegisterProfile(p *Presence) int32 {

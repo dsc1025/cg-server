@@ -1,0 +1,141 @@
+package app
+
+import (
+	"fmt"
+	"github.com/dsc1025/cg-server/internal/game"
+	"github.com/dsc1025/cg-server/internal/protocol"
+	"strings"
+	"time"
+)
+
+type npcDialogue struct {
+	object   game.Handle[game.Object]
+	sequence int32
+	script   *eventScript
+}
+
+func (s *server) talkNPC(p *link, v *player, text string, radius int32, quiet bool, now time.Time) string {
+	c := cell(p)
+	dir := v.login.State.Dir & 7
+	var out strings.Builder
+	for dist := int32(1); dist <= 2 && dist <= radius; dist++ {
+		c.X += offsets[dir][0]
+		c.Y += offsets[dir][1]
+		for _, h := range s.world.Objects.At(c) {
+			n := s.world.NPC(h)
+			if n == nil || !n.Enabled {
+				continue
+			}
+			kind := n.State.WhichType
+			if dist == 2 && (quiet || kind == 45 || kind == 44 || kind == 42 ||
+				n.State.Dir&7 != (dir+4)&7 && !(kind == 29 && n.Definition.Fields[17] > 7)) {
+				continue
+			}
+			switch kind {
+			case 42:
+				run := eventRun{server: s, p: p, v: v, n: n, now: now}
+				out.WriteString(run.pilot())
+			case 29:
+				if v.dialogue.script != nil {
+					if p.entry.HasWindow(int32(v.dialogue.object.Number()), 326) {
+						p.entry.CloseWindow()
+					}
+					v.dialogue = npcDialogue{}
+				}
+				if source, err := n.Definition.EventSource(); err == nil {
+					run := eventRun{server: s, p: p, v: v, n: n, now: now, chat: text}
+					out.WriteString(run.execute(&eventScript{lines: strings.Split(string(source), "\n")}, 0))
+				}
+			case 25:
+				if n.State.BaseImageNumber != 0 {
+					out.WriteString(s.shopMenu(p, v, n, 3))
+				}
+			}
+		}
+	}
+	return out.String()
+}
+
+func npcWindow(p *link, v *player, n *game.NPC, kind, mask, seq, cancel int32, text string, buttons ...int32) string {
+	object := int32(n.Object.Number())
+	if !p.entry.OpenWindow(object, seq, cancel, buttons...) {
+		return ""
+	}
+	v.dialogue = npcDialogue{object: n.Object, sequence: seq}
+	return strings.TrimSuffix(Numbers("BZ", kind, mask, seq, object), "\n") + protocol.Escape(text) + " \n"
+}
+
+func (s *server) shopMenu(p *link, v *player, n *game.NPC, field int) string {
+	args := shopFields(n)
+	msg, ok := s.cfg.data.Messages[args[field]]
+	if !ok || args[2] < 0 || args[field] < 0 {
+		return ""
+	}
+	text := fmt.Sprintf("%d|%s|%s|%d", n.State.BaseImageNumber, n.State.Name, msg, args[2])
+	if len(text) >= 1024 {
+		return ""
+	}
+	return npcWindow(p, v, n, 5, 0, 333, 2, text, 0)
+}
+
+func (s *server) receiveNPCWindow(q request) (outcome, []byte) {
+	num := func(i int) int32 { return protocol.Integer(protocol.Field(q.fields, i)) }
+	seq, object, button := num(3), num(4), num(5)
+	if seq != 333 && seq != 334 && seq != 335 && seq != 326 && seq != 0 {
+		return unmatched, nil
+	}
+	p := s.links[q.entry.ID.Slot]
+	v := s.observer(p)
+	if v == nil || p.entry != q.entry || v.walk.battle || v.login.State.OtherFlags&0x40 != 0 {
+		return handled, nil
+	}
+	d := v.dialogue
+	v.dialogue = npcDialogue{}
+	n := s.world.NPC(d.object)
+	if n == nil || d.sequence != seq || int32(d.object.Number()) != object || !n.Enabled {
+		return handled, nil
+	}
+	s.verifyWalk(p, v, num(1), num(2))
+	c := cell(p)
+	dx, dy := c.X-n.State.X, c.Y-n.State.Y
+	if q.entry.Closing || c.Map != n.State.MapID || c.Floor != n.State.Floor || dx < -2 || dx > 2 || dy < -2 || dy > 2 {
+		return handled, nil
+	}
+	if seq == 326 && n.State.WhichType == 29 && d.script != nil {
+		resume := int(button)
+		if button == 0 {
+			option, ok := eventInt(protocol.Unescape(protocol.Field(q.fields, 6)))
+			if !ok || option < 1 || option > 8 || d.script.labels[-int(option)] == "" {
+				return handled, nil
+			}
+			resume = -int(option)
+		}
+		run := eventRun{server: s, p: p, v: v, n: n, now: q.now}
+		return handled, []byte(run.execute(d.script, resume))
+	}
+	if n.State.WhichType != 25 || n.State.BaseImageNumber == 0 || seq < 333 {
+		return handled, nil
+	}
+	if button == 2 && seq != 333 {
+		return handled, []byte(s.shopMenu(p, v, n, 3))
+	}
+	for len(q.fields) > 6 && q.fields[len(q.fields)-1] == "" {
+		q.fields = q.fields[:len(q.fields)-1]
+	}
+	if button != 0 || len(q.fields) != 7 {
+		return handled, nil
+	}
+	reply := protocol.Unescape(q.fields[6])
+	if seq == 333 && len(reply) != 0 && (reply[0] == '1' || reply[0] == '2') {
+		return handled, []byte(s.shopList(p, v, n, reply[0] == '1', int32(q.now.Unix())))
+	}
+	if seq == 334 || seq == 335 {
+		menu := s.shopMenu(p, v, n, 8)
+		now := int32(q.now.Unix())
+		if seq == 335 {
+			return handled, []byte(menu + s.shopBuy(v, n, reply, now))
+		}
+		return handled, []byte(menu + s.shopSell(v, n, reply, now))
+	}
+	return handled, nil
+}

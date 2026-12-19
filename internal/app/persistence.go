@@ -16,6 +16,8 @@ type writer interface {
 	Save(context.Context, storage.Lock, storage.Snapshot, storage.Limits) error
 }
 type player struct {
+	dialogue    npcDialogue
+	vars        eventVariables
 	walk        walkState
 	regionPoint resource.Point
 	techAreas   map[int32]techArea
@@ -33,6 +35,13 @@ type player struct {
 	action, parameter      int32
 	petFrame, petDirection int32
 	guildName, guildTitle  string
+	channels               chatChannels
+	profile                playerProfile
+	cardTargets            []partyCandidate
+	stallID                int32
+	stall                  *stallListing
+	browse                 stallTarget
+	lastStall, lastBrowse  uint32
 	entryNotice            string
 	area                   resource.EncounterArea
 	effectMask             uint32

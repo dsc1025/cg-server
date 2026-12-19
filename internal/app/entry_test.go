@@ -105,18 +105,31 @@ func checkEntry(t *testing.T, cfg settings) {
 		t.Fatal("entry rollback")
 	}
 	db.unlocked = storage.Lock{}
+	sender := character.Key{Account: "offline", Registration: 42}
 	for i := 1; i <= 2; i++ {
 		send("emRV 0 a b \n")
 		read("hPUd successful  \n")
-		for _, op := range strings.Fields("PudO GmNM TeD HNP aPc UU jv cNE Sc rU OaHi SkBD aBS nsY MTg Ov Ilz lSZ tq zzd") {
+		for _, op := range strings.Fields("PudO GmNM TeD HNP aPc UU jv cNE Sc rU OaHi SkBD aBS nsY gnxd PhdQ MTg Ov Ilz lSZ tq zzd") {
 			line, err := reader.ReadString('\n')
 			if err != nil || !strings.HasPrefix(line, op+" ") || strings.Contains(line, "%!") {
 				t.Fatalf("expected %s got %.200s %v", op, line, err)
 			}
 		}
 		v := s.saves.players[e.ID]
+		if s.channelsEnabled() {
+			for _, id := range []int32{801, 465, 466} {
+				read(textPacket("Zd", cfg.messages[id]))
+			}
+		}
 		if v == nil || !e.Owns(p.owner) || p.recipient.Scene.Floor == 0 || v.login.State.LoginCount != int32(i) || v.options != [2]int32{10, 11} || v.login.Items[7] == nil {
 			t.Fatal("entry", i)
+		}
+		if i == 2 {
+			e.Last = uint32(time.Now().Unix())
+			if !s.advance(p, time.Now()) || s.mailCount != 0 {
+				t.Fatal("offline mail")
+			}
+			read("Mhbt 5 hello 3 \n")
 		}
 		if i == 1 {
 			origin := cell(p)
@@ -161,6 +174,10 @@ func checkEntry(t *testing.T, cfg settings) {
 				}
 			}
 		}
+		if i == 1 {
+			v.bundle.SetContact(v.lock.Key, 5, storage.Contact{Key: sender, Name: "离线", Sequence: 1})
+		}
+		recipient := v.lock.Key
 		send("WA\n")
 		if e.Phase() != session.Saving {
 			t.Fatal("not saving")
@@ -168,6 +185,9 @@ func checkEntry(t *testing.T, cfg settings) {
 		read("HMNy successful  \n")
 		if e.Phase() != session.Selecting || p.owner != (character.Key{}) || len(s.saves.players) != 0 || db.saves != i {
 			t.Fatal("return")
+		}
+		if i == 1 && !s.queueMail(recipient, pendingMail{sender: sender, payload: "hello", flags: 3}) {
+			t.Fatal("queue")
 		}
 	}
 	db.unlocked = storage.Lock{}

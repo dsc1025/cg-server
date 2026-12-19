@@ -109,8 +109,8 @@ func (s *server) entryPackets(p *link, v *player, m *resource.Map, at time.Time,
 	if a.LevelUpPoint > 0 {
 		points = Numbers("kg", a.LevelUpPoint)
 	}
-	tail := s.entryTail(p, v, loc, at)
-	if a.Level < 30 && a.EndEvents[6]&0x100 != 0 {
+	tail := s.addressBookPacket(v) + s.entryTail(p, v, loc, at) + s.entryChannels(v)
+	if s.channelsEnabled() && a.Level < 30 && a.EndEvents[6]&0x100 != 0 {
 		a.EndEvents[7] |= 0x4000000
 		a.EndEvents[6] &^= 0x100
 		added, removed, ok := v.login.UpdateTitles(&d.Growth, 0)

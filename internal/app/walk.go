@@ -17,6 +17,7 @@ type walkState struct {
 	last                        int64
 	busy, battle, follower      bool
 	members                     [4]session.ID
+	candidates                  []partyCandidate
 	riding                      bool
 	remaining, cost             int32
 	extraCost                   bool
@@ -149,6 +150,13 @@ func (s *server) walkParty(p *link, v *player, dir int) {
 		q := s.links[id.Slot]
 		m := s.observer(q)
 		if m == nil || q.entry.ID != id || !m.walk.follower || q.recipient.Scene != p.recipient.Scene {
+			if stale := s.saves.players[id]; stale != nil && stale.walk.follower && q != nil && q.entry.ID == id {
+				packet := s.leaveParty(q, stale)
+				if m != nil && packet != "" {
+					s.sendSelection(q, []byte(packet))
+				}
+				continue
+			}
 			v.walk.members[i] = session.ID{}
 			continue
 		}
@@ -275,7 +283,7 @@ func (s *server) receiveWalk(q request) (outcome, []byte) {
 		}
 		return handled, nil
 	}
-	if w.busy || w.battle || n(4) != w.sequence {
+	if v.stallID != 0 || w.busy || w.battle || n(4) != w.sequence {
 		return handled, nil
 	}
 	w.commands = cmd

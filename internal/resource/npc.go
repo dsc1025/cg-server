@@ -1,6 +1,32 @@
 package resource
 
-import "strings"
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+const NPCEventDirectory = "data/npc"
+
+func ReadNPCEvent(name string) ([]byte, error) {
+	if !filepath.IsLocal(name) || name == "." || strings.Contains(name, "..") ||
+		strings.ContainsAny(name, "/\\:|\x00") || len(NPCEventDirectory)+1+len(name) >= 1024 {
+		return nil, fmt.Errorf("NPC event %q: %w", name, os.ErrInvalid)
+	}
+	return ReadText(filepath.Join(NPCEventDirectory, name))
+}
+
+func (n NPC) EventSource() ([]byte, error) {
+	if n.TypeName() != "Event" {
+		return nil, fmt.Errorf("NPC %d (%s): %w", n.Fields[1], n.TypeName(), os.ErrInvalid)
+	}
+	b, err := ReadNPCEvent(n.Argument)
+	if err != nil {
+		return nil, fmt.Errorf("NPC %d %q at %v: %w", n.Fields[1], n.Name, n.Position(), err)
+	}
+	return b, nil
+}
 
 var npcTypes = [...]string{"Warp", "Jobsmaster", "Skillmaster", "Skillmasterd", "TownPeople", "Boltac",
 	"Itemshop", "Healer", "Event", "StandEnemy", "BossBox", "Pilot", "SimpleTrade",
@@ -18,6 +44,66 @@ type NPC struct {
 	Name     string
 	Fields   [22]int32
 	Argument string
+}
+
+func (n NPC) Position() Point {
+	return Point{Location{int(n.Fields[5]), uint32(n.Fields[6])}, int(n.Fields[7]), int(n.Fields[8])}
+}
+
+func (n NPC) DisplayName() string { return clip(n.Name, 31) }
+
+func (n NPC) ShopProducts(limit int) []int32 {
+	var ids []int32
+	arg := n.Argument
+	for range 57 {
+		_, arg, _ = strings.Cut(arg, "|")
+	}
+	for arg != "" && len(ids) < limit {
+		token, rest, _ := strings.Cut(arg, "|")
+		id := decimal(token)
+		if len(token) >= 256 || id == -1 {
+			break
+		}
+		ids = append(ids, id)
+		arg = rest
+	}
+	return ids
+}
+
+func (n NPC) Arguments(v []int32) {
+	for i, token := range strings.SplitN(n.Argument, "|", len(v)+1) {
+		if i == len(v) {
+			break
+		}
+		v[i] = decimal(clip(token, 127))
+	}
+}
+
+func (n NPC) FixedKind() int32 {
+	if n.Fields[7] != n.Fields[9] || n.Fields[8] != n.Fields[10] {
+		return 0
+	}
+	switch n.TypeName() {
+	case "Warp":
+		return 7
+	case "Itemshop2":
+		return 25
+	case "Event":
+		return 29
+	case "StandEnemy":
+		return 40
+	case "BossBox":
+		return 41
+	case "Pilot":
+		return 42
+	case "MineMaster":
+		return 44
+	case "HouseMaster":
+		return 45
+	case "HouseWarp2":
+		return 46
+	}
+	return 0
 }
 
 func (n NPC) TypeName() string {

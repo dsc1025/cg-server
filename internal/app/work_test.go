@@ -154,6 +154,40 @@ func TestProductionFailureSettlement(t *testing.T) {
 	}
 }
 
+func TestProductionSettlement(t *testing.T) {
+	s, v, _ := cardFixture(t, "")
+	s.itemRoll = func(_, max int) int { return max }
+	l := &v.login
+	l.Skills = []character.Skill{{ID: 200, Level: 1}}
+	l.State.Recipes[0] = 2
+	l.Items[8].Fields[0] = 11
+	d := s.cfg.data
+	d.Crafting.RecipeIndex = map[int32]int{1: 0}
+	d.Crafting.Recipes = []resource.Recipe{{Fields: [14]int32{1, 10, 200, 1, 11, 9: 3}}}
+	d.Items = &resource.Items{Index: map[int32]int{10: 0, 11: 1}, Templates: []resource.Template{{Fields: [79]int32{0: 10, 11: 1}}, {Fields: [79]int32{0: 11}}}}
+	w := workRequest{argument: "1|8", level: 1, def: &resource.Skill{Fields: [18]int32{16: -1}}, view: inventoryView{s.cfg, l, 100}}
+	run := func() string {
+		t.Helper()
+		l.State.ForcePoint = 20
+		var out string
+		if !s.world.EditAssets(v.presence, l, func(*character.Login) bool {
+			var ok bool
+			out, ok = s.produce(v, &w)
+			return ok
+		}) {
+			t.Fatal("production rollback")
+		}
+		return out
+	}
+	if out := run(); !strings.Contains(out, "JgO 0 ") || l.Items[8].Fields[9] != 2 || l.Items[9] != nil || l.State.ForcePoint != 0 {
+		t.Fatal("short materials", out)
+	}
+	d.Crafting.Recipes[0].Fields[9] = 1
+	if out := run(); !strings.Contains(out, "JgO 1 ") || l.Items[8].Fields[9] != 1 || l.Items[9] == nil || l.Items[9].Fields[0] != 10 || l.State.ForcePoint != 0 || len(v.presence.Items) != 2 {
+		t.Fatal("product", out)
+	}
+}
+
 func TestProductionSlots(t *testing.T) {
 	s := &server{}
 	s.cfg.data = &resource.Data{Items: &resource.Items{Index: map[int32]int{11: 0}, Templates: []resource.Template{{}}}}

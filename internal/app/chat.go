@@ -1,6 +1,7 @@
 package app
 
 import (
+	"github.com/dsc1025/cg-server/internal/game"
 	"github.com/dsc1025/cg-server/internal/protocol"
 	"slices"
 	"strings"
@@ -55,9 +56,17 @@ func (s *server) receiveChat(q request) (outcome, []byte) {
 			return handled, []byte(reply)
 		}
 	}
-	if channel := s.cfg.primary.Integer("usechannel", 1); channel == 1 || channel < 0 {
-		if len(text) > 1 && text[0] == '/' && strings.ContainsRune("JjNnWwGg", rune(text[1])) {
-			return handled, nil
+	if a.OtherFlags&1 != 0 && strings.ContainsAny(text, "[]") {
+		return handled, nil
+	}
+	if s.channelsEnabled() {
+		if len(text) > 1 && text[0] == '/' {
+			switch kind := text[1] & 0xdf; kind {
+			case 'W':
+				return handled, []byte(s.privateChat(v, raw, mode))
+			case 'J', 'N', 'G':
+				return s.channelChat(p, v, text, kind)
+			}
 		}
 		color = 0
 	}
@@ -67,8 +76,16 @@ func (s *server) receiveChat(q request) (outcome, []byte) {
 	if group {
 		prefix += "[GP]"
 	}
-	packet := chatPacket(int32(v.presence.Object.Number()), prefix+prepared(a.Name+": "+text, 255-len(prefix)), color, mode)
-	quiet := strings.HasSuffix(text, "...")
+	makePacket := func() string {
+		separator := ": "
+		if s.itemRoll != nil && int32(s.itemRoll(1, 100)) <= a.SickLevel {
+			separator = "#:#" + s.cfg.messages[1963+int32(s.itemRoll(0, 4))] + " "
+		}
+		return chatPacket(int32(v.presence.Object.Number()), prefix+prepared(a.Name+separator+text, 255-len(prefix)), color, mode)
+	}
+	packet := makePacket()
+	force := a.OtherFlags&2 != 0
+	quiet := !force && strings.HasSuffix(text, "...")
 	radius := volume
 	if len(text) <= 2 && strings.HasSuffix(text, "!") {
 		radius++
@@ -76,28 +93,48 @@ func (s *server) receiveChat(q request) (outcome, []byte) {
 			radius++
 		}
 	}
+	if force {
+		radius = 15
+	}
+	near := game.Audience{Scope: game.Nearby, Source: p.recipient, Radius: radius}
+	battle := game.Audience{Scope: game.Battle, Source: p.recipient}
+	idle := !v.walk.battle && a.OtherFlags&0x20 == 0
 	heard := false
 	for _, slot := range s.slots {
 		other := s.links[slot]
 		t := s.observer(other)
-		if t == nil || p == other || p.recipient.Scene != other.recipient.Scene {
+		if t == nil || p == other {
 			continue
 		}
 		member := slices.Contains(party, other.entry.ID)
-		if group && !member || (!member || quiet) && (v.walk.battle || t.walk.battle) {
-			continue
-		}
-		if quiet {
-			if cell(other) != cell(p) && cell(other) != frontCell(p, v) {
+		if quiet || !member {
+			sameBattle := v.walk.battle && t.walk.battle && battle.Includes(other.recipient)
+			if quiet {
+				if p.recipient.Scene != other.recipient.Scene || cell(other) != cell(p) && cell(other) != frontCell(p, v) {
+					continue
+				}
+			} else if v.walk.battle && p.recipient.Battle >= 0 {
+				if !sameBattle {
+					continue
+				}
+			} else if !near.Includes(other.recipient) {
 				continue
 			}
-		} else if !member {
-			dx, dy := t.login.State.X-a.X, t.login.State.Y-a.Y
-			if dx < -radius || dx > radius || dy < -radius || dy > radius {
-				continue
+			if !force {
+				if group {
+					if !member && t.login.State.BaseImageNumber != 0 {
+						continue
+					}
+				} else if idle {
+					if t.walk.battle || t.login.State.OtherFlags&0x20 != 0 {
+						continue
+					}
+				} else if !sameBattle && t.login.State.BaseImageNumber != 0 {
+					continue
+				}
 			}
 		}
-		s.sendSelection(other, []byte(packet))
+		s.sendSelection(other, []byte(makePacket()))
 		heard = true
 	}
 	if heard {
@@ -105,6 +142,9 @@ func (s *server) receiveChat(q request) (outcome, []byte) {
 	}
 	if !quiet {
 		a.PopupNameColor = color
+	}
+	if idle {
+		packet += s.talkNPC(p, v, text, radius*2, quiet, q.now)
 	}
 	return handled, []byte(packet)
 }

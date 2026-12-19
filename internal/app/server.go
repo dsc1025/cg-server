@@ -30,6 +30,13 @@ type link struct {
 	stream    protocol.Stream
 }
 type server struct {
+	stalls           map[game.Cell]*player
+	nextStall        int32
+	petMail          []petDelivery
+	petMailCursor    int32
+	mailbox          map[character.Key][]pendingMail
+	mailCount        int
+	ships            map[int32]*game.Ship
 	gmStore          gmAccountStore
 	petFactory       character.PetFactory
 	lastEffectSecond int64
@@ -114,6 +121,11 @@ func runServer(ctx context.Context, cfg settings, c network.Config, out io.Write
 		s.route.handlers["pet_equipment"] = s.receivePetEquipment
 		s.route.handlers["bank_page"] = s.receiveBankPage
 		s.route.handlers["bank_window"] = s.receiveBankWindow
+		s.route.handlers["npc_window"] = s.receiveNPCWindow
+		s.route.handlers["party"] = s.receiveParty
+		s.route.handlers["party_window"] = s.receiveParty
+		s.route.handlers["addressbook_exchange"] = s.receiveAddressBook
+		s.route.handlers["addressbook_remove"] = s.receiveAddressBook
 		s.route.handlers["item_targets"] = s.receiveItemTargets
 		s.route.handlers["character_parameter"] = s.receiveParameter
 		s.route.handlers["skill"] = s.receiveSkill
@@ -122,11 +134,20 @@ func runServer(ctx context.Context, cfg settings, c network.Config, out io.Write
 		s.route.handlers["item_activation"] = s.receiveItem
 		s.route.handlers["item_use"] = s.receiveItem
 		s.route.handlers["trade_targets"] = s.receiveTrade
+		for _, key := range []string{"stall_start", "stall_browse", "stall_end", "stall_purchase"} {
+			s.route.handlers[key] = s.receiveStall
+		}
 		s.gmStore = cfg.store
 		s.route.handlers["chat"] = s.receiveChat
+		s.route.handlers["mail"] = s.receiveMail
+		s.route.handlers["pet_mail"] = s.receivePetMail
+		s.route.handlers["profile_mail"] = s.receiveProfileMail
 		s.route.handlers["profile_window"] = s.receiveProfileWindow
 		s.route.handlers["shovel_window"] = s.receiveShovelWindow
 		s.route.handlers["profile_query"] = s.receiveProfileQuery
+		for _, name := range []string{"profile_contact_remove", "profile_visibility", "profile_update", "profile_categories", "profile_detail"} {
+			s.route.handlers[name] = s.receiveProfile
+		}
 		for _, name := range []string{"item_drop", "pet_drop", "gold_drop", "pickup"} {
 			s.route.handlers[name] = s.receiveGround
 		}
@@ -167,7 +188,16 @@ func runServer(ctx context.Context, cfg settings, c network.Config, out io.Write
 			}
 		}()
 		s.saves = &persistence{leaving: s.removePlayer, returned: s.returnToSelection, db: cfg.store, table: s.table, queue: q, players: make(map[session.ID]*player)}
+		factory := game.NPCFactory{Config: cfg.primary, Roll: s.itemRoll}
+		cfg.events.print("[世界] 固定 NPC 已生成 %d", s.world.SpawnNPCs(time.Now(), false, factory))
+		steps[game.SpawnNPC] = func(t game.Tick) error {
+			s.world.SpawnNPCs(t.Game, true, factory)
+			return nil
+		}
 		steps[game.Walk] = s.tickWalk
+		steps[game.PetMail] = s.tickPetMail
+		steps[game.NPCEvents] = s.tickNPCs
+		steps[game.Ships] = s.tickShips
 		steps[game.Boxes] = s.tickBoxes
 		steps[game.Results] = s.saves.results
 	}
@@ -252,7 +282,7 @@ func (s *server) attach(conn net.Conn, up bool, now time.Time) {
 	}
 	if up {
 		s.cfg.events.print("[上游] TCP 已连接 %s，等待认证", conn.RemoteAddr())
-		s.upstream = &upstream{events: s.cfg.events, id: e.ID, locked: s.table.Locked}
+		s.upstream = &upstream{events: s.cfg.events, id: e.ID, locked: s.table.Locked, deliver: s.receiveMailMessage}
 		c := s.cfg.setup
 		if !p.peer.Queue(s.upstream.login(c.Text["gameservname"], c.Text["acpasswd"], c.Numbers["servernumber"])) {
 			p.peer.Close()
@@ -270,6 +300,10 @@ func (s *server) step(t game.Tick) error {
 		dropped := p.entry.Phase() == session.Online
 		s.table.Disconnect(p.entry.ID, dropped)
 		if dropped && s.saves != nil {
+			if v := s.saves.players[p.entry.ID]; v != nil {
+				s.releaseStall(v)
+				s.cancelTrade(p.entry.ID, v)
+			}
 			s.cfg.events.print("[掉线] 会话 %d，角色编号 %d，正在存档", p.entry.ID.Serial, p.owner.Registration)
 			if !s.saves.save(p.entry.ID) {
 				if _, queued := s.saves.pending[p.entry.ID]; !queued {
@@ -323,6 +357,12 @@ func (s *server) advance(p *link, now time.Time) bool {
 	if p.eof && p.stream.Buffered() == 0 {
 		return p.peer.Pending() > 0
 	}
+	if !p.eof && e.Phase() == session.Online && len(s.mailbox[p.owner]) != 0 {
+		s.flushMail(p)
+		if e.Closing {
+			return false
+		}
+	}
 	budget := 1
 	if e.Upstream {
 		budget += max(0, int(s.cfg.setup.Numbers["saacreadnum"]))
@@ -365,6 +405,12 @@ func (s *server) advance(p *link, now time.Time) bool {
 }
 
 func (s *server) initWorld() error {
+	s.ships = make(map[int32]*game.Ship)
+	if s.cfg.data != nil {
+		for id, ship := range s.cfg.data.Travel.Ships {
+			s.ships[id] = game.NewShip(ship)
+		}
+	}
 	n := s.cfg.setup.Numbers
 	var err error
 	s.world, err = game.NewWorld(s.cfg.data, game.Capacity{Connections: int(n["fdnum"]), Dummies: int(n["dummynum"]), Pets: int(n["petnum"]), NPCs: int(n["othercharnum"]), Objects: int(n["objnum"]), Items: int(n["itemnum"]), Battles: int(n["battlenum"]), Dungeons: int(n["autodungeonnum"]), MapJobs: int(n["mapjobnum"])})

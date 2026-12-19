@@ -1,6 +1,7 @@
 package resource
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -165,7 +166,7 @@ func (d *Data) houses(s Sources, name string) error {
 		}
 		x, y := int(r[7]), int(r[8])
 		if x < 0 || y < 0 || x >= src.Width || y >= src.Height {
-			return ErrMap
+			return fmt.Errorf("room record %d id %d floor %d at (%d,%d): %w", i+1, r[0], r[2], x, y, ErrMap)
 		}
 		r[15], r[17] = int32(n), -1
 		for range copies(*r) {

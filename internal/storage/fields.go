@@ -2,6 +2,13 @@ package storage
 
 import "github.com/dsc1025/cg-server/internal/character"
 
+func PlayerInteger(s *character.State, index int) any {
+	if index < 0 || index >= 263 {
+		return nil
+	}
+	return characterFields(s)[index]
+}
+
 // characterFields follows the explicit column order in character_snapshot.c.
 func characterFields(s *character.State) [CharacterColumns]any {
 	var p [CharacterColumns]any

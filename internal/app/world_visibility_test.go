@@ -20,7 +20,7 @@ func visibilityServer(t *testing.T) (*server, []net.Conn) {
 	d.Maps = resource.Maps{{Floor: 1}: m, {Floor: 2}: m}
 	s.cfg.data = d
 	var err error
-	s.world, err = game.NewWorld(d, game.Capacity{Connections: 16, Pets: 1, Items: 4, Objects: 16, Battles: 1})
+	s.world, err = game.NewWorld(d, game.Capacity{Connections: 16, Pets: 1, NPCs: 4, Items: 4, Objects: 16, Battles: 1})
 	if err != nil {
 		t.Fatal(err)
 	}

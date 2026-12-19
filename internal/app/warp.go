@@ -10,7 +10,7 @@ import (
 
 func (s *server) receiveWarp(q request) (outcome, []byte) {
 	n := func(i int) int32 { return protocol.Integer(protocol.Field(q.fields, i)) }
-	if n(1) != 10 || len(q.fields) < 6 {
+	if n(1) != 10 && n(1) != 3 || len(q.fields) < 6 {
 		return unmatched, nil
 	}
 	p := s.links[q.entry.ID.Slot]
@@ -18,15 +18,29 @@ func (s *server) receiveWarp(q request) (outcome, []byte) {
 	if v == nil || p.entry != q.entry {
 		return handled, nil
 	}
-	if p.recipient.Scene.Map == 3 {
+	if n(1) == 10 && p.recipient.Scene.Map == 3 {
 		return unmatched, nil
 	}
 	s.verifyWalk(p, v, n(3), n(4))
-	v.walk.commands = ""
+	if n(1) == 10 {
+		v.walk.commands = ""
+	}
 	c := cell(p)
 	if d := n(5); d >= 0 && d < 8 {
 		c.X += offsets[d][0]
 		c.Y += offsets[d][1]
+	}
+	if n(1) == 3 {
+		var success int32
+		for _, h := range s.world.Objects.At(c) {
+			if npc := s.world.NPC(h); npc != nil && npc.State.WhichType == 7 && npc.Enabled {
+				if s.npcWarp(p, v, npc.Warp, q.now) {
+					success = 1
+				}
+				break
+			}
+		}
+		return handled, []byte(Numbers("EZ", n(2), success))
 	}
 	target, ok := s.cfg.data.Exit(point(c))
 	for _, h := range s.world.Objects.At(c) {
@@ -173,7 +187,9 @@ func (s *server) transferPlayers(p *link, to resource.Point, now time.Time, part
 		t.v.targetItem = nil
 		t.v.profileCard = nil
 		t.v.shovel = nil
+		t.v.dialogue = npcDialogue{}
 		s.cancelTrade(q.entry.ID, t.v)
+		s.releaseStall(t.v)
 		q.batch = protocol.Batch{}
 		s.sendSelection(q, []byte(t.packet))
 		s.viewers(q.recipient, false, func(other *link, _ *player) {

@@ -18,9 +18,17 @@ func TestRepositoryResources(t *testing.T) {
 			return e
 		}
 		s.data = data
+		t.Run("MailMaps", func(t *testing.T) {
+			if !data.Walkable(resource.Location{Floor: 888}, 3, 3) || data.FindMap(resource.Location{Floor: 1539}) == nil {
+				t.Fatal("mail waiting area or center missing")
+			}
+		})
+		t.Run("NPCDefinitions", func(t *testing.T) { checkNPCDefinitions(t, data) })
+		t.Run("NPCSources", func(t *testing.T) { checkNPCSources(t, data) })
 		checkCreation(t, &server{cfg: s})
 		checkEntry(t, s)
 		t.Run("GMReload", func(t *testing.T) { checkGMReload(t, s) })
+		t.Run("NPCSpawn", func(t *testing.T) { checkNPCSpawn(t, s) })
 		t.Log("npc messages bad ships harbors login", data.BaseNPCCount, len(data.Messages), len(data.BadMessages), len(data.Travel.Ships), len(data.Travel.Harbors), len(data.Travel.Points))
 		shop := false
 		for _, n := range data.NPCs {

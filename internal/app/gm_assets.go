@@ -5,6 +5,7 @@ import (
 	"github.com/dsc1025/cg-server/internal/character"
 	"strconv"
 	"strings"
+	"time"
 )
 
 func (c *gmCall) itemInfo() string {
@@ -135,7 +136,10 @@ func (c *gmCall) addItem() string {
 }
 
 func (c *gmCall) createPet(index int, level int32) (int, string) {
-	s, v := c.s, c.v
+	return c.s.createPet(c.p, c.v, index, level, c.q.now)
+}
+
+func (s *server) createPet(p *link, v *player, index int, level int32, now time.Time) (int, string) {
 	slot := 0
 	for slot < 5 && v.login.Pets[slot] != nil {
 		slot++
@@ -143,7 +147,7 @@ func (c *gmCall) createPet(index int, level int32) (int, string) {
 	if slot == 5 {
 		return -1, ""
 	}
-	pet := s.petFactory.NewPet(index, level, 0, c.q.now)
+	pet := s.petFactory.NewPet(index, level, 0, now)
 	if pet == nil {
 		return -1, ""
 	}
@@ -166,7 +170,7 @@ func (c *gmCall) createPet(index int, level int32) (int, string) {
 			return false
 		}
 		packet = status + skills
-		preview := c.p.stream
+		preview := p.stream
 		_, err = preview.Encode([]byte(packet), s.dict, false)
 		return err == nil
 	}) {

@@ -83,6 +83,7 @@ func (s *server) enter(p *link, selected storage.Selected, options [2]int32) boo
 	p.owner = key
 	p.recipient = recipient
 	s.saves.players[id] = v
+	s.contactPresence(v, true)
 	s.viewers(recipient, false, func(other *link, _ *player) {
 		if other != p {
 			s.sendSelection(other, []byte(v.entryNotice))

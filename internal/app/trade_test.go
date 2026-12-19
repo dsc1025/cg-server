@@ -4,7 +4,10 @@ import (
 	"github.com/dsc1025/cg-server/internal/character"
 	"github.com/dsc1025/cg-server/internal/game"
 	"github.com/dsc1025/cg-server/internal/protocol"
+	"github.com/dsc1025/cg-server/internal/resource"
 	"github.com/dsc1025/cg-server/internal/session"
+	"github.com/dsc1025/cg-server/internal/storage"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -86,6 +89,13 @@ func TestTradeRequestLifecycle(t *testing.T) {
 	cancel := textPacket("Zd", "cancel") + Numbers("We", 0)
 	reject := textPacket("Zd", "failed") + cancel
 	start()
+	send(p, confirm)
+	s.removePlayer(q.entry.ID, b)
+	if send(p, confirm) != "" {
+		t.Fatal("confirmation after disconnect")
+	}
+	unchanged()
+	start()
 	if out := send(q, "suI \n"); out != cancel {
 		t.Fatal("cancel", out)
 	}
@@ -129,6 +139,123 @@ func TestTradeRequestLifecycle(t *testing.T) {
 		a.login.Items[8] != nil || b.login.Items[8] != item || a.login.Pets[2] != nil || b.login.Pets[0] != pet || pet.Text[2] != b.login.State.CDKey ||
 		a.petEat[2] != 0 || b.petEat[0] != 250 || !itemOK || !petOK || i.Owner != b.presence.Actor || j.Owner != b.presence.Actor || j.Slot != 0 {
 		t.Fatal("exchange or repeated confirmation")
+	}
+	for _, m := range []*player{a, b} {
+		l := reloadExchange(t, m)
+		if l.State.Gold != m.login.State.Gold || (l.Items[8] != nil) != (m == b) || (l.Pets[0] != nil) != (m == b) || l.Pets[2] != nil {
+			t.Fatal("reloaded trade assets", l.State.Gold, l.Items[8], l.Pets)
+		}
+	}
+}
+
+func reloadExchange(t *testing.T, m *player) *character.Login {
+	t.Helper()
+	m.bundle.Main[265] = storage.Cell{Text: string(m.lock.Key.Account), Valid: true}
+	m.bundle.Main[49] = storage.Cell{Text: "1", Valid: true}
+	m.login.Bank, m.login.BankPets = map[int]*character.Item{}, map[int]*character.Pet{}
+	snap, err := m.bundle.LoginSnapshot(m.lock.Key, &m.login, m.login.State, m.petEat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected := storage.Selected{Lock: m.lock, Bundle: snap.Copy(), Limits: storage.Limits{Skills: 15, Bag: 28, BankItems: 20, BankPets: 5}}
+	l, err := selected.DecodeLogin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
+func TestTradeNotifications(t *testing.T) {
+	for _, mode := range []string{"first", "second", "cancel", "disconnect", "rollback"} {
+		t.Run(mode, func(t *testing.T) {
+			s, clients := visibilityServer(t)
+			s.saves.table = s.table
+			s.cfg.data.Skills = &resource.Skills{}
+			s.cfg.data.Crafting = &resource.Crafting{}
+			s.cfg.messages = map[int32]string{1385: "cancel", 1386: "done", 1387: "failed"}
+			players := [2]*player{s.observer(s.links[0]), s.observer(s.links[1])}
+			for i, v := range players {
+				v.login.State.ItemLimit, v.login.State.Gold, v.login.State.Level = 28, 100, 10
+				v.login.Items = make([]*character.Item, 28)
+				v.login.Pets = map[int]*character.Pet{}
+				v.login.State.Dir = int32(2 + 4*i)
+				v.login.State.DataFlags1 = 0x80
+			}
+			q := s.links[1]
+			q.recipient.X, players[1].login.State.X = 41, 41
+			if !s.world.Objects.Move(players[1].presence.Object, cell(q)) {
+				t.Fatal("move")
+			}
+			r := router{handlers: map[string]handler{"trade_targets": s.receiveTrade}}
+			send := func(i int, line string) {
+				t.Helper()
+				p := s.links[i]
+				result, out := r.route(p.entry, p.owner, []byte(line), time.Unix(100, 0))
+				if result != handled {
+					t.Fatal(line, result)
+				}
+				if len(out) > 0 {
+					s.sendSelection(p, out)
+				}
+			}
+			send(0, "ixH \n")
+			send(0, Numbers("QeuC", 0))
+			send(0, "aiAb   "+protocol.Number(30)+" \n")
+			send(1, "aiAb   "+protocol.Number(5)+" \n")
+			want := [2]string{
+				textPacket("Cxo", "b|") + Numbers("hJq", 5) + "NdM \n",
+				"ms a " + protocol.Number(10) + " \n" + Numbers("hJq", 30) + "NdM \n",
+			}
+			first := 0
+			if mode == "second" {
+				first = 1
+			}
+			confirm := Numbers("OU", 1)
+			send(first, confirm)
+			want[1-first] += Numbers("We", 1)
+			gold := [2]int32{100, 100}
+			cancel := textPacket("Zd", "cancel") + Numbers("We", 0)
+			switch mode {
+			case "cancel":
+				send(1, "suI \n")
+				want[0] += cancel
+				want[1] += cancel
+			case "disconnect":
+				q.entry.Closing = true
+				if err := s.step(game.Tick{Wall: time.Unix(0, 0)}); err != nil {
+					t.Fatal(err)
+				}
+				want[0] += cancel
+			case "rollback":
+				players[0].login.State.Penalty = 6
+				send(1, confirm)
+				players[0].login.State.Penalty = 0
+				for i := range want {
+					want[i] += textPacket("Zd", "failed") + cancel
+				}
+			default:
+				send(1-first, confirm)
+				gold = [2]int32{75, 125}
+				for i := range want {
+					want[i] += maskedNumbers("aPc", 0x8000000, gold[i]) + textPacket("Zd", "done") + Numbers("We", 2)
+				}
+			}
+			for i, v := range players {
+				if v.trade.partner != (session.ID{}) || v.login.State.Gold != gold[i] || reloadExchange(t, v).State.Gold != gold[i] {
+					t.Fatal("balance", i, v.login.State.Gold)
+				}
+				if s.links[i] == nil {
+					continue
+				}
+				send(i, confirm)
+				s.sendSelection(s.links[i], []byte("end\n"))
+				want[i] += "end\n"
+				buf := make([]byte, len(want[i]))
+				if _, err := io.ReadFull(clients[i], buf); err != nil || string(buf) != want[i] {
+					t.Fatalf("peer %d got %q want %q %v", i, buf, want[i], err)
+				}
+			}
+		})
 	}
 }
 

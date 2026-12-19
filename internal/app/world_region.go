@@ -52,14 +52,26 @@ func (s *server) readRegion(bounds [6]int32, project bool) (mapRegion, error) {
 			} else {
 				for _, h := range s.world.Objects.At(game.Cell{Map: group, Floor: floor, X: col, Y: row}) {
 					obj, ok := s.world.Objects.Get(h)
-					if ok && obj.Fields[0] == 4 {
+					if !ok {
+						continue
+					}
+					var event int32
+					if obj.Fields[0] == 4 {
+						event = 10
+					} else if a := s.world.Objects.Appearance(h); a.NPC != nil && uint32(a.NPC.WhichType-1) > 2 {
+						event = a.Event
+					}
+					if event != 0 {
+						if event < 0 || event > 65535 {
+							return mapRegion{}, protocol.ErrFrame
+						}
 						if project {
-							raw = 10
+							raw = uint16(event)
 							if m.Extension != nil {
 								raw |= m.Collision[idx]
 							}
 						} else {
-							raw |= 10
+							raw |= uint16(event)
 						}
 						break
 					}

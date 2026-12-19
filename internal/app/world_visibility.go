@@ -33,11 +33,11 @@ func (s *server) playerRecord(v *player) (string, error) {
 	}
 	effects := v.login.Effects
 	extra, flags := s.headEffects(effects)
-	if v.displaySlot >= 0 {
+	if v.displaySlot >= 0 && v.login.Pets[v.displaySlot] == nil {
+		return "", protocol.ErrFrame
+	}
+	if v.displaySlot >= 0 && !v.walk.follower && v.walk.members == [4]session.ID{} {
 		pet := v.login.Pets[v.displaySlot]
-		if pet == nil {
-			return "", protocol.ErrFrame
-		}
 		name := pet.Text[1]
 		if name == "" {
 			name = pet.Text[0]
@@ -50,7 +50,11 @@ func (s *server) playerRecord(v *player) (string, error) {
 	if n := a.IndexOfEqTitle; n >= 0 && n < 48 && v.login.Titles[n].ID >= 0 {
 		title = v.login.Titles[n].Text
 	}
-	record := fmt.Sprintf("1|%s|%d|%d|%d|%d|%d|%d|%s|%s|0|0|%d|%s|0|0|%d%s", protocol.Number(int32(v.presence.Object.Number())), obj.Fields[3], obj.Fields[4], a.Dir, a.BaseImageNumber, a.Level, a.NameColor, prepared(a.Name, 255), prepared(a.OwnTitle+"|"+v.guildName+"|"+v.guildTitle, 255), a.PopupNameColor, prepared(title, 255), flags, extra)
+	color := a.NameColor
+	if v.profile.visibility == 1 {
+		color = 8
+	}
+	record := fmt.Sprintf("1|%s|%d|%d|%d|%d|%d|%d|%s|%s|0|0|%d|%s|0|0|%d%s", protocol.Number(int32(v.presence.Object.Number())), obj.Fields[3], obj.Fields[4], a.Dir, a.BaseImageNumber, a.Level, color, prepared(a.Name, 255), prepared(a.OwnTitle+"|"+v.guildName+"|"+v.guildTitle, 255), a.PopupNameColor, prepared(title, 255), flags, extra)
 	if len(record) >= 512 {
 		return "", protocol.ErrFrame
 	}
@@ -112,7 +116,7 @@ func (s *server) visiblePlayers(source game.Recipient) (string, error) {
 			visible[v.presence.Object] = v
 		}
 	})
-	var b strings.Builder
+	var b, events strings.Builder
 	for x := source.X - 11; x <= source.X+11; x++ {
 		for y := source.Y - 11; y <= source.Y+11; y++ {
 			for _, h := range s.world.Objects.At(game.Cell{Map: source.Scene.Map, Floor: source.Scene.Floor, X: x, Y: y}) {
@@ -133,6 +137,9 @@ func (s *server) visiblePlayers(source game.Recipient) (string, error) {
 				if b.Len()+len(record)+1 <= 57333 {
 					b.WriteString(record)
 					b.WriteByte('\t')
+					if v != nil && v.stallID != 0 {
+						events.WriteString(v.parameterPacket(200, 1))
+					}
 				}
 			}
 		}
@@ -140,13 +147,16 @@ func (s *server) visiblePlayers(source game.Recipient) (string, error) {
 	if b.Len() == 0 {
 		return "", nil
 	}
-	return textPacket("nsY", strings.TrimSuffix(b.String(), "\t")), nil
+	return textPacket("nsY", strings.TrimSuffix(b.String(), "\t")) + events.String(), nil
 }
 func (s *server) removePlayer(id session.ID, v *player) {
+	s.releaseStall(v)
 	if s.draining {
 		return
 	}
 	s.cancelTrade(id, v)
+	s.closeProfile(v)
+	s.contactPresence(v, false)
 	if v.presence != nil {
 		for _, h := range v.presence.FieldPets {
 			if h != (game.Handle[game.Object]{}) {
@@ -159,18 +169,7 @@ func (s *server) removePlayer(id session.ID, v *player) {
 		return
 	}
 	p.batch = protocol.Batch{}
-	for _, other := range s.saves.players {
-		for i, member := range other.walk.members {
-			if member == id {
-				other.walk.members[i] = session.ID{}
-			}
-		}
-	}
-	for _, member := range v.walk.members {
-		if m := s.saves.players[member]; m != nil {
-			m.walk.follower = false
-		}
-	}
+	s.leaveParty(p, v)
 	packet := []byte(Numbers("uSB", int32(v.presence.Object.Number())))
 	s.viewers(p.recipient, true, func(other *link, _ *player) { s.sendSelection(other, packet) })
 }
@@ -185,7 +184,7 @@ func (s *server) visibilityChange(p *link, before game.Recipient) error {
 		packet string
 	}
 	var pending []delivery
-	var inbound strings.Builder
+	var inbound, events strings.Builder
 	var added []string
 	var own string
 	for _, slot := range s.slots {
@@ -218,6 +217,9 @@ func (s *server) visibilityChange(p *link, before game.Recipient) error {
 			return err
 		}
 		added = append(added, record)
+		if target.stallID != 0 {
+			events.WriteString(target.parameterPacket(200, 1))
+		}
 		pending = append(pending, delivery{other, own})
 	}
 	for _, side := range []struct {
@@ -250,6 +252,7 @@ func (s *server) visibilityChange(p *link, before game.Recipient) error {
 	}
 	if len(added) > 0 {
 		inbound.WriteString(textPacket("nsY", strings.Join(added, "\t")))
+		inbound.WriteString(events.String())
 	}
 	if inbound.Len() > 0 {
 		s.sendSelection(p, []byte(inbound.String()))
