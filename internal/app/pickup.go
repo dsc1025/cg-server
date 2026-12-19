@@ -38,6 +38,11 @@ nextCell:
 					out, result = s.pickItem(p, v, h, view.Item, now)
 				case o.Fields[0] == 3:
 					out, result = s.pickGold(v, h, o.Fields[1])
+				case view.NPC != nil && view.NPC.WhichType == 41:
+					if n := s.world.NPC(h); n != nil {
+						s.pickBossBox(p, v, n, now)
+						return reply
+					}
 				}
 				reply += out
 				if result > 0 {

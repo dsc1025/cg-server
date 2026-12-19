@@ -32,6 +32,17 @@ func (s *server) talkNPC(p *link, v *player, text string, radius int32, quiet bo
 				continue
 			}
 			switch kind {
+			case 40:
+				run := eventRun{server: s, p: p, v: v, n: n, now: now}
+				run.encounter(n.Definition.Argument, 2)
+			case 44:
+				if m := n.Mine; m != nil && !v.walk.battle {
+					label := [3]int32{848, 851, 852}[m.Mode]
+					msg := fmt.Sprintf(s.cfg.messages[847], m.Name, s.cfg.messages[label], m.Owner)
+					if len(msg) < 256 {
+						out.WriteString(npcWindow(p, v, n, 0, 1, 0, 0, msg, 1))
+					}
+				}
 			case 42:
 				run := eventRun{server: s, p: p, v: v, n: n, now: now}
 				out.WriteString(run.pilot())

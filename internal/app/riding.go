@@ -124,6 +124,13 @@ func (s *server) mount(p *link, v *player, tech *resource.Tech, now int32) strin
 	if !ok {
 		return textPacket("Zd", "")
 	}
+	return s.startRiding(p, v, tech.Fields[3], steps, cost, now)
+}
+
+func (s *server) startRiding(p *link, v *player, grade, steps, cost, now int32) string {
+	l := &v.login
+	slot := int(l.State.DefaultPet)
+	pet := l.Pets[slot]
 	var out, notice string
 	var shown int32
 	if v.displaySlot >= 0 {
@@ -139,7 +146,7 @@ func (s *server) mount(p *link, v *player, tech *resource.Tech, now int32) strin
 	}
 	w := &v.walk
 	w.riding, w.remaining, w.cost, w.extraCost = true, steps, 0, v.timers.Fever > now
-	w.speed = s.cfg.data.Growth.Speed(pet.Fields[2], tech.Fields[3])
+	w.speed = s.cfg.data.Growth.Speed(pet.Fields[2], grade)
 	l.State.ForcePoint -= cost
 	notice += v.parameterPacket(70, pet.Fields[1], shown, -1)
 	s.nearbyPacket(p.recipient, p, notice)

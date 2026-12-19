@@ -32,6 +32,13 @@ type player struct {
 	profileID              int32
 	periodicTime           int32
 	trade                  tradeState
+	battle                 game.Handle[game.BattleRuntime]
+	duel                   *duelBackup
+	battleChoices          []battleChoice
+	ringWatch              bool
+	battleReturn           int
+	battleLevelUp          bool
+	battlePetLevels        [5]*character.Pet
 	action, parameter      int32
 	petFrame, petDirection int32
 	guildName, guildTitle  string

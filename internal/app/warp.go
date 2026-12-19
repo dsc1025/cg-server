@@ -63,6 +63,10 @@ func (s *server) transferParty(p *link, to resource.Point, now time.Time, commit
 	return s.transferPlayers(p, to, now, true, commit)
 }
 func (s *server) transferPlayers(p *link, to resource.Point, now time.Time, party bool, commit func() bool) bool {
+	return s.transferFromBattle(p, to, now, party, commit, battleHandle{})
+}
+
+func (s *server) transferFromBattle(p *link, to resource.Point, now time.Time, party bool, commit func() bool, battle battleHandle) bool {
 	leader := s.observer(p)
 	c := game.Cell{Map: int32(to.Group), Floor: int32(to.Floor), X: int32(to.X), Y: int32(to.Y)}
 	if leader == nil || party && leader.walk.follower || point(c) != to || !s.contains(c) {
@@ -84,7 +88,7 @@ func (s *server) transferPlayers(p *link, to resource.Point, now time.Time, part
 	var group []*transfer
 	members := map[*link]bool{}
 	add := func(q *link, v *player) bool {
-		if members[q] || v.walk.battle || v.walk.busy {
+		if members[q] || v.walk.battle && (battle == (battleHandle{}) || v.battle != battle) || v.walk.busy {
 			return false
 		}
 		members[q] = true

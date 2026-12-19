@@ -193,23 +193,33 @@ func (e *Enemies) Formation(enc Encounter, has func(int32) bool, r Random, posit
 			return f, true
 		}
 	}
+	if !f.DrawPositions(r) {
+		return Formation{}, false
+	}
+	return f, true
+}
+
+func (f *Formation) DrawPositions(r Random) bool {
+	if r == nil {
+		return false
+	}
 	pattern := r(0, 2)
 	if pattern < 0 || pattern > 2 {
-		return Formation{}, false
+		return false
 	}
 	if f.Positions[0] == -1 {
 		f.Positions = [3][10]int{{0, 5, 1, 2, 6, 7, 3, 4, 8, 9}, {5, 1, 2, 9, 8, 3, 4, 7, 6, 0}, {9, 8, 7, 6, 5, 4, 3, 2, 1, 0}}[pattern]
 		for range 10 {
 			a := r(0, 9)
 			if a < 0 || a > 9 {
-				return Formation{}, false
+				return false
 			}
 			b := r(0, 9)
 			if b < 0 || b > 9 {
-				return Formation{}, false
+				return false
 			}
 			f.Positions[a], f.Positions[b] = f.Positions[b], f.Positions[a]
 		}
 	}
-	return f, true
+	return true
 }

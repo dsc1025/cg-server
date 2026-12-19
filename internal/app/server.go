@@ -30,6 +30,7 @@ type link struct {
 	stream    protocol.Stream
 }
 type server struct {
+	loginGate        loginGateContext
 	stalls           map[game.Cell]*player
 	nextStall        int32
 	petMail          []petDelivery
@@ -139,6 +140,10 @@ func runServer(ctx context.Context, cfg settings, c network.Config, out io.Write
 		}
 		s.gmStore = cfg.store
 		s.route.handlers["chat"] = s.receiveChat
+		s.route.handlers["battle_command"] = s.receiveBattleCommand
+		s.route.handlers["login_gate"] = s.receiveLoginGate
+		s.route.handlers["watch_start"] = s.receiveBattleMenu
+		s.route.handlers["watch_window"] = s.receiveBattleMenu
 		s.route.handlers["mail"] = s.receiveMail
 		s.route.handlers["pet_mail"] = s.receivePetMail
 		s.route.handlers["profile_mail"] = s.receiveProfileMail
@@ -188,13 +193,14 @@ func runServer(ctx context.Context, cfg settings, c network.Config, out io.Write
 			}
 		}()
 		s.saves = &persistence{leaving: s.removePlayer, returned: s.returnToSelection, db: cfg.store, table: s.table, queue: q, players: make(map[session.ID]*player)}
-		factory := game.NPCFactory{Config: cfg.primary, Roll: s.itemRoll}
+		factory := game.NPCFactory{Config: cfg.primary, Roll: s.itemRoll, Messages: cfg.messages}
 		cfg.events.print("[世界] 固定 NPC 已生成 %d", s.world.SpawnNPCs(time.Now(), false, factory))
 		steps[game.SpawnNPC] = func(t game.Tick) error {
 			s.world.SpawnNPCs(t.Game, true, factory)
 			return nil
 		}
 		steps[game.Walk] = s.tickWalk
+		steps[game.Battles] = s.tickBattles
 		steps[game.PetMail] = s.tickPetMail
 		steps[game.NPCEvents] = s.tickNPCs
 		steps[game.Ships] = s.tickShips

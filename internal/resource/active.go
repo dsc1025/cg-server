@@ -7,11 +7,16 @@ type DungeonRows struct{ NPC, Encounters []string }
 
 // ActiveDungeons belongs to the game loop. One publication covers both lookups.
 type ActiveDungeons struct {
+	mines  map[DungeonKey]bool
 	order  []DungeonKey
 	dirty  bool
 	limit  int32
 	active map[DungeonKey]DungeonRows
 	static DungeonRows
+}
+
+func NewActiveDungeons(limit int32) *ActiveDungeons {
+	return newActive(limit)
 }
 
 func newActive(n int32) *ActiveDungeons {
@@ -122,11 +127,29 @@ func (a *ActiveDungeons) Rows(group int, k DungeonKey) DungeonRows {
 	}
 	return a.static.copy()
 }
+func (a *ActiveDungeons) FinishMine(sequence int32) bool {
+	for _, k := range a.order {
+		if k.Sequence != sequence {
+			continue
+		}
+		if a.mines[k] {
+			return false
+		}
+		if a.mines == nil {
+			a.mines = make(map[DungeonKey]bool)
+		}
+		a.mines[k] = true
+		break
+	}
+	return true
+}
+
 func (a *ActiveDungeons) Release(k DungeonKey) bool {
 	if !a.Contains(k) {
 		return false
 	}
 	delete(a.active, k)
+	delete(a.mines, k)
 	for i, key := range a.order {
 		if key == k {
 			a.order = append(a.order[:i], a.order[i+1:]...)

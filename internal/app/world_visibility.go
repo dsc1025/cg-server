@@ -150,6 +150,9 @@ func (s *server) visiblePlayers(source game.Recipient) (string, error) {
 	return textPacket("nsY", strings.TrimSuffix(b.String(), "\t")) + events.String(), nil
 }
 func (s *server) removePlayer(id session.ID, v *player) {
+	if v.battle != (battleHandle{}) {
+		s.leaveCombat(id, v, true)
+	}
 	s.releaseStall(v)
 	if s.draining {
 		return

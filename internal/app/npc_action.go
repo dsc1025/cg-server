@@ -85,6 +85,9 @@ func (r *eventRun) assign(line string) bool {
 }
 
 func (r *eventRun) action(line string) bool {
+	if arg, ok := strings.CutPrefix(line, "encount"); ok {
+		return r.encounter(arg, 2)
+	}
 	a := &r.v.login.State
 	for _, kind := range []string{"player", "item", "pet"} {
 		if arg, ok := strings.CutPrefix(line, "set"+kind); ok {

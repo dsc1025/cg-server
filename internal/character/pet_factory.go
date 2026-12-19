@@ -40,20 +40,7 @@ func (g PetFactory) NewPet(index int, level, spread int32, now time.Time) *Pet {
 	default:
 		level += spread + 1
 	}
-	growth := g.Roll(5, 10)
-	allocation, ok := resource.EnemyAllocation(int(g.Config.Integer("petdropbpmax", 200)), g.Shuffle, g.Roll)
-	if !ok {
-		return nil
-	}
-	id, ok := g.Identity.Next(now)
-	if !ok {
-		return nil
-	}
-	var bonus [10]int
-	for i := range bonus {
-		bonus[i] = g.Roll(0, 4)
-	}
-	initial, ok := base.InitialAttributes(level-1, growth, allocation, bonus, g.Config.Integer("maxallocpoint", 63), false)
+	id, initial, ok := g.drawAttributes(base, level, now)
 	if !ok {
 		return nil
 	}
@@ -64,6 +51,32 @@ func (g PetFactory) NewPet(index int, level, spread int32, now time.Time) *Pet {
 	if !ok {
 		return nil
 	}
+	return g.buildPet(enemy, base, level, rules, id, initial, exp)
+}
+
+func (g PetFactory) drawAttributes(base resource.EnemyBase, level int32, now time.Time) (Identity, resource.EnemyAttributes, bool) {
+	return g.drawBattleAttributes(base, level, now, g.Roll, false)
+}
+
+func (g PetFactory) drawBattleAttributes(base resource.EnemyBase, level int32, now time.Time, bonusRoll resource.Random, guardian bool) (Identity, resource.EnemyAttributes, bool) {
+	growth := g.Roll(5, 10)
+	allocation, ok := resource.EnemyAllocation(int(g.Config.Integer("petdropbpmax", 200)), g.Shuffle, g.Roll)
+	if !ok {
+		return "", resource.EnemyAttributes{}, false
+	}
+	id, ok := g.Identity.Next(now)
+	if !ok {
+		return "", resource.EnemyAttributes{}, false
+	}
+	var bonus [10]int
+	for i := range bonus {
+		bonus[i] = bonusRoll(0, 4)
+	}
+	initial, ok := base.InitialAttributes(level-1, growth, allocation, bonus, g.Config.Integer("maxallocpoint", 63), guardian)
+	return id, initial, ok
+}
+
+func (g PetFactory) buildPet(enemy resource.Enemy, base resource.EnemyBase, level int32, rules StatRules, id Identity, initial resource.EnemyAttributes, exp int32) *Pet {
 	pet := &Pet{UUID: string(id), Bonus: initial.Allocation, Capacity: 2000}
 	f, b := &pet.Fields, &base.Fields
 	f[0], f[1], f[2], f[7], f[8] = 3, b[29], b[29], 5, level

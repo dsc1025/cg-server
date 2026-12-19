@@ -213,6 +213,10 @@ func prepareEquipment(state *State, items []*Item, defs *resource.Skills) (int32
 	return level, nil
 }
 func (s *State) RestoreStatus(items []*Item, defs *resource.Skills, sets []resource.Suit, r StatRules) (Status, error) {
+	return s.restoreStatus(items, defs, sets, r, nil)
+}
+
+func (s *State) restoreStatus(items []*Item, defs *resource.Skills, sets []resource.Suit, r StatRules, source *Login) (Status, error) {
 	if s.WhichType != 1 || defs == nil {
 		return Status{}, ErrStatus
 	}
@@ -225,16 +229,32 @@ func (s *State) RestoreStatus(items []*Item, defs *resource.Skills, sets []resou
 		return Status{}, err
 	}
 	v := Status{LevelLimit: limit, Attributes: a, Values: r.Player.base(a), Tribe: s.Tribe, Modifiers: [18]int32{s.Luck, s.Fame, s.Charm, s.Critical, s.Counter, s.HitRate, s.Avoid, s.Poison, s.Sleep, s.Stone, s.Drunk, s.Confusion, s.Amnesia, s.Power, s.Dex, s.Intelligence}}
+	if source != nil {
+		v.Attributes, err = s.effectiveFrom(&source.State, source.Status.LevelLimit)
+		if err != nil {
+			return Status{}, err
+		}
+		copied := r.Player.base(v.Attributes)
+		copy(v.Values[2:], copied[2:])
+	}
 	v.BaseRecovery = v.Values[6]
 	v.equipment(items, r)
 	s.AttribEarth, s.AttribWater, s.AttribFire, s.AttribWind = v.Elements[0], v.Elements[1], v.Elements[2], v.Elements[3]
 	if err = v.suits(items, sets, r, &s.Luck, false); err != nil {
 		return Status{}, err
 	}
+	if source != nil {
+		v.substituteEquipment(source.Items, r)
+	}
 	v.Values[6] = max(0, v.Values[6])
 	v.injury(s.Injury)
 	s.HP = min(s.HP, v.Values[0])
 	s.ForcePoint = min(s.ForcePoint, v.Values[1])
+	s.BaseImageNumber = EquipmentImage(s.BaseBaseImageNumber, items)
+	return v, nil
+}
+
+func EquipmentImage(base int32, items []*Item) int32 {
 	kind := int32(-1)
 	for _, i := range []int{2, 3} {
 		if i < len(items) && items[i] != nil && items[i].Fields[3] != 7 && items[i].Fields[3] != -1 {
@@ -244,6 +264,5 @@ func (s *State) RestoreStatus(items []*Item, defs *resource.Skills, sets []resou
 			break
 		}
 	}
-	s.BaseImageNumber = weaponImage(s.BaseBaseImageNumber, kind)
-	return v, nil
+	return weaponImage(base, kind)
 }

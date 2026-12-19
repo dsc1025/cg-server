@@ -91,7 +91,10 @@ func (r Rates) base(a [5]int32) (out [7]int32) {
 	return
 }
 func (s *State) effective(limit int32) ([5]int32, error) {
-	v := [5]int32{s.Vital, s.Str, s.Tough, s.Quick, s.Magic}
+	return s.effectiveFrom(s, limit)
+}
+func (s *State) effectiveFrom(source *State, limit int32) ([5]int32, error) {
+	v := [5]int32{source.Vital, source.Str, source.Tough, source.Quick, source.Magic}
 	if s.Level < 10 {
 		s.Penalty = 0
 	}
@@ -100,8 +103,8 @@ func (s *State) effective(limit int32) ([5]int32, error) {
 	}
 	factor := [6]int32{10, 9, 8, 6, 4, 3}[s.Penalty]
 	num, den := int32(1), int32(10)
-	if limit < s.Level {
-		num, den = limit*4+26, (s.Level*4+26)*10
+	if limit < source.Level {
+		num, den = limit*4+26, (source.Level*4+26)*10
 	}
 	if den == 0 {
 		return v, ErrStatus

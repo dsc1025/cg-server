@@ -54,6 +54,9 @@ func (s *server) motion(p *link, v *player, event int) {
 	})
 }
 func (s *server) stepPlayer(p *link, v *player, dir int) bool {
+	return s.stepPlayerAt(p, v, dir, time.Now())
+}
+func (s *server) stepPlayerAt(p *link, v *player, dir int, now time.Time) bool {
 	before := p.recipient
 	c := cell(p)
 	c.X += offsets[dir][0]
@@ -63,12 +66,16 @@ func (s *server) stepPlayer(p *link, v *player, dir int) bool {
 	}
 	a := &v.login.State
 	pt := point(c)
-	blocked, refresh := s.stepObjects(c)
+	blocked, refresh, obstacle := s.stepObjects(c)
 	if !v.walk.follower && (blocked || !s.cfg.data.CanStep(pt.Location, int(a.X), int(a.Y), dir)) {
 		a.Dir = int32(dir)
 		s.motion(p, v, 1)
 		v.walk.commands = ""
 		s.motion(p, v, 51)
+		if obstacle != nil && obstacle.State.WhichType == 40 {
+			run := eventRun{server: s, p: p, v: v, n: obstacle, now: now}
+			run.encounter(obstacle.Definition.Argument, 1)
+		}
 		return false
 	}
 	if !s.world.Objects.Move(v.presence.Object, c) {
@@ -139,8 +146,11 @@ func toward(dx, dy int32) int {
 	return -1
 }
 func (s *server) walkParty(p *link, v *player, dir int) {
+	s.walkPartyAt(p, v, dir, time.Now())
+}
+func (s *server) walkPartyAt(p *link, v *player, dir int, now time.Time) {
 	old := cell(p)
-	if !s.stepPlayer(p, v, dir) || v.walk.follower {
+	if !s.stepPlayerAt(p, v, dir, now) || v.walk.follower {
 		return
 	}
 	for i, id := range v.walk.members {
@@ -162,7 +172,7 @@ func (s *server) walkParty(p *link, v *player, dir int) {
 		}
 		c := cell(q)
 		if d := toward(old.X-c.X, old.Y-c.Y); d >= 0 {
-			s.stepPlayer(q, m, d)
+			s.stepPlayerAt(q, m, d, now)
 		}
 		old = c
 	}
@@ -191,7 +201,7 @@ func (s *server) advanceWalk(p *link, v *player, now time.Time) {
 	w.commands = w.commands[1:]
 	w.last = now.UnixMicro()
 	if b >= 'a' && b <= 'h' {
-		s.walkParty(p, v, int(b-'a'))
+		s.walkPartyAt(p, v, int(b-'a'), now)
 		return
 	}
 	v.login.State.Dir = int32((b - 'a') & 7)
@@ -311,7 +321,7 @@ func (s *server) receiveWalk(q request) (outcome, []byte) {
 	return handled, nil
 }
 
-func (s *server) stepObjects(c game.Cell) (blocked, refresh bool) {
+func (s *server) stepObjects(c game.Cell) (blocked, refresh bool, obstacle *game.NPC) {
 	for i, h := range s.world.Objects.At(c) {
 		if i >= 512 {
 			break
@@ -330,7 +340,7 @@ func (s *server) stepObjects(c game.Cell) (blocked, refresh bool) {
 			continue
 		}
 		if uint32(k-1) >= 3 && (a.Event == 2 || k != 40 && a.Event == 1) {
-			return true, refresh
+			return true, refresh, s.world.NPC(h)
 		}
 	}
 	if _, ok := s.cfg.data.Exit(point(c)); ok {

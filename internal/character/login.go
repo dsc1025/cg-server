@@ -10,6 +10,7 @@ type Title struct {
 	Text      string
 }
 type Login struct {
+	substitute                *Login
 	restored                  bool
 	State                     State
 	Skills                    []Skill
@@ -103,11 +104,11 @@ func (l *Login) Recalculate(d *resource.Data, p config.Primary) error {
 }
 
 func (l *Login) recalculate(d *resource.Data, p config.Primary, r StatRules) error {
-	var err error
-	l.Status, err = l.State.RestoreStatus(l.Items, d.Skills, d.Crafting.Suits, r)
+	status, err := l.State.restoreStatus(l.Items, d.Skills, d.Crafting.Suits, r, l.substitute)
 	if err != nil {
 		return err
 	}
+	l.Status = status
 	for i := range l.Skills {
 		l.Skills[i].ExperienceAdjustment, l.Skills[i].CostAdjustment = 0, 0
 	}

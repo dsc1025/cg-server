@@ -210,8 +210,8 @@ var gmCommands = []gmEntry{
 	{"additem", "[additem item-id] or [additem quantity item-id]", (*gmCall).addItem},
 	{"makepet", "[makepet enemy-id]", (*gmCall).grantPet},
 	{"makerandpet", "[makerandpet]", (*gmCall).grantPet},
-	{"ringwatch", "", nil},
-	{"battlewatch", "", nil},
+	{"ringwatch", "[ringwatch]", (*gmCall).watch},
+	{"battlewatch", "[battlewatch]", (*gmCall).watch},
 }
 
 func gmLookup(name string) (gmEntry, bool) {

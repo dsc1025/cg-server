@@ -1,5 +1,7 @@
 package resource
 
+import "strings"
+
 var olderScenes = [8][5]uint32{{22140, 22141, 22142, 22143, 22143},
 	{22140, 22141, 22142, 22143, 22143},
 	{22135, 22136, 22137, 22138, 22139},
@@ -27,7 +29,25 @@ type DuelPolicy struct {
 	Floors []int
 }
 
-func (p DuelPolicy) special(floor int) bool {
+func ParseDuelPolicy(option int, list string) (DuelPolicy, bool) {
+	p := DuelPolicy{Option: option}
+	if option == 0 || list == "" {
+		return p, true
+	}
+	for _, field := range strings.Split(list, ",") {
+		if field == "" || len(p.Floors) == 100 {
+			return DuelPolicy{}, false
+		}
+		p.Floors = append(p.Floors, int(decimal(field)))
+	}
+	return p, true
+}
+
+func (d *Data) DuelScene(at Point, random Random) (uint32, bool) {
+	return d.FindMap(at.Location).DuelScene(d.tiles, at.X, at.Y, random)
+}
+
+func (p DuelPolicy) Exempt(floor int) bool {
 	if p.Option == 0 {
 		p.Floors = []int{1401, 33221, 43131, 59545, 59553}
 	}
@@ -40,7 +60,7 @@ func (p DuelPolicy) special(floor int) bool {
 }
 func (maps Maps) Background(loc Location, category, version int, p DuelPolicy, random func(int, int) int) (uint32, bool) {
 	floor := int(int32(loc.Floor))
-	special := p.special(floor)
+	special := p.Exempt(floor)
 	if m := maps[loc]; m != nil && m.Extension != nil && category != 2 {
 		if special {
 			return 22978, true

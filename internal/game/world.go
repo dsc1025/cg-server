@@ -25,6 +25,9 @@ type OwnedItem struct {
 	Item  *character.Item
 }
 type World struct {
+	GuildGuardians                 map[int32]*[3]GuildGuardian
+	battles                        *Slots[BattleRuntime]
+	battleCursor                   int
 	ground                         map[Handle[Object]]*groundAsset
 	profiles                       map[int32]*Presence
 	profileCursor, profileCapacity int32
@@ -56,10 +59,11 @@ func NewWorld(d *resource.Data, c Capacity) (*World, error) {
 		return nil, errors.New("missing world maps")
 	}
 	players, _ := NewSlots[Actor](layout.Players.Base, layout.Players.Count)
+	battles, _ := NewSlots[BattleRuntime](layout.Battles.Base, layout.Battles.Count)
 	pets, _ := NewSlots[OwnedPet](layout.Pets.Base, layout.Pets.Count)
 	items, _ := NewSlots[OwnedItem](1, layout.Items.Count-1)
 	npcs, _ := NewSlots[NPC](layout.NPCs.Base, layout.NPCs.Count)
-	return &World{Objects: newObjects(d, c.Objects), players: players, pets: pets, items: items, npcs: npcs, byKey: make(map[character.Key]*Presence), bySession: make(map[session.ID]*Presence), profiles: make(map[int32]*Presence), profileCapacity: int32(layout.NPCs.Base + layout.NPCs.Count)}, nil
+	return &World{Objects: newObjects(d, c.Objects), battles: battles, players: players, pets: pets, items: items, npcs: npcs, byKey: make(map[character.Key]*Presence), bySession: make(map[session.ID]*Presence), profiles: make(map[int32]*Presence), profileCapacity: int32(layout.NPCs.Base + layout.NPCs.Count)}, nil
 }
 func (w *World) Enter(id session.ID, k character.Key, l *character.Login) (*Presence, bool) {
 	if l == nil || k.Account == "" || string(k.Account) != l.State.CDKey || k.Registration != l.State.Registration || w.byKey[k] != nil || w.bySession[id] != nil {

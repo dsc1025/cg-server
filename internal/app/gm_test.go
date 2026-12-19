@@ -81,7 +81,7 @@ func TestGMCommandCoverage(t *testing.T) {
 		}
 		enabled = append(enabled, command.name)
 	}
-	if len(seen) != 206 || len(enabled) != 71 || seen["logclose"] || seen["doluafile"] {
+	if len(seen) != 206 || len(enabled) != 73 || seen["logclose"] || seen["doluafile"] {
 		t.Fatal(len(seen), len(enabled))
 	}
 	var lines []string

@@ -113,7 +113,7 @@ func (s *server) stepPet(h game.Handle[game.Object], dir int, blockedSpeed int32
 		return 2
 	}
 	loc := point(c).Location
-	blocked, _ := s.stepObjects(c)
+	blocked, _, _ := s.stepObjects(c)
 	result, speed := 0, int32(100)
 	if blocked || !s.cfg.data.CanStep(loc, int(old.X), int(old.Y), dir) {
 		result, speed, c = 6, blockedSpeed, old

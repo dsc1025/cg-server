@@ -95,6 +95,13 @@ func (s *server) enter(p *link, selected storage.Selected, options [2]int32) boo
 }
 
 func (v *player) snapshot(e *session.Entry, logout bool, at time.Time) (storage.Snapshot, error) {
+	login := &v.login
+	if v.duel != nil {
+		v = v.duelSnapshot(int32(at.Unix()))
+		login = &v.login
+	} else {
+		login = game.RidingSnapshot(v.battle, login)
+	}
 	a := v.login.State
 	if v.position.data == nil {
 		return v.bundle.Freeze(v.lock.Key, a)
@@ -111,7 +118,7 @@ func (v *player) snapshot(e *session.Entry, logout bool, at time.Time) (storage.
 	for i, d := range v.petEat {
 		remaining[i] = storage.EatRemaining(d, now)
 	}
-	return v.bundle.LoginSnapshot(v.lock.Key, &v.login, a, remaining)
+	return v.bundle.LoginSnapshot(v.lock.Key, login, a, remaining)
 }
 
 func (s *server) logout(id session.ID, key character.Key) bool {

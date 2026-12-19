@@ -15,6 +15,7 @@ type NPC struct {
 	Origins    [2]uint32
 	Enabled    bool
 	Warp       [14]int32
+	Mine       *MineMaster
 	respawn    *npcRespawn
 	index      int
 }
@@ -37,8 +38,9 @@ type npcSpawn struct {
 }
 
 type NPCFactory struct {
-	Config config.Primary
-	Roll   resource.Random
+	Messages map[int32]string
+	Config   config.Primary
+	Roll     resource.Random
 }
 
 func (w *World) NPC(h Handle[Object]) *NPC {
@@ -205,6 +207,9 @@ func (w *World) spawnNPC(index int, kind int32, now uint32, factory NPCFactory) 
 		}
 	case 29:
 		n.Origins = [2]uint32{now, now}
+	case 44:
+		n.Mine = newMineMaster(d, factory.Messages)
+		n.Origins[0] = now
 	case 45:
 		if !w.placeSign(n, sign) {
 			w.ReleaseNPC(h)

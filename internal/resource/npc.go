@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -77,6 +78,37 @@ func (n NPC) Arguments(v []int32) {
 		}
 		v[i] = decimal(clip(token, 127))
 	}
+}
+
+func (n NPC) ArgumentGroup(index int, values []int32) int {
+	arg := n.Argument
+	for range index {
+		_, rest, ok := strings.Cut(arg, "|")
+		if !ok {
+			return 0
+		}
+		arg = rest
+	}
+	group, _, _ := strings.Cut(arg, "|")
+	group = clip(group, 4095)
+	for i := range values {
+		part, rest, more := strings.Cut(group, ",")
+		token := strings.TrimLeft(clip(part, 127), " \t\r\n\v\f")
+		end := 0
+		if len(token) > 0 && (token[0] == '-' || token[0] == '+') {
+			end++
+		}
+		for end < len(token) && token[end] >= '0' && token[end] <= '9' {
+			end++
+		}
+		v, _ := strconv.ParseInt(token[:end], 10, 32)
+		values[i] = int32(v)
+		if !more {
+			return i + 1
+		}
+		group = rest
+	}
+	return len(values)
 }
 
 func (n NPC) FixedKind() int32 {

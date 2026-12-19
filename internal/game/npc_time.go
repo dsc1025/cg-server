@@ -33,7 +33,7 @@ func (w *World) HideNPC(h Handle[Object], now, minutes, mode int32) (NPCChange, 
 func (w *World) TickNPCs(now uint32, notify func(NPCChange)) {
 	for i := range w.npcs.entries {
 		n := w.npcs.entries[i].value
-		if n == nil {
+		if n == nil || n.Definition == nil {
 			continue
 		}
 		h := n.Object
@@ -43,6 +43,9 @@ func (w *World) TickNPCs(now uint32, notify func(NPCChange)) {
 		case n.index >= len(w.Objects.data.NPCs) || w.Objects.data.NPCs[n.index] != *n.Definition:
 			change.Remove, change.Region = true, w.Objects.Appearance(h).Event != 0
 			w.ReleaseNPC(h)
+		case s.WhichType == 44:
+			w.tickMine(n, now, notify)
+			continue
 		case s.WhichType == 7:
 			if now-n.Origins[0] < 60 {
 				continue

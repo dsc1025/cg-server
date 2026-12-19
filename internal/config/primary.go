@@ -123,6 +123,29 @@ func number(s string, base int) int32 {
 	v, _ := strconv.ParseInt(s[:n], base, 32)
 	return int32(v)
 }
+func (p Primary) PartyExperienceRates() ([5]int32, bool) {
+	if p == nil {
+		p = Primary{}
+	}
+	raw := p.Text("partyexprate", "100,125,141,188,235", 4096)
+	commas := strings.Count(raw, ",")
+	var rates [5]int32
+	for i := range rates {
+		if i > commas {
+			rates[i] = rates[i-1]
+			continue
+		}
+		raw = strings.TrimLeft(raw, ",")
+		if raw == "" {
+			return rates, false
+		}
+		var value string
+		value, raw, _ = strings.Cut(raw, ",")
+		rates[i] = number(value, 10)
+	}
+	return rates, true
+}
+
 func (p Primary) Paths() map[string]string {
 	paths := map[string]string{"explistfile": "data/explist.txt",
 		"loginpointfile":      "data/loginPoints.yml",

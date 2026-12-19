@@ -14,13 +14,16 @@ import (
 )
 
 func visibilityServer(t *testing.T) (*server, []net.Conn) {
+	return visibilityServerWithBattles(t, 1)
+}
+func visibilityServerWithBattles(t *testing.T, capacity int) (*server, []net.Conn) {
 	s := &server{links: map[int]*link{}, table: session.NewTable(16, "", 1), saves: &persistence{players: map[session.ID]*player{}}}
 	d := new(resource.Data)
 	m := &resource.Map{Width: 100, Height: 100}
 	d.Maps = resource.Maps{{Floor: 1}: m, {Floor: 2}: m}
 	s.cfg.data = d
 	var err error
-	s.world, err = game.NewWorld(d, game.Capacity{Connections: 16, Pets: 1, NPCs: 4, Items: 4, Objects: 16, Battles: 1})
+	s.world, err = game.NewWorld(d, game.Capacity{Connections: 16, Pets: 1, NPCs: 4, Items: 4, Objects: 16, Battles: capacity})
 	if err != nil {
 		t.Fatal(err)
 	}
