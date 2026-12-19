@@ -198,7 +198,11 @@ func (s *server) receiveItem(q request) (outcome, []byte) {
 }
 
 func (s *server) itemTitles(l *character.Login) (string, bool) {
-	added, removed, valid := l.UpdateTitles(&s.cfg.data.Growth, 1)
+	return s.eventTitles(l, 1)
+}
+
+func (s *server) eventTitles(l *character.Login, event int) (string, bool) {
+	added, removed, valid := l.UpdateTitles(&s.cfg.data.Growth, event)
 	if !valid || added+removed == 0 {
 		return "", valid
 	}

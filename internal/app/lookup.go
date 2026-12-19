@@ -40,7 +40,7 @@ func (s *server) lookupTask(db lookupStore, e *session.Entry, allowed bool, cmd 
 			result, err = db.LookupAccount(ctx, key, byKey)
 			return err
 		}
-		return s.accountTask(p, j, func(err error) string {
+		return s.accountTask(p, cmd, j, func(err error) string {
 			if err != nil {
 				return "Account lookup failed or result too large."
 			}
@@ -57,7 +57,7 @@ func (s *server) lookupTask(db lookupStore, e *session.Entry, allowed bool, cmd 
 		j.kind = jobCHANGE_ISAO_ID
 		j.key.Account = character.AccountID(target)
 		j.work = func(ctx context.Context) error { return db.ChangeAccountID(ctx, target, id) }
-		return s.accountTask(p, j, func(err error) string {
+		return s.accountTask(p, cmd, j, func(err error) string {
 			if err != nil {
 				return "AccountID update failed."
 			}

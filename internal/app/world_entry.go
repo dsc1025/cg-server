@@ -164,7 +164,7 @@ func skillRange(l *character.Login, d *resource.Skills, first, end int) (string,
 	}
 	return textPacket("cNE", b.String()), nil
 }
-func EntrySkills(l *character.Login, d *resource.Data) (string, error) {
+func jobPacket(l *character.Login, d *resource.Data) (string, error) {
 	var job string
 	if i, ok := d.Skills.JobIndex[l.State.MainJob]; ok {
 		j := d.Skills.Jobs[i]
@@ -172,6 +172,13 @@ func EntrySkills(l *character.Login, d *resource.Data) (string, error) {
 			return "", protocol.ErrFrame
 		}
 		job = "jv " + protocol.Number(j.Fields[1]) + " " + protocol.Escape(j.Names[0]) + " \n"
+	}
+	return job, nil
+}
+func EntrySkills(l *character.Login, d *resource.Data) (string, error) {
+	job, err := jobPacket(l, d)
+	if err != nil {
+		return "", err
 	}
 	summary, err := SkillSummary(l, d.Skills)
 	if err != nil {

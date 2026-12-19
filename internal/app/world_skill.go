@@ -64,12 +64,16 @@ func TechPackets(l *character.Login, d *resource.Data, capacity, client int, lab
 	return techPackets(l, d, capacity, client, labels, -1)
 }
 func techPackets(l *character.Login, d *resource.Data, capacity, client int, labels map[int32]string, only int32) (string, error) {
+	return techSelection(l, d, capacity, client, labels, only, -1)
+}
+
+func techSelection(l *character.Login, d *resource.Data, capacity, client int, labels map[int32]string, only int32, single int) (string, error) {
 	if capacity < 1 {
 		return "", protocol.ErrFrame
 	}
 	var out strings.Builder
 	for slot, s := range l.Skills {
-		if s.ID == -1 || only != -1 && s.ID != only {
+		if s.ID == -1 || only != -1 && s.ID != only || single >= 0 && slot != single {
 			continue
 		}
 		var b strings.Builder

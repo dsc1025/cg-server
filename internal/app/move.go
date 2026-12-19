@@ -66,7 +66,7 @@ func (s *server) moveTask(db moveStore, e *session.Entry, allowed bool, args []s
 			s.notifyCleanup(back, serial, false)
 		}
 	}
-	return s.accountTask(p, j, func(error) string {
+	return s.accountTask(p, "movechar", j, func(error) string {
 		switch {
 		case !forward:
 			return "MoveChar failed."

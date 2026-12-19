@@ -8,6 +8,14 @@ type SkillGain struct {
 }
 
 func (l *Login) SetSkill(slot int, id int32, defs *resource.Skills, capacity int) bool {
+	if !l.AssignSkill(slot, id, defs, capacity) {
+		return false
+	}
+	l.RefreshTechs(slot, defs, capacity)
+	return true
+}
+
+func (l *Login) AssignSkill(slot int, id int32, defs *resource.Skills, capacity int) bool {
 	if slot < 0 || slot >= len(l.Skills) || defs == nil || capacity < 1 {
 		return false
 	}
@@ -22,7 +30,7 @@ func (l *Login) SetSkill(slot int, id int32, defs *resource.Skills, capacity int
 	}
 	s := &l.Skills[slot]
 	s.ID, s.Sequence, s.Techs = id, highest+1, nil
-	l.RefreshTechs(slot, defs, capacity)
+	s.Techs = s.DisplayTechs(defs, l.State.MainJob, capacity)
 	return true
 }
 

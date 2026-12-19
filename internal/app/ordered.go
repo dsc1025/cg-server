@@ -11,15 +11,16 @@ import (
 
 type operation func(context.Context) error
 type orderedJob struct {
-	second character.AccountID
-	accept func() bool
-	ip     string
-	kind   jobKind
-	key    character.Key
-	work   operation
-	stale  func() bool
-	unlock operation
-	done   func(error)
+	second     character.AccountID
+	accept     func() bool
+	authorized func() bool
+	ip         string
+	kind       jobKind
+	key        character.Key
+	work       operation
+	stale      func() bool
+	unlock     operation
+	done       func(error)
 }
 type attempt uint8
 
@@ -94,6 +95,9 @@ func (q *ordered) dispatch() {
 		}
 		if blocked {
 			continue
+		}
+		if p.phase == waiting && p.job.authorized != nil && !p.job.authorized() {
+			p.job.work = func(context.Context) error { return context.Canceled }
 		}
 		if p.phase == waiting && q.pool.TrySubmit(p) {
 			p.phase = running

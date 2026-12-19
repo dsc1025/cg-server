@@ -30,6 +30,8 @@ type link struct {
 	stream    protocol.Stream
 }
 type server struct {
+	gmStore          gmAccountStore
+	petFactory       character.PetFactory
 	lastEffectSecond int64
 	guildTimeActive  bool
 	world            *game.World
@@ -94,7 +96,8 @@ func runServer(ctx context.Context, cfg settings, c network.Config, out io.Write
 		}
 		cfg.events.print("[世界] 初始化完成，耗时 %s", elapsed(begin))
 		epoch := time.Now()
-		rng := random.New(random.Seed(epoch.UnixNano(), time.Since(epoch).Nanoseconds(), os.Getpid()))
+		seed := random.Seed(epoch.UnixNano(), time.Since(epoch).Nanoseconds(), os.Getpid())
+		rng := random.New(seed)
 		s.luckRoll = rng.Selection.Next
 		s.boxes.roll = rng.Selection.Between
 		s.route.handlers["warp_event"] = s.receiveWarp
@@ -119,6 +122,8 @@ func runServer(ctx context.Context, cfg settings, c network.Config, out io.Write
 		s.route.handlers["item_activation"] = s.receiveItem
 		s.route.handlers["item_use"] = s.receiveItem
 		s.route.handlers["trade_targets"] = s.receiveTrade
+		s.gmStore = cfg.store
+		s.route.handlers["chat"] = s.receiveChat
 		s.route.handlers["profile_window"] = s.receiveProfileWindow
 		s.route.handlers["shovel_window"] = s.receiveShovelWindow
 		s.route.handlers["profile_query"] = s.receiveProfileQuery
@@ -131,6 +136,11 @@ func runServer(ctx context.Context, cfg settings, c network.Config, out io.Write
 		s.route.handlers["select"] = s.selectCharacter(cfg.store, s.enter)
 		s.route.handlers["logout"] = reports(s.policy, cfg.messages[1382], s.logout)["logout"]
 		s.itemRoll = func(a, b int) int { return int(rng.Battle.Between(int32(a), int32(b))) }
+		s.petFactory = character.PetFactory{
+			Data: cfg.data, Config: cfg.primary, Identity: character.NewGenerator(seed), Roll: s.itemRoll,
+			Shuffle:      func(a, b int) int { return int(rng.Pet.Between(int32(a), int32(b))) },
+			WalkInterval: cfg.setup.Numbers["walkinterval"],
+		}
 		s.route.handlers["list"] = s.listCharacters(cfg.store)
 		s.route.handlers["delete"] = s.deleteCharacter(cfg.store.DeleteCharacter)
 		s.route.handlers["creation"] = s.createCharacter(cfg.store)

@@ -20,6 +20,7 @@ func TestRepositoryResources(t *testing.T) {
 		s.data = data
 		checkCreation(t, &server{cfg: s})
 		checkEntry(t, s)
+		t.Run("GMReload", func(t *testing.T) { checkGMReload(t, s) })
 		t.Log("npc messages bad ships harbors login", data.BaseNPCCount, len(data.Messages), len(data.BadMessages), len(data.Travel.Ships), len(data.Travel.Harbors), len(data.Travel.Points))
 		shop := false
 		for _, n := range data.NPCs {

@@ -30,13 +30,17 @@ func (s *server) accountActor(e *session.Entry, allowed bool) *link {
 	}
 	return p
 }
-func (s *server) accountTask(p *link, j orderedJob, reply func(error) string) string {
+func (s *server) accountTask(p *link, cmd string, j orderedJob, reply func(error) string) string {
 	e, id, actor := p.entry, p.entry.ID, p.owner
 	v := s.saves.players[id]
 	if v.accountCtx == nil {
 		v.accountCtx, v.stopAccount = context.WithCancel(context.Background())
 	}
 	life, work := v.accountCtx, j.work
+	valid := func() bool {
+		return s.accountActor(e, true) == p && p.owner == actor && s.saves.players[id] == v
+	}
+	j.authorized = valid
 	j.work = func(ctx context.Context) error {
 		if err := life.Err(); err != nil {
 			return err
@@ -52,7 +56,14 @@ func (s *server) accountTask(p *link, j orderedJob, reply func(error) string) st
 		if complete != nil {
 			complete(err)
 		}
-		if s.accountActor(e, true) != p || p.owner != actor || s.saves.players[id] != v {
+		current := valid()
+		result := "ok"
+		if err != nil {
+			result = "failed"
+		}
+		s.cfg.events.print("[GM] account=%q registration=%d serial=%d command=%s job=%s target=%q second=%q result=%s current=%t",
+			actor.Account, actor.Registration, id.Serial, cmd, jobLabel(j.kind), j.key.Account, j.second, result, current)
+		if !current {
 			return
 		}
 		msg := reply(err)
@@ -118,7 +129,7 @@ func (s *server) versionTask(db versionStore, e *session.Entry, allowed bool, cm
 	default:
 		return ""
 	}
-	return s.accountTask(p, j, func(err error) string {
+	return s.accountTask(p, cmd, j, func(err error) string {
 		if err != nil {
 			return failure
 		}

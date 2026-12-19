@@ -46,9 +46,12 @@ func (s *server) warpParty(p *link, to resource.Point, now time.Time) bool {
 	return s.transferParty(p, to, now, nil)
 }
 func (s *server) transferParty(p *link, to resource.Point, now time.Time, commit func() bool) bool {
+	return s.transferPlayers(p, to, now, true, commit)
+}
+func (s *server) transferPlayers(p *link, to resource.Point, now time.Time, party bool, commit func() bool) bool {
 	leader := s.observer(p)
 	c := game.Cell{Map: int32(to.Group), Floor: int32(to.Floor), X: int32(to.X), Y: int32(to.Y)}
-	if leader == nil || leader.walk.follower || point(c) != to || !s.contains(c) {
+	if leader == nil || party && leader.walk.follower || point(c) != to || !s.contains(c) {
 		return false
 	}
 	m := s.cfg.data.FindMap(to.Location)
@@ -77,7 +80,11 @@ func (s *server) transferParty(p *link, to resource.Point, now time.Time, commit
 	if !add(p, leader) {
 		return false
 	}
-	for _, id := range leader.walk.members {
+	followers := leader.walk.members[:]
+	if !party {
+		followers = nil
+	}
+	for _, id := range followers {
 		if id == (session.ID{}) {
 			continue
 		}
