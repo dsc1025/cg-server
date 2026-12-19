@@ -42,6 +42,7 @@ type BattleNotices struct {
 	EquipmentChange  func(owner, petSlot, slot int) bool
 	HeadMode         int
 	WearFloors       resource.DuelPolicy
+	Wear             *WearRules
 	Summon           func(position int, now time.Time) bool
 	Messages         resource.Messages
 	EscapeItem       func(number, slot int) bool

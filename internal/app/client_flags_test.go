@@ -8,7 +8,7 @@ import (
 
 func TestClientFlagMapping(t *testing.T) {
 	s, p, _ := setupActor(t)
-	s.route.handlers["client_flags"] = s.clientFlags
+	gameplayRouter(s)
 	v := s.saves.players[p.entry.ID]
 	v.lock.Key = p.owner
 	a := &v.login.State

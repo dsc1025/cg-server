@@ -55,6 +55,14 @@ func TestRun(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("startup timeout")
 	}
+	bound := c
+	bound.Address = addr
+	probe, stop := context.WithTimeout(t.Context(), 2*time.Second)
+	defer stop()
+	var duplicate bytes.Buffer
+	if err := runServer(probe, settings{}, bound, &duplicate); err == nil || !strings.Contains(err.Error(), "游戏端口监听失败") || duplicate.Len() != 0 {
+		t.Fatalf("duplicate listener reached readiness: %v %q", err, duplicate.String())
+	}
 	conn, err := net.DialTimeout("tcp4", addr, time.Second)
 	if err != nil {
 		t.Fatal(err)
@@ -79,5 +87,27 @@ func TestRun(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("shutdown timeout")
+	}
+	restart, cancelRestart := context.WithCancel(t.Context())
+	defer cancelRestart()
+	go func() { done <- runServer(restart, settings{}, bound, ready) }()
+	select {
+	case line := <-ready:
+		if !strings.HasSuffix(strings.TrimSpace(line), addr) {
+			t.Fatal(line)
+		}
+	case err := <-done:
+		t.Fatal("restart", err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("restart timeout")
+	}
+	cancelRestart()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("restart shutdown timeout")
 	}
 }

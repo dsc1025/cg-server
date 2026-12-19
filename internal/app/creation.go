@@ -42,7 +42,7 @@ func (s *server) prepareCreation(account character.AccountID, c character.Creati
 	}
 	f[65] = f[13]
 	v := s.cfg.primary.Integer
-	options := character.CreationOptions{ItemLimit: v("defaultbagsize", 28), WalkInterval: s.cfg.setup.Numbers["walkinterval"], Power: v("initsta", 50), Dex: v("initdex", 50), Intelligence: v("initint", 50), Charm: v("initcharm", 60), Fame: v("initfame", 1000), Debugger: s.registration.debug[string(account)]}
+	options := character.CreationOptions{ItemLimit: v("defaultbagsize", 28), WalkInterval: s.cfg.setup.Numbers["walkinterval"], Power: v("initsta", 50), Dex: v("initdex", 50), Intelligence: v("initint", 50), Charm: v("initcharm", 60), Fame: v("initfame", 1000), Debugger: s.registration.isDebugger(string(account))}
 	state, item, err := c.Initial(account, options, character.Crystal{Fields: f, Text: t.Text}, now)
 	if err != nil {
 		return storage.Bundle{}, err

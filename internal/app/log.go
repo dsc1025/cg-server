@@ -101,6 +101,8 @@ func businessError(err error) string {
 
 func jobLabel(kind jobKind) string {
 	switch kind {
+	case jobGuildChange:
+		return "家族成员和职务变更"
 	case jobAUTH:
 		return "登录认证"
 	case jobSELECT:

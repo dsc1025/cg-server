@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -18,6 +19,30 @@ func TestRepositoryResources(t *testing.T) {
 			return e
 		}
 		s.data = data
+		t.Run("DungeonTemplates", func(t *testing.T) {
+			count := len(data.Maps)
+			for i, tpl := range []resource.DungeonTemplate{
+				{Family: 0, Floor: 15101, X: 53, Y: 48},
+				{Family: 0, Floor: 15102, X: 103, Y: 93},
+				{Family: 1, Floor: 15201, X: 97, Y: 37},
+				{Family: 2, Floor: 15301, X: 30, Y: 53},
+			} {
+				src := data.FindMap(resource.Location{Floor: uint32(tpl.Floor)})
+				id := uint32(50 + i)
+				result, ok := tpl.Generate(data, id, 22, 1, resource.Point{Location: resource.Location{Floor: 1000}, X: 2, Y: 3})
+				if !ok || src == nil || result.Map == src || result.Map.ID != id || result.Map.Sequence != 22 || result.Map.Name != src.Name || len(data.Maps) != count {
+					t.Fatal("clone", tpl)
+				}
+				m := result.Map
+				if !slices.Equal(m.Tiles, src.Tiles) || !slices.Equal(m.Objects, src.Objects) || !slices.Equal(m.Encounters, src.Encounters) || !slices.Equal(m.Collision, src.Collision) || &m.Tiles[0] == &src.Tiles[0] || &m.Objects[0] == &src.Objects[0] {
+					t.Fatal("layers", tpl)
+				}
+				if result.Warps[0].From.X != tpl.X || result.Warps[0].From.Y != tpl.Y || result.Warps[1].To != result.Warps[0].From {
+					t.Fatal("warps", tpl)
+				}
+			}
+		})
+		t.Run("HouseRecovery", func(t *testing.T) { checkHouseRecovery(t, s) })
 		t.Run("MailMaps", func(t *testing.T) {
 			if !data.Walkable(resource.Location{Floor: 888}, 3, 3) || data.FindMap(resource.Location{Floor: 1539}) == nil {
 				t.Fatal("mail waiting area or center missing")
@@ -29,6 +54,7 @@ func TestRepositoryResources(t *testing.T) {
 		checkEntry(t, s)
 		t.Run("GMReload", func(t *testing.T) { checkGMReload(t, s) })
 		t.Run("NPCSpawn", func(t *testing.T) { checkNPCSpawn(t, s) })
+		t.Run("DungeonNPCs", func(t *testing.T) { checkDungeonNPCs(t, s) })
 		t.Log("npc messages bad ships harbors login", data.BaseNPCCount, len(data.Messages), len(data.BadMessages), len(data.Travel.Ships), len(data.Travel.Harbors), len(data.Travel.Points))
 		shop := false
 		for _, n := range data.NPCs {

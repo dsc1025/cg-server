@@ -30,7 +30,7 @@ func TestNPCBossBox(t *testing.T) {
 	v, u := s.observer(p), s.observer(q)
 	v.walk.members[0], u.walk.follower = q.entry.ID, true
 	v.login.State.Dir = 2
-	s.pickup(p, v, 2, 51)
+	s.pickup(p, v, 2, time.Unix(51, 0))
 	for i, peer := range []*link{p, q} {
 		if cell(peer) != (game.Cell{Floor: 2, X: 45, Y: 34}) || s.observer(peer).login.State.Gold != 1 {
 			t.Fatal(i, cell(peer), s.observer(peer).login.State.Gold)

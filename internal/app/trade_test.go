@@ -43,7 +43,7 @@ func TestTradeRequestLifecycle(t *testing.T) {
 	}
 	a.petEat[2] = 250
 	itemID, petID := a.presence.Items[0], a.presence.Pets[0]
-	r := router{handlers: map[string]handler{"trade_targets": s.receiveTrade}}
+	r := gameplayRouter(s)
 	send := func(peer *link, line string) string {
 		t.Helper()
 		result, out := r.route(peer.entry, peer.owner, []byte(line), time.Unix(100, 0))
@@ -186,7 +186,7 @@ func TestTradeNotifications(t *testing.T) {
 			if !s.world.Objects.Move(players[1].presence.Object, cell(q)) {
 				t.Fatal("move")
 			}
-			r := router{handlers: map[string]handler{"trade_targets": s.receiveTrade}}
+			r := gameplayRouter(s)
 			send := func(i int, line string) {
 				t.Helper()
 				p := s.links[i]

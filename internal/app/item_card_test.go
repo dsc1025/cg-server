@@ -2,7 +2,6 @@ package app
 
 import (
 	"github.com/dsc1025/cg-server/internal/character"
-	"github.com/dsc1025/cg-server/internal/protocol"
 	"github.com/dsc1025/cg-server/internal/resource"
 	"strings"
 	"testing"
@@ -29,9 +28,9 @@ func cardFixture(t *testing.T, handler string) (*server, *player, func(int32) (o
 	}) {
 		t.Fatal("card inventory")
 	}
+	r := gameplayRouter(s)
 	return s, v, func(now int32) (outcome, string) {
-		result, reply := s.receiveItem(request{entry: p.entry, now: time.Unix(int64(now), 0),
-			fields: []string{"Ak", protocol.Number(40), protocol.Number(30), protocol.Number(8), protocol.Number(0)}})
+		result, reply := r.route(p.entry, p.owner, []byte(Numbers("Ak", 40, 30, 8, 0)), time.Unix(int64(now), 0))
 		return result, string(reply)
 	}
 }

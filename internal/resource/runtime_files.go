@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 func replaceFile(path string, b []byte) error {
@@ -38,7 +39,7 @@ func replaceFile(path string, b []byte) error {
 }
 func (d *Data) SaveDungeonMap(dir string, id uint32) error {
 	m := d.FindMap(Location{1, id})
-	if dir == "" || id == 0 || m == nil || m.Width < 1 || m.Height < 1 || m.Width > 65535 || m.Height > 65535 || len(m.Tiles) != m.Width*m.Height || len(m.Objects) != len(m.Tiles) {
+	if dir == "" || id == 0 || m == nil || m.ID != id || m.Width < 1 || m.Height < 1 || m.Width > 65535 || m.Height > 65535 || len(m.Tiles) != m.Width*m.Height || len(m.Objects) != len(m.Tiles) {
 		return ErrMap
 	}
 	var b bytes.Buffer
@@ -46,7 +47,15 @@ func (d *Data) SaveDungeonMap(dir string, id uint32) error {
 	word := func(v uint16) { b.WriteByte(byte(v >> 8)); b.WriteByte(byte(v)) }
 	word(uint16(m.ID))
 	var name [32]byte
-	copy(name[:], clip(m.Name, 31))
+	text, _, _ := strings.Cut(m.Name, "\x00")
+	for i := 0; i < len(text) && i < 31; {
+		r, n := utf8.DecodeRuneInString(text[i:])
+		if r == utf8.RuneError && n == 1 || i+n > 31 {
+			break
+		}
+		copy(name[i:], text[i:i+n])
+		i += n
+	}
 	b.Write(name[:])
 	word(uint16(m.Width))
 	word(uint16(m.Height))

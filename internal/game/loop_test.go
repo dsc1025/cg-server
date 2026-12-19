@@ -7,6 +7,43 @@ import (
 	"time"
 )
 
+func TestSpawnClock(t *testing.T) {
+	start := time.Unix(0, 0)
+	var calls []Phase
+	steps := map[Phase]Step{}
+	for _, p := range []Phase{Connections, SpawnNPC, Dungeons, Boxes} {
+		steps[p] = func(Tick) error { calls = append(calls, p); return nil }
+	}
+	l, err := NewLoop(start, 0, steps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		us    int64
+		spawn bool
+	}{
+		{999999, false}, {1000000, true}, {13000000, true}, {13000001, false},
+		{13000000 + 1<<32 + 999999, false}, {13000000 + 1<<32 + 1000000, true},
+	} {
+		calls = nil
+		if err := l.Step(start.Add(time.Duration(tc.us) * time.Microsecond)); err != nil {
+			t.Fatal(err)
+		}
+		want := []Phase{Connections, Dungeons, Boxes}
+		if tc.spawn {
+			want = []Phase{Connections, SpawnNPC, Dungeons, Boxes}
+		}
+		if !slices.Equal(calls, want) {
+			t.Fatal(tc, calls)
+		}
+	}
+	l.SetOffset(time.Second)
+	calls = nil
+	if err := l.Step(start.Add(14 * time.Second)); err != nil || len(calls) != 4 {
+		t.Fatal(err, calls)
+	}
+}
+
 func TestLoopOrder(t *testing.T) {
 	start := time.Unix(100, 0)
 	var got []Phase

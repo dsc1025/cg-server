@@ -21,7 +21,7 @@ func TestMapProtocol(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.world = w
-	s.route.handlers["map"] = s.mapRequest
+	gameplayRouter(s)
 	v := s.saves.players[p.entry.ID]
 	v.lock.Key = p.owner
 	a := &v.login.State

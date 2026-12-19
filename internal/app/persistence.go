@@ -16,11 +16,16 @@ type writer interface {
 	Save(context.Context, storage.Lock, storage.Snapshot, storage.Limits) error
 }
 type player struct {
-	dialogue    npcDialogue
-	vars        eventVariables
-	walk        walkState
-	regionPoint resource.Point
-	techAreas   map[int32]techArea
+	following, companion partyCandidate
+	guildInvite          *guildInvitation
+	guildTargets         []partyCandidate
+	guildWrite           *pendingJob
+	houseSave            *game.HouseSave
+	dialogue             npcDialogue
+	vars                 eventVariables
+	walk                 walkState
+	regionPoint          resource.Point
+	techAreas            map[int32]techArea
 
 	displaySlot            int
 	inventoryPage          int
@@ -70,14 +75,15 @@ type player struct {
 	checkpoint             *pendingJob
 }
 type persistence struct {
-	leaving   func(session.ID, *player)
-	returned  func(session.ID, character.Key)
-	db        writer
-	table     *session.Table
-	queue     *ordered
-	nextRetry time.Time
-	pending   map[session.ID]storage.Snapshot
-	players   map[session.ID]*player
+	instanceLost <-chan error
+	houseNotice  func(game.Handle[game.Object], bool)
+	leaving      func(session.ID, *player)
+	returned     func(session.ID, character.Key)
+	db           writer
+	table        *session.Table
+	queue        *ordered
+	pending      map[session.ID]storage.Snapshot
+	players      map[session.ID]*player
 }
 
 func (p *persistence) checkpoint(id session.ID) bool {
@@ -86,7 +92,7 @@ func (p *persistence) checkpoint(id session.ID) bool {
 	if e == nil || e.Closing || v == nil || !e.Owns(v.lock.Key) || v.login.State.WhichType != 1 {
 		return false
 	}
-	if v.checkpoint != nil || v.unavailable {
+	if v.checkpoint != nil || v.guildWrite != nil || v.unavailable {
 		return true
 	}
 	lock, limits := v.lock, v.limits
@@ -144,8 +150,12 @@ func (p *persistence) save(id session.ID) bool {
 	if v.stopAccount != nil {
 		v.stopAccount()
 	}
+	if v.guildWrite != nil {
+		return false
+	}
 	job := p.queue.submit(orderedJob{kind: jobSAVE, key: lock.Key, work: func(ctx context.Context) error { return db.Save(ctx, lock, snap, limits) }, done: func(err error) {
 		if err == nil {
+			v.houseSave.Finish(true, p.houseNotice)
 			p.queue.events.print("[存档] 会话 %d，角色编号 %d，离线存档完成", id.Serial, lock.Key.Registration)
 		}
 		if p.table.Saved(id, lock.Key, err == nil) && p.returned != nil {
@@ -159,28 +169,32 @@ func (p *persistence) save(id session.ID) bool {
 	delete(p.pending, id)
 	return true
 }
-func (p *persistence) results(t game.Tick) error {
-	p.queue.collect()
+func (p *persistence) results(game.Tick) error {
+	left := game.CompletionBudget - p.queue.collectRound(true)
 	for id := range p.pending {
-		p.save(id)
-	}
-	if !t.Wall.Before(p.nextRetry) {
-		p.nextRetry = t.Wall.Add(time.Second)
-		for _, j := range p.queue.pending {
-			if j.phase == retryable && !errors.Is(j.failure, storage.ErrConflict) {
-				p.queue.retry(j)
-			}
+		if left == 0 {
+			break
 		}
+		p.save(id)
+		left--
 	}
 	return nil
 }
 
 func (p *persistence) drain(ctx context.Context) error {
+	select {
+	case err := <-p.instanceLost:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	default:
+	}
+	var failed error
 	for id := range p.players {
 		p.table.Disconnect(id, false)
 		if !p.save(id) {
 			if _, ok := p.pending[id]; !ok {
-				return storage.ErrConflict
+				failed = storage.ErrConflict
 			}
 		}
 	}
@@ -188,10 +202,16 @@ func (p *persistence) drain(ctx context.Context) error {
 	defer ticker.Stop()
 	for len(p.queue.pending) > 0 || len(p.pending) > 0 {
 		select {
+		case err := <-p.instanceLost:
+			return err
 		case <-ctx.Done():
 			return ctx.Err()
 		case now := <-ticker.C:
+			idle := len(p.queue.pending) == 0
 			p.results(game.Tick{Wall: now})
+			if idle && len(p.queue.pending) == 0 && len(p.pending) != 0 {
+				return storage.ErrConflict
+			}
 			for _, job := range p.queue.pending {
 				if job.phase == uncertain || job.phase == retryable && errors.Is(job.failure, storage.ErrConflict) {
 					return job.failure
@@ -199,5 +219,5 @@ func (p *persistence) drain(ctx context.Context) error {
 			}
 		}
 	}
-	return nil
+	return failed
 }

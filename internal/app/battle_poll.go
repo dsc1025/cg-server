@@ -9,12 +9,15 @@ import (
 )
 
 func (s *server) tickBattles(t game.Tick) error {
+	if t.Draining {
+		return nil
+	}
 	return s.world.EachBattle(func(h battleHandle, b *game.BattleRuntime) error {
 		if b.AbortPending {
 			s.reclaimBattle(h, b)
 			return nil
 		}
-		if err := s.pollBattle(h, b, t.Wall); err != nil {
+		if err := s.pollBattle(h, b, t.GameTime()); err != nil {
 			s.cfg.events.print("[战斗] %d 回合 %d 中止 %v", h.Number(), b.Round, err)
 			if _, live := s.world.Battle(h); live {
 				b.AbortPending = true

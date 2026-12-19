@@ -32,6 +32,8 @@ func (s *server) talkNPC(p *link, v *player, text string, radius int32, quiet bo
 				continue
 			}
 			switch kind {
+			case 45:
+				out.WriteString(s.houseWindow(p, v, n, now.Unix()))
 			case 40:
 				run := eventRun{server: s, p: p, v: v, n: n, now: now}
 				run.encounter(n.Definition.Argument, 2)
@@ -92,7 +94,7 @@ func (s *server) shopMenu(p *link, v *player, n *game.NPC, field int) string {
 func (s *server) receiveNPCWindow(q request) (outcome, []byte) {
 	num := func(i int) int32 { return protocol.Integer(protocol.Field(q.fields, i)) }
 	seq, object, button := num(3), num(4), num(5)
-	if seq != 333 && seq != 334 && seq != 335 && seq != 326 && seq != 0 {
+	if seq != 333 && seq != 334 && seq != 335 && seq != 326 && seq != 0 && seq != 1 && seq != 5 && seq != 9 {
 		return unmatched, nil
 	}
 	p := s.links[q.entry.ID.Slot]
@@ -101,6 +103,9 @@ func (s *server) receiveNPCWindow(q request) (outcome, []byte) {
 		return handled, nil
 	}
 	d := v.dialogue
+	if (seq == 1 || seq == 5 || seq == 9) && d.sequence != seq {
+		return unmatched, nil
+	}
 	v.dialogue = npcDialogue{}
 	n := s.world.NPC(d.object)
 	if n == nil || d.sequence != seq || int32(d.object.Number()) != object || !n.Enabled {
@@ -110,6 +115,15 @@ func (s *server) receiveNPCWindow(q request) (outcome, []byte) {
 	c := cell(p)
 	dx, dy := c.X-n.State.X, c.Y-n.State.Y
 	if q.entry.Closing || c.Map != n.State.MapID || c.Floor != n.State.Floor || dx < -2 || dx > 2 || dy < -2 || dy > 2 {
+		return handled, nil
+	}
+	if seq == 0 && n.State.WhichType == 45 && button == 4 && dx >= -1 && dx <= 1 && dy >= -1 && dy <= 1 {
+		now := q.now.Unix()
+		slot := s.world.SignHouse(n, v.presence, &v.login, now, s.cfg.setup.Numbers["housetime"], s.npcChange)
+		if slot >= 0 {
+			view := inventoryView{s.cfg, &v.login, int32(now)}
+			return handled, []byte(view.slots(0, slot) + s.houseWindow(p, v, n, now))
+		}
 		return handled, nil
 	}
 	if seq == 326 && n.State.WhichType == 29 && d.script != nil {

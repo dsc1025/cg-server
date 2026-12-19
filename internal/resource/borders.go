@@ -3,10 +3,11 @@ package resource
 import "strings"
 
 type Borders struct {
-	Candidates map[[3]int][]int
-	Classes    map[int][4]int
-	Overrides  map[[2]int][4]int32
-	Special    []string
+	Candidates   map[[3]int][]int
+	Classes      map[int][4]int
+	Overrides    map[[2]int][4]int32
+	Special      []string
+	specialRules []borderSpecial
 }
 
 func class(c byte) int {
@@ -22,13 +23,12 @@ func parseBorders(raw string) Borders {
 	b := Borders{Candidates: map[[3]int][]int{}, Classes: map[int][4]int{}, Overrides: map[[2]int][4]int32{}}
 	add := func(x, y, p, n int) {
 		k := [3]int{x, y, p}
-		if len(b.Candidates[k]) < 50 {
-			b.Candidates[k] = append(b.Candidates[k], n)
-		}
+		b.Candidates[k] = append(b.Candidates[k], n)
 	}
 	lines(raw, func(s string) {
-		if strings.HasPrefix(s, "@") && len(b.Special) < 200 {
+		if strings.HasPrefix(s, "@") && len(b.Special) < 200 && len(s) < 255 {
 			b.Special = append(b.Special, s)
+			b.specialRules = append(b.specialRules, parseBorderSpecial(s))
 			return
 		}
 		if len(s) < 4 || s[0] != '[' || s[3] != ']' {
@@ -84,7 +84,7 @@ func (b Borders) Choose(a, z, p, original int, r Random) (int, bool) {
 		return 0, false
 	}
 	v := b.Candidates[[3]int{a, z, p}]
-	end := len(v) - 1
+	end := min(50, len(v)) - 1
 	if end < 0 {
 		end = 49
 	}

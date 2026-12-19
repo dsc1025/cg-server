@@ -11,6 +11,10 @@ func (s *server) fieldPetNotice(h game.Handle[game.Object], remove bool) {
 		return
 	}
 	c := o.Cell()
+	s.groundNotice(h, c, remove, false)
+}
+
+func (s *server) groundNotice(h game.Handle[game.Object], c game.Cell, remove, watched bool) {
 	m := s.cfg.data.FindMap(point(c).Location)
 	if m == nil {
 		return
@@ -18,8 +22,11 @@ func (s *server) fieldPetNotice(h game.Handle[game.Object], remove bool) {
 	var source game.Recipient
 	source.Scene.Map, source.Scene.Floor, source.Scene.Generation = c.Map, c.Floor, uint64(uint32(m.Sequence))
 	source.X, source.Y = c.X, c.Y
-	if remove {
-		s.nearbyPacket(source, nil, Numbers("uSB", int32(h.Number())))
+	if watched && remove {
+		s.viewers(source, true, func(p *link, _ *player) { s.sendRemoval(p, h.Number()) })
+	} else if remove {
+		packet := []byte(Numbers("uSB", int32(h.Number())))
+		s.viewers(source, false, func(p *link, _ *player) { s.sendSelection(p, packet) })
 	} else if record, err := s.objectRecord(h); err == nil && record != "" {
 		s.nearbyPacket(source, nil, textPacket("nsY", record))
 	}
@@ -77,7 +84,7 @@ func (s *server) recallPet(v *player, slot int) {
 func (s *server) receivePetStates(q request) (outcome, []byte) {
 	p := s.links[q.entry.ID.Slot]
 	v := s.observer(p)
-	if v == nil || p.entry != q.entry || v.walk.battle {
+	if v == nil || p.entry != q.entry || v.walk.battle || s.world.HouseSaving(cell(p)) {
 		return handled, nil
 	}
 	var states [5]int32

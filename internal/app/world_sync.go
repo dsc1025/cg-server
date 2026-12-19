@@ -9,6 +9,12 @@ import (
 	"time"
 )
 
+func albumPacket(version int32, flags [32]int32) string {
+	var album strings.Builder
+	decimalFields(&album, flags[:30]...)
+	return textPacket("Ilz "+protocol.Number(version), album.String())
+}
+
 func mapEffect(mask, enabled int32) string {
 	return strings.TrimSuffix(Numbers("zzd", mask, enabled), "\n") + " \n"
 }
@@ -26,15 +32,17 @@ func (s *server) entryTail(p *link, v *player, loc resource.Location, at time.Ti
 		b.WriteString(Numbers("MTg", a.FeverHaveTime, 1))
 	}
 	b.WriteString(Numbers("Ov", a.Position))
-	var album strings.Builder
-	decimalFields(&album, a.Album[:30]...)
-	b.WriteString(textPacket("Ilz "+protocol.Number(n["albumversion"]), album.String()))
+	b.WriteString(albumPacket(n["albumversion"], a.Album))
 	b.WriteString(textPacket("lSZ", p.ip))
 	if a.RankDownFlags != 0 {
 		b.WriteString(textPacket("Zd", s.cfg.messages[787]))
 		a.RankDownFlags = 0
 	}
-	b.WriteString(Numbers("tq", n["mouselist"], n["mousecount"]))
+	points, matches := n["mouselist"], n["mousecount"]
+	if s.macroThresholds[0] != 0 {
+		points, matches = s.macroThresholds[0], s.macroThresholds[1]
+	}
+	b.WriteString(Numbers("tq", points, matches))
 	b.WriteString(v.effectPackets(s.cfg.data, loc, at))
 	a.UpdateFame(now)
 	if a.Debugger != 0 {

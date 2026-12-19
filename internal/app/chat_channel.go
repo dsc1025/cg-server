@@ -139,6 +139,9 @@ func (s *server) channelChat(p *link, v *player, text string, kind byte) (outcom
 		if a.GuildID/10000 != s.cfg.setup.Numbers["servernumber"] {
 			return notice(796)
 		}
+		if _, member := s.membership(v); member == nil {
+			return notice(797)
+		}
 		msg, color = 804, 3
 	}
 	packet := chatPacket(int32(v.presence.Object.Number()), fmt.Sprintf(s.cfg.messages[msg], a.Name, text[3:]), color, 0)
@@ -158,6 +161,9 @@ func (s *server) channelChat(p *link, v *player, text string, kind byte) (outcom
 				continue
 			}
 		case 'G':
+			if _, member := s.membership(t); member == nil {
+				continue
+			}
 			if !guild.Includes(q.recipient) || t.login.State.GuildID != a.GuildID {
 				continue
 			}

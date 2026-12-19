@@ -12,7 +12,7 @@ func TestItemStampPacket(t *testing.T) {
 	s, v, _ := cardFixture(t, "")
 	p := s.links[0]
 	s.cfg.messages[1063], s.cfg.messages[1064] = "%s-%s", "removed"
-	r := router{handlers: map[string]handler{"item_stamp": s.receiveItemStamp}}
+	r := gameplayRouter(s)
 	send := func(tool int32) string {
 		t.Helper()
 		result, reply := r.route(p.entry, p.owner, []byte(Numbers("BG", 8, tool)), time.Unix(100, 0))

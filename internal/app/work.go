@@ -175,6 +175,11 @@ func (s *server) receiveItemStamp(q request) (outcome, []byte) {
 		target < 0 || target >= len(l.Items) || l.Items[target] == nil {
 		return handled, nil
 	}
+	return s.stampSlot(p, v, target, int32(q.now.Unix()))
+}
+
+func (s *server) stampSlot(p *link, v *player, target int, now int32) (outcome, []byte) {
+	l := &v.login
 	item := l.Items[target]
 	name := item.Text[0]
 	if item.Fields[63] != 0 {
@@ -192,7 +197,7 @@ func (s *server) receiveItemStamp(q request) (outcome, []byte) {
 		if item.Fields[4]&2 != 0 {
 			message = fmt.Sprintf(s.cfg.messages[1063], name, l.State.Name)
 		}
-		view := inventoryView{s.cfg, l, int32(q.now.Unix())}
+		view := inventoryView{s.cfg, l, now}
 		out = textPacket("Zd", message) + view.slots(v.inventoryPage, target)
 		preview := p.stream
 		_, err := preview.Encode([]byte(out), s.dict, false)

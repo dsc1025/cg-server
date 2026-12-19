@@ -40,12 +40,21 @@ func (p *Pet) OrderSkill(source, destination int) {
 	}
 	p.Skills[source], p.Skills[destination] = p.Skills[destination], p.Skills[source]
 	for _, slot := range [...]int{source, destination} {
-		var highest int32
-		for i, id := range p.Skills {
-			if i != slot && id != -1 {
-				highest = max(highest, p.Sequences[i])
-			}
-		}
-		p.Sequences[slot] = highest + 1
+		p.renewSkillSequence(slot)
 	}
+}
+
+func (p *Pet) SetTechnique(slot int, id int32) {
+	p.Skills[slot] = id
+	p.renewSkillSequence(slot)
+}
+
+func (p *Pet) renewSkillSequence(slot int) {
+	var highest int32
+	for i, id := range p.Skills {
+		if i != slot && id != -1 {
+			highest = max(highest, p.Sequences[i])
+		}
+	}
+	p.Sequences[slot] = highest + 1
 }

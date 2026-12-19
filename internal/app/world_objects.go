@@ -133,6 +133,7 @@ func (s *server) stepPet(h game.Handle[game.Object], dir int, blockedSpeed int32
 	before.X, before.Y = old.X, old.Y
 	after := before
 	after.X, after.Y = c.X, c.Y
+	s.watchArea(c, nil, nil, 1)
 	n := int32(h.Number())
 	motion := fmt.Sprintf("%s|%d|%d|1|%d|%d", protocol.Number(n), c.X, c.Y, dir, speed)
 	s.viewers(after, false, func(q *link, _ *player) {
@@ -150,7 +151,7 @@ func (s *server) stepPet(h game.Handle[game.Object], dir int, blockedSpeed int32
 	})
 	s.viewers(before, false, func(q *link, _ *player) {
 		if !inView(after, q.recipient, false) {
-			s.sendSelection(q, []byte(Numbers("uSB", n)))
+			s.sendRemoval(q, int(n))
 		}
 	})
 	return result

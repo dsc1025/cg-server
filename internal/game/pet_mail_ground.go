@@ -43,6 +43,33 @@ func (w *World) MailAttachment(h Handle[Object]) *character.Item {
 	return g.login.Items[0]
 }
 
+func (w *World) ResetMailRoute(h Handle[Object], m *PetMailRequest, mode, now int32) bool {
+	g := w.ground[h]
+	if g == nil || m == nil || mode < 4 || mode > 6 {
+		return false
+	}
+	pet := g.login.Pets[0]
+	if pet == nil || w.Objects.Appearance(h).Pet != pet || pet.Fields[56] == 0 {
+		return false
+	}
+	if g.mail != nil && (g.mail.Index != m.Index || g.mail.Sender != m.Sender || pet.Fields[57] != m.Index) {
+		return false
+	}
+	m.Index, m.Recipient = -1, character.Key{}
+	if mode == 6 && w.MailAttachment(h) == nil {
+		g.mail = nil
+	} else {
+		copy := *m
+		g.mail = &copy
+	}
+	f := &pet.Fields
+	f[57], f[56], f[40], f[58] = -1, mode, 5000, now
+	if mode == 4 {
+		f[40] = 500
+	}
+	return true
+}
+
 func (w *World) MoveMailPet(h Handle[Object], c Cell, mode, now int32) bool {
 	g := w.ground[h]
 	if g == nil || mode < 2 || mode > 7 || g.login.Pets[0] == nil {

@@ -57,6 +57,10 @@ func (s *server) contactRecord(c storage.Contact, t *player) (string, string) {
 		if c.Guild >= 0 && c.Guild == t.login.State.GuildID && t.login.State.TitleID != -1 {
 			guild = prepared(t.guildName, 63)
 		}
+	} else if g := s.guilds[c.Guild]; g != nil {
+		if m := guildIdentity(g, c.Key); m != nil && m.Title >= 0 {
+			guild = prepared(g.Name, 63)
+		}
 	}
 	return fmt.Sprintf("1|%s|%s|%d|%d|%d|%d|", prepared(c.Name, 63), c.OwnTitle, c.Sequence, c.Level, online, c.Image), guild
 }

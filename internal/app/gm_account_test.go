@@ -8,6 +8,34 @@ import (
 	"time"
 )
 
+func TestGMDebuggerList(t *testing.T) {
+	s, v, send := gmFixture(t)
+	done := textPacket("Zd", "GM command completed.")
+	failed := textPacket("Zd", "GM command failed: debugger list update failed.")
+	for _, cmd := range []string{"[adddebug]", "[deldebug a b]", "[adddebug " + strings.Repeat("a", 24) + "]"} {
+		if !strings.Contains(send(cmd), "usage") {
+			t.Fatal(cmd)
+		}
+	}
+	r := &s.registration
+	if send("[adddebug Alice]") != done || send("[adddebug Alice]") != done || send("[deldebug alice]") != failed || send("[deldebug Alice]") != done || !r.isDebugger("Alice") {
+		t.Fatal("duplicate")
+	}
+	if _, _, reason := r.parse("RegisterAccount Alice abc123"); reason != "duplicate" {
+		t.Fatal(reason)
+	}
+	if send("[deldebug Alice]") != done || r.isDebugger("Alice") || send("[deldebug Alice]") != failed {
+		t.Fatal("remove")
+	}
+	r.debug = make([]string, 99)
+	if send("[adddebug "+strings.Repeat("a", 23)+"]") != done || send("[adddebug extra]") != failed || len(r.debug) != 100 {
+		t.Fatal("capacity")
+	}
+	if send("[deldebug all]") != done || len(r.debug) != 0 || v.login.State.Debugger != 1 || send("[deldebug all]") != done {
+		t.Fatal("clear")
+	}
+}
+
 type gmProbe struct {
 	versionProbe
 	lookupProbe
@@ -74,7 +102,7 @@ func TestGMAccountRevocation(t *testing.T) {
 
 func TestGMReservedAccount(t *testing.T) {
 	s, p, _ := authServer(t, nil)
-	s.registration.debug = map[string]bool{"ADMIN": true}
+	s.registration.debug = []string{"ADMIN"}
 	if _, reply := s.register(p, []byte("RegisterAccount ADMIN 123456 \n")); !strings.HasPrefix(string(reply), "RegisterAccountResult duplicate ") {
 		t.Fatal(string(reply))
 	}

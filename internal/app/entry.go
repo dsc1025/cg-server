@@ -24,6 +24,7 @@ func (s *server) enter(p *link, selected storage.Selected, options [2]int32) boo
 	n := s.cfg.setup.Numbers
 	r := positionRules{s.cfg.data, n["servernumber"], uint32(n["timeoutsafetime"]), uint32(n["timeoutchecktime"]), s.itemRoll}
 	a := &l.State
+	s.restoreMembership(a, key)
 	resolved, err := r.resolve(a, uint32(now), false)
 	if err != nil {
 		return false
@@ -53,6 +54,7 @@ func (s *server) enter(p *link, selected storage.Selected, options [2]int32) boo
 		}
 	}
 	v.login = *l
+	s.guildDisplay(v)
 	v.displayPet()
 	v.world = s.world
 	presence, ok := s.world.Enter(id, key, &v.login)
@@ -83,6 +85,14 @@ func (s *server) enter(p *link, selected storage.Selected, options [2]int32) boo
 	p.owner = key
 	p.recipient = recipient
 	s.saves.players[id] = v
+	if job := s.guildUpdates[v.login.State.GuildID]; job != nil && job.job.kind == jobGUILD_DISSOLVE {
+		v.guildWrite = job
+	}
+	if g, _ := s.membership(v); g != nil {
+		s.guildPresence(v, true, at)
+		s.sendSelection(p, []byte(s.guildPackets(v)))
+	}
+	s.world.RestoreHouse(v.presence, &v.login, now, s.cfg.primary, s.fieldPetNotice)
 	s.contactPresence(v, true)
 	s.viewers(recipient, false, func(other *link, _ *player) {
 		if other != p {
@@ -95,6 +105,7 @@ func (s *server) enter(p *link, selected storage.Selected, options [2]int32) boo
 }
 
 func (v *player) snapshot(e *session.Entry, logout bool, at time.Time) (storage.Snapshot, error) {
+	owner := v
 	login := &v.login
 	if v.duel != nil {
 		v = v.duelSnapshot(int32(at.Unix()))
@@ -118,7 +129,21 @@ func (v *player) snapshot(e *session.Entry, logout bool, at time.Time) (storage.
 	for i, d := range v.petEat {
 		remaining[i] = storage.EatRemaining(d, now)
 	}
-	return v.bundle.LoginSnapshot(v.lock.Key, login, a, remaining)
+	var house *game.HouseSave
+	if v.world != nil && v.presence != nil && a.HouseID > 0 {
+		var ok bool
+		login, house, ok = v.world.HouseSnapshot(v.presence, login, at.Unix(), logout)
+		if !ok {
+			return storage.Snapshot{}, storage.ErrConflict
+		}
+	}
+	snap, err := v.bundle.LoginSnapshot(v.lock.Key, login, a, remaining)
+	if err != nil {
+		house.Finish(false, nil)
+	} else if logout {
+		owner.houseSave = house
+	}
+	return snap, err
 }
 
 func (s *server) logout(id session.ID, key character.Key) bool {
@@ -127,7 +152,11 @@ func (s *server) logout(id session.ID, key character.Key) bool {
 		return false
 	}
 	snap, err := v.snapshot(e, true, time.Now())
-	if err != nil || !e.Logout() {
+	if err != nil {
+		return false
+	}
+	if !e.Logout() {
+		v.houseSave.Finish(false, nil)
 		return false
 	}
 	if s.saves.pending == nil {

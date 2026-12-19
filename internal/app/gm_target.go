@@ -102,8 +102,9 @@ func (c *gmCall) warp() string {
 	p := c.p
 	args := c.args
 	relative := c.name == "shortwarp"
-	group := strings.HasSuffix(c.name, "group")
-	if c.name != "warp" && !relative {
+	room := c.name == "roomwarp"
+	group := room || strings.HasSuffix(c.name, "group")
+	if c.name != "warp" && !relative && !room {
 		key, rest, _ := strings.Cut(args, " ")
 		facing := strings.HasPrefix(c.name, "warpplayer")
 		var reason string
@@ -115,6 +116,14 @@ func (c *gmCall) warp() string {
 	}
 	dest := game.Cell{}
 	fields := []*int32{&dest.Map, &dest.Floor, &dest.X, &dest.Y}
+	if room {
+		var ok bool
+		dest, ok = c.s.world.GMRoomDestination(&c.v.login.State, c.v.presence.Actor.Number())
+		if !ok {
+			return c.fail("invalid destination")
+		}
+		fields = nil
+	}
 	if relative {
 		dest = cell(p)
 		fields = fields[2:]

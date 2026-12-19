@@ -37,7 +37,7 @@ func TestBattleEscapePackets(t *testing.T) {
 	if _, code = b.Insert(1, 0, game.BattleActor{Number: 17, Enemy: game.BattleView{Kind: 2, Level: 100, HP: 10, MaxHP: 10}}); code != 0 || !s.initializeBattle(h) {
 		t.Fatal("setup")
 	}
-	route := router{handlers: map[string]handler{"battle_command": s.receiveBattleCommand}}
+	route := gameplayRouter(s)
 	for _, line := range []string{"Rg E \n", "Rg G \n", "Rg E \n"} {
 		if status, _ := route.route(p.entry, p.owner, []byte(line), now); status != handled {
 			t.Fatal(line)
@@ -77,7 +77,7 @@ func TestBattleCommandRouting(t *testing.T) {
 	if !ok {
 		t.Fatal("watch")
 	}
-	route := router{handlers: map[string]handler{"battle_command": s.receiveBattleCommand}}
+	route := gameplayRouter(s)
 	send := func(p *link, line string) {
 		t.Helper()
 		if status, _ := route.route(p.entry, p.owner, []byte(line+" \n"), now); status != handled {

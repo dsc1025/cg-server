@@ -64,6 +64,21 @@ func (t battleTargets) battleItemAction(pos int, rules BattleRules) bool {
 		return true
 	}
 	switch item.Text[7] {
+	case "ITEM_guildmon", "IuGM":
+		if pos < 0 || pos >= 20 || actor.State < 2 || actor.Player.State.WhichType != 1 {
+			return true
+		}
+		if t.notices.EquipmentChange == nil || t.guardians == nil {
+			return false
+		}
+		entry := &t.guardians.entries[pos/10][pos%5]
+		before, offset := entry.chances, len(t.Output)
+		if !t.ChargeGuardian(pos) || !t.Output.Append(fmt.Sprintf("ITM|e7|r%X|", pos)) || actor.Player.Items[slot] != item || !t.notices.EquipmentChange(actor.Number, -1, slot) {
+			entry.chances = before
+			t.Output = t.Output[:offset]
+			return false
+		}
+		return true
 	case "ITEM_useSeal", "IuSl":
 		return t.useSeal(pos, int(cmd.Target), slot, rules.capture)
 	case "ITEM_useRecovery", "IuRc":

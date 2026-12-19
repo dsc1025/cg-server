@@ -58,7 +58,7 @@ func TestShovelWindow(t *testing.T) {
 		if result, out := use(100); result != handled || !strings.HasPrefix(out, "BZ ") || !p.entry.HasWindow(object, 370) {
 			t.Fatal(name, result, out)
 		}
-		r := router{handlers: map[string]handler{"shovel_window": s.receiveShovelWindow}}
+		r := gameplayRouter(s)
 		send := func(seq int32) string {
 			t.Helper()
 			line := strings.TrimSuffix(Numbers("xD", 40, 30, seq, object, 1), "\n") + "9 \n"

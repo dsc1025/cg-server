@@ -7,6 +7,49 @@ import (
 	"time"
 )
 
+func TestBattleOutputLifetime(t *testing.T) {
+	s, clients := visibilityServerWithBattles(t, 2)
+	h := pollDuel(t, s, 0)
+	live := pollDuel(t, s, 3)
+	old, _ := s.world.Battle(h)
+	active, _ := s.world.Battle(live)
+	for _, b := range []*game.BattleRuntime{old, active} {
+		b.BeginCommands(200)
+		b.Output.Append("normal")
+		b.Deferred.Append("deferred")
+		b.Transcript.Append("report")
+	}
+	old.AbortPending = true
+	tick := game.Tick{Game: time.Unix(200, 0), Draining: true}
+	if err := s.tickBattles(tick); err != nil || string(old.Output) != "normal" {
+		t.Fatal("drain", err)
+	}
+	s.sendSelection(s.links[9], old.Output)
+	tick.Draining = false
+	if err := s.tickBattles(tick); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.world.Battle(h); ok || old.Output != nil || old.Deferred != nil || old.Transcript != nil {
+		t.Fatal("released output")
+	}
+	if string(active.Output) != "normal" || string(active.Deferred) != "deferred" || string(active.Transcript) != "report" {
+		t.Fatal("active output")
+	}
+	next, ok := s.world.AcquireBattle(201, s.itemRoll)
+	if !ok || next == h || next.Number() != h.Number() {
+		t.Fatal("reuse")
+	}
+	fresh, _ := s.world.Battle(next)
+	if fresh.Output != nil || fresh.Deferred != nil || fresh.Transcript != nil {
+		t.Fatal("stale output")
+	}
+	fresh.Output.Append("new")
+	buf := make([]byte, len("normal"))
+	if _, err := io.ReadFull(clients[9], buf); err != nil || string(buf) != "normal" {
+		t.Fatal(string(buf), err)
+	}
+}
+
 func TestBattleWatchSlots(t *testing.T) {
 	s, _ := visibilityServerWithBattles(t, 3)
 	s.itemRoll = func(lo, hi int) int { return lo }

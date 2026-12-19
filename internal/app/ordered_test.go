@@ -5,6 +5,7 @@ import (
 	"errors"
 	"github.com/dsc1025/cg-server/internal/character"
 	"github.com/dsc1025/cg-server/internal/storage"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -28,6 +29,38 @@ func testOrdered(t *testing.T, n int) *ordered {
 	t.Cleanup(func() { q.pool.Stop(); <-q.pool.Done() })
 	return q
 }
+func TestOrderedRoundBudget(t *testing.T) {
+	for _, count := range []int{99, 100, 101} {
+		t.Run(strconv.Itoa(count), func(t *testing.T) {
+			q := testOrdered(t, count)
+			for i := 0; i < count; i++ {
+				q.submit(orderedJob{kind: jobSAVE, key: character.Key{Account: character.AccountID(strconv.Itoa(i))}, work: func(context.Context) error {
+					if i%2 == 0 {
+						return errors.New("temporary")
+					}
+					return nil
+				}})
+			}
+			q.pool.Stop()
+			<-q.pool.Done()
+			if n := q.collectRound(true); n != min(100, count) {
+				t.Fatal(n)
+			}
+			if n := q.collectRound(true); n != max(0, count-100) {
+				t.Fatal(n)
+			}
+			if len(q.pending) != (count+1)/2 {
+				t.Fatal(len(q.pending))
+			}
+			for _, p := range q.pending {
+				if p.phase != waiting {
+					t.Fatal(p.phase)
+				}
+			}
+		})
+	}
+}
+
 func TestOrdered(t *testing.T) {
 	q := testOrdered(t, 5)
 	a, b := character.Key{Account: "a"}, character.Key{Account: "b"}
@@ -66,6 +99,33 @@ func TestOrdered(t *testing.T) {
 		}
 	}
 }
+func TestDrainRetriesDisconnectedSelection(t *testing.T) {
+	q := testOrdered(t, 2)
+	key := character.Key{Account: "a"}
+	attempts := 0
+	applied := false
+	q.submit(orderedJob{kind: jobSELECT, key: key, work: func(context.Context) error { return nil },
+		stale: func() bool { return true }, done: func(error) { applied = true },
+		unlock: func(context.Context) error {
+			attempts++
+			if attempts < 5 {
+				return errors.New("temporary")
+			}
+			return nil
+		}})
+	next := 0
+	q.submit(orderedJob{kind: jobDELETE, key: key, work: func(context.Context) error { next = attempts; return nil }})
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	p := persistence{queue: q}
+	if err := p.drain(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if applied || attempts != 5 || next != 5 || len(q.pending) != 0 {
+		t.Fatal(applied, attempts, next, len(q.pending))
+	}
+}
+
 func TestStaleBarrier(t *testing.T) {
 	q := testOrdered(t, 2)
 	a := character.Key{Account: "a"}

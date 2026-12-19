@@ -10,10 +10,10 @@ func (b *Bundle) snapshotPets(l *character.Login, eat [5]int32) error {
 	seen := make(map[*character.Pet]bool)
 	current := make(map[slot]*character.Pet)
 	var order []slot
-	for group, pets := range []map[int]*character.Pet{l.Pets, l.BankPets} {
+	for group, pets := range []map[int]*character.Pet{l.Pets, l.BankPets, l.HousePets} {
 		for _, pos := range slices.Sorted(maps.Keys(pets)) {
 			pet := pets[pos]
-			if pos < 0 || group == 0 && pos >= len(eat) || pet == nil || seen[pet] {
+			if pos < 0 || group != 1 && pos >= len(eat) || pet == nil || seen[pet] {
 				return ErrConflict
 			}
 			key := slot{group, pos}
@@ -73,9 +73,11 @@ func (b *Bundle) snapshotPets(l *character.Login, eat [5]int32) error {
 		}
 		original[key] = true
 		switch key.pool {
-		case 2:
-			rows = append(rows, row)
-		case 0, 1:
+		case 0, 1, 2:
+			if key.pool == 2 && l.HousePets == nil {
+				rows = append(rows, row)
+				continue
+			}
 			if current[key] != nil {
 				write(key, row)
 			}

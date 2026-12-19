@@ -18,7 +18,7 @@ func TestTitleVisibility(t *testing.T) {
 	a.IndexOfEqTitle = -1
 	s.cfg.data.Growth.Titles = map[int32]string{91: "traveler"}
 	l.SetTitleSlot(47, character.Title{ID: 91, Maker: 7, Text: "traveler"})
-	r := router{handlers: map[string]handler{"own_title": s.receiveTitle, "title": s.receiveTitle, "position": s.receivePosition}}
+	r := gameplayRouter(s)
 	send := func(line string) string {
 		t.Helper()
 		status, reply := r.route(p.entry, p.owner, []byte(line), time.Unix(100, 0))

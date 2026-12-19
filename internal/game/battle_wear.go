@@ -6,6 +6,47 @@ import (
 	"github.com/dsc1025/cg-server/internal/character"
 )
 
+type WearRules struct {
+	configured     bool
+	chance, change [4]int32
+}
+
+func (r *WearRules) Values() (chance, change [4]int32) {
+	if r == nil || !r.configured {
+		return [4]int32{20000, 10000, 100, 1}, [4]int32{-1, -2, 10, 50}
+	}
+	return r.chance, r.change
+}
+
+func (r *WearRules) Configure(chances bool, values [4]int32) bool {
+	chance, change := r.Values()
+	if chances {
+		var total int32
+		for _, n := range values {
+			if n < 0 || n > 100000 {
+				return false
+			}
+			total += n
+		}
+		if total > 100000 {
+			return false
+		}
+		chance = values
+	} else {
+		if values[2] < 0 || values[2] > 100 || values[3] < 0 || values[3] > 100 {
+			return false
+		}
+		change = values
+		for i := 0; i < 2; i++ {
+			if change[i] > 0 {
+				change[i] = -change[i]
+			}
+		}
+	}
+	*r = WearRules{configured: true, chance: chance, change: change}
+	return true
+}
+
 func (b *BattleRuntime) wearItem(item *character.Item) (int, bool) {
 	if item == nil || !item.Enabled || item.Fields[4]&0x10 != 0 {
 		return 0, true
@@ -18,17 +59,21 @@ func (b *BattleRuntime) wearItem(item *character.Item) (int, bool) {
 	current := f[65]
 	f[71] = current
 	reason := 0
+	chance, change := b.notices.Wear.Values()
+	super := chance[3]
+	hard := super + chance[2]
+	normal := hard + chance[1]
 	switch {
-	case draw < 1:
+	case draw < super:
 		reason = 1
-		current -= max(1, damageInt(0.5*float64(current)))
-	case draw < 101:
+		current -= max(1, damageInt(float64(change[3])*0.01*float64(current)))
+	case draw < hard:
 		reason = 2
-		current -= max(1, damageInt(0.1*float64(f[13])))
-	case draw < 10101:
-		current -= 2
-	case draw < 30101:
-		current--
+		current -= max(1, damageInt(float64(change[2])*0.01*float64(f[13])))
+	case draw < normal:
+		current += change[1]
+	case draw < normal+chance[0]:
+		current += change[0]
 	}
 	f[65] = max(0, current)
 	return reason, true

@@ -93,6 +93,35 @@ func TestGuardianRounds(t *testing.T) {
 	}
 }
 
+func TestGuardianChargeItem(t *testing.T) {
+	for _, name := range []string{"ITEM_guildmon", "IuGM"} {
+		q, l := durabilityFixture(t)
+		a := &q.AtPosition(0).Actor
+		a.Commands[0] = resource.Command{Action: 9, Tech: 8, Target: 0}
+		l.State.WhichType = 1
+		item := &character.Item{Fields: [79]int32{9: 2, 63: 1}, Text: [13]string{7: name}}
+		l.Items[8] = item
+		q.guardians = &battleGuardians{}
+		chances := &q.guardians.entries[0][0].chances
+		*chances = [4]int32{-1, 0, -1, 0}
+		use := func() bool { return q.battleItemAction(0, ReadBattleRules(nil)) }
+		a.State = 1
+		if !use() || item.Fields[9] != 2 || len(q.Output) != 0 {
+			t.Fatal("inactive")
+		}
+		a.State = 3
+		consume := q.notices.EquipmentChange
+		q.notices.EquipmentChange = func(int, int, int) bool { return false }
+		if use() || chances[1] != 0 || len(q.Output) != 0 {
+			t.Fatal("charge without consumption")
+		}
+		q.notices.EquipmentChange = consume
+		if !use() || item.Fields[9] != 1 || chances[1] != 12800 || string(q.Output) != "ITM|e7|r0|" {
+			t.Fatal(name, item.Fields[9], chances, string(q.Output))
+		}
+	}
+}
+
 func TestGuardianDualAndFailure(t *testing.T) {
 	w, b, d, calls := guardianFixture(t, true)
 	if !b.ChargeGuardian(5) || !b.ChargeGuardian(10) {

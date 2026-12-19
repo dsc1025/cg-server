@@ -6,6 +6,14 @@ type EncounterArea struct {
 	Previous, Transition                  int32
 }
 
+func (d *Data) activeEncounter(e Encounter) bool {
+	if e[2] != 1 {
+		return e[2] != -1
+	}
+	m := d.FindMap(Location{1, uint32(e[3])})
+	return m != nil && m.DungeonID == e[0] && m.Sequence == e[1]
+}
+
 func (d *Data) EncounterAt(loc Location, x, y int) (int, bool) {
 	m := d.FindMap(loc)
 	if m == nil || x < 0 || y < 0 || x >= m.Width || y >= m.Height {
@@ -13,14 +21,14 @@ func (d *Data) EncounterAt(loc Location, x, y int) (int, bool) {
 	}
 	if m.Encounters != nil {
 		idx := int(m.Encounters[y*m.Width+x])
-		if idx >= len(d.Encounters) {
+		if idx >= len(d.Encounters) || !d.activeEncounter(d.Encounters[idx]) {
 			return -1, true
 		}
 		return idx, true
 	}
 	selected := -1
 	for i, e := range d.Encounters {
-		if int(e[2]) != loc.Group || uint32(e[3]) != loc.Floor {
+		if int(e[2]) != loc.Group || uint32(e[3]) != loc.Floor || !d.activeEncounter(e) {
 			continue
 		}
 		left, right := int(min(e[4], e[6])), int(max(e[4], e[6]))
@@ -60,7 +68,7 @@ func (a *EncounterArea) Update(d *Data, kind int32, loc Location, x, y int) bool
 }
 func (d *Data) EncounterIndex(id int32) int {
 	for i, e := range d.Encounters {
-		if e[0] == id {
+		if e[0] == id && d.activeEncounter(e) {
 			return i
 		}
 	}
@@ -97,7 +105,7 @@ func (d *Data) RollEncounter(index int, has func(int32) bool, r Random, position
 		return out, false
 	}
 	e := d.Encounters[index]
-	if e[10] < 1 || e[10] > 10 {
+	if !d.activeEncounter(e) || e[10] < 1 || e[10] > 10 {
 		return out, false
 	}
 	n := r(1, 100)

@@ -122,6 +122,9 @@ func (s *server) avoidEncounter(v *player, kind int, minimum, maximum int32) int
 }
 
 func (s *server) createEncounter(p *link, req game.EncounterRequest, now time.Time) (battleHandle, int) {
+	if req.Kind < 0 || req.Kind > 4 || req.Kind == 1 && (req.IDs == nil || len(req.IDs) > 16) {
+		return battleHandle{}, -1
+	}
 	h, code := s.prepareEncounter(p, now)
 	if code != 0 {
 		return battleHandle{}, code

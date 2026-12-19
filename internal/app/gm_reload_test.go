@@ -23,7 +23,7 @@ func checkGMReload(t *testing.T, cfg settings) {
 		Data: cfg.data, Config: cfg.primary, Identity: character.NewGenerator(1),
 		Roll: s.itemRoll, Shuffle: s.itemRoll, WalkInterval: cfg.setup.Numbers["walkinterval"],
 	}
-	s.registration.debug = map[string]bool{"alice": true}
+	s.registration.debug = []string{"alice"}
 	creation := character.Creation{Name: "旅人", Fields: [12]int32{1, 100002, 15, 15, 5, 5, 3, 2, 4, 0, 0, 6}}
 	bundle, err := s.prepareCreation("alice", creation, 123, s.itemRoll)
 	if err != nil {

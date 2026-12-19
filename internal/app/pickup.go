@@ -5,9 +5,14 @@ import (
 	"github.com/dsc1025/cg-server/internal/character"
 	"github.com/dsc1025/cg-server/internal/game"
 	"github.com/dsc1025/cg-server/internal/protocol"
+	"time"
 )
 
-func (s *server) pickup(p *link, v *player, direction, now int32) string {
+func (s *server) pickup(p *link, v *player, direction int32, at time.Time) string {
+	now := int32(at.Unix())
+	if s.world.HouseSaving(cell(p)) {
+		return ""
+	}
 	cells := []game.Cell{cell(p)}
 	if direction >= 0 {
 		if v.login.State.Dir != direction {
@@ -35,9 +40,9 @@ nextCell:
 				case pass == 0:
 					continue
 				case view.Item != nil && view.Item.Fields[4]&4 == 0:
-					out, result = s.pickItem(p, v, h, view.Item, now)
+					out, result = s.pickItem(p, v, h, view.Item, at)
 				case o.Fields[0] == 3:
-					out, result = s.pickGold(v, h, o.Fields[1])
+					out, result = s.pickGold(p, v, h, o.Fields[1])
 				case view.NPC != nil && view.NPC.WhichType == 41:
 					if n := s.world.NPC(h); n != nil {
 						s.pickBossBox(p, v, n, now)
@@ -57,7 +62,7 @@ nextCell:
 	return reply
 }
 
-func (s *server) pickGold(v *player, h game.Handle[game.Object], amount int32) (string, int) {
+func (s *server) pickGold(p *link, v *player, h game.Handle[game.Object], amount int32) (string, int) {
 	if !s.world.GroundActive(h) {
 		return "", -1
 	}
@@ -78,6 +83,7 @@ func (s *server) pickGold(v *player, h game.Handle[game.Object], amount int32) (
 		s.fieldPetNotice(h, false)
 	}
 	a.Gold += take
+	s.watchGround(p, v, 52)
 	return maskedNumbers("aPc", -0x78000000, a.Gold) + textPacket("Zd", fmt.Sprintf(s.cfg.messages[508], take)), 1
 }
 
@@ -193,7 +199,8 @@ func (s *server) showGroundItem(h game.Handle[game.Object], item *character.Item
 	}
 }
 
-func (s *server) pickItem(p *link, v *player, h game.Handle[game.Object], item *character.Item, now int32) (string, int) {
+func (s *server) pickItem(p *link, v *player, h game.Handle[game.Object], item *character.Item, at time.Time) (string, int) {
+	now := int32(at.Unix())
 	l := &v.login
 	show := item.Text[11] == "PickupShowWindow" || item.Text[11] == "PSWn"
 	if show && len(item.Text[3]) >= 2 && (item.Text[3] != l.State.CDKey || item.Fields[70] != l.State.Registration) {
@@ -202,7 +209,7 @@ func (s *server) pickItem(p *link, v *player, h game.Handle[game.Object], item *
 	}
 	if item.Text[11] == "ITEMBOX_prepickupfunc" || item.Text[11] == "IBpp" {
 		if item.Fields[3] != 27 {
-			return s.openBox(p, v, h, item, now, -1, -1)
+			return s.openBox(p, v, h, item, at, -1, -1)
 		}
 		return "", 1
 	}
@@ -215,7 +222,7 @@ func (s *server) pickItem(p *link, v *player, h game.Handle[game.Object], item *
 		return textPacket("Zd", s.cfg.messages[509]), -1
 	}
 	if item.Text[12] == "ITEMBOX_pickupfunc" || item.Text[12] == "IBpf" {
-		return s.openBox(p, v, h, item, now, -1, slot)
+		return s.openBox(p, v, h, item, at, -1, slot)
 	}
 	var out string
 	_, ok := s.world.PickAsset(v.presence, l, h, slot, func() bool {
@@ -251,5 +258,6 @@ func (s *server) pickItem(p *link, v *player, h game.Handle[game.Object], item *
 		return "", -1
 	}
 	s.nearbyPacket(p.recipient, nil, Numbers("uSB", int32(h.Number())))
+	s.watchGround(p, v, 52)
 	return out, 1
 }

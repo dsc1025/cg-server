@@ -35,6 +35,9 @@ func (d *Data) Exit(p Point) (Point, bool) {
 		return Point{}, false
 	}
 	v, ok := d.Warps[p]
+	if ok && v.Group == 1 && d.FindMap(v.Location) == nil {
+		return Point{}, false
+	}
 	return v, ok
 }
 func (a *Auxiliary) Matches(p Point, skill int32) ([]int, int) {
@@ -104,6 +107,21 @@ func (d *Data) loadAux(s Sources) error {
 			d.Warps[p] = point(4)
 		}
 	})
+	d.loadAreas()
+	rows(d.Raw("effectfile"), func(f []string) {
+		if len(f) < 9 || strings.HasPrefix(f[0], " ") {
+			return
+		}
+		e := Effect{Location: Location{int(decimal(f[0])), uint32(decimal(f[1]))}, Mask: uint32(decimal(f[2])), Enabled: decimal(f[3]) != 0}
+		for i := range e.Schedule {
+			e.Schedule[i] = clip(f[i+4], 255)
+		}
+		d.Effects = append(d.Effects, e)
+	})
+	return d.houses(s, clip(d.Messages[2100], 63))
+}
+
+func (d *Data) loadAreas() {
 	for _, key := range []string{"techareafile", "tech_areafile"} {
 		var a Area
 		fill(a.Fields[:], -1)
@@ -117,17 +135,6 @@ func (d *Data) loadAux(s Sources) error {
 			fill(a.Fields[:], -1)
 		})
 	}
-	rows(d.Raw("effectfile"), func(f []string) {
-		if len(f) < 9 || strings.HasPrefix(f[0], " ") {
-			return
-		}
-		e := Effect{Location: Location{int(decimal(f[0])), uint32(decimal(f[1]))}, Mask: uint32(decimal(f[2])), Enabled: decimal(f[3]) != 0}
-		for i := range e.Schedule {
-			e.Schedule[i] = clip(f[i+4], 255)
-		}
-		d.Effects = append(d.Effects, e)
-	})
-	return d.houses(s, clip(d.Messages[2100], 63))
 }
 func (d *Data) houses(s Sources, name string) error {
 	required := 10

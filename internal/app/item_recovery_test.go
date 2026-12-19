@@ -3,7 +3,6 @@ package app
 import (
 	"github.com/dsc1025/cg-server/internal/character"
 	"github.com/dsc1025/cg-server/internal/game"
-	"github.com/dsc1025/cg-server/internal/protocol"
 	"strings"
 	"testing"
 	"time"
@@ -34,15 +33,14 @@ func TestGroundPetRecovery(t *testing.T) {
 		if status, list := use(100); status != handled || list != textPacket("LY", "pet|1|") {
 			t.Fatal(status, list)
 		}
-		status, reply := s.receiveItemTargets(request{entry: p.entry, fields: []string{"mjCv", protocol.Number(1)}})
+		status, reply := s.route.route(p.entry, p.owner, []byte(Numbers("mjCv", 1)), time.Unix(100, 0))
 		if status != handled || string(reply) != textPacket("nFV", "pet|1|0|5|20|0|0|") {
 			t.Fatal(status, string(reply))
 		}
 	}
 	confirm := func(now int64, index int32) string {
 		t.Helper()
-		status, out := s.receiveItem(request{entry: p.entry, now: time.Unix(now, 0),
-			fields: []string{"iVfo", protocol.Number(40), protocol.Number(30), protocol.Number(8), protocol.Number(index)}})
+		status, out := s.route.route(p.entry, p.owner, []byte(Numbers("iVfo", 40, 30, 8, index)), time.Unix(now, 0))
 		if status != handled {
 			t.Fatal(status)
 		}

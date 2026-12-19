@@ -6,8 +6,9 @@ import (
 )
 
 func (s *server) tickShips(t game.Tick) error {
+	now := int64(int32(t.GameTime().Unix()))
 	for _, ship := range s.ships {
-		ship.Advance(t.Game.Unix())
+		ship.Advance(now)
 	}
 	return nil
 }

@@ -189,13 +189,7 @@ func (s *server) bankTransfer(p *link, v *player, view inventoryView, op byte, a
 			if v.walk.riding && defaultPet == slot {
 				return false
 			}
-			if old != nil {
-				old.Fields[46] = storage.EatRemaining(deadlines[slot], uint32(view.now))
-			}
-			deadlines[slot] = 0
-			if pet := l.Pets[slot]; pet != nil {
-				deadlines[slot] = storage.EatDeadline(pet.Fields[46], uint32(view.now))
-			}
+			deadlines[slot] = bankPetDeadline(old, l.Pets[slot], deadlines[slot], uint32(view.now))
 		}
 		if (len(changes.Items) != 0 || len(changes.Pets) != 0) && l.Recalculate(s.cfg.data, s.cfg.primary) != nil {
 			return false
@@ -250,20 +244,35 @@ func (s *server) bankTransfer(p *link, v *player, view inventoryView, op byte, a
 		if old == v.login.Pets[i] {
 			continue
 		}
-		h := v.presence.FieldPets[i]
-		if h != (game.Handle[game.Object]{}) {
-			s.fieldPetNotice(h, true)
-			s.world.Objects.Remove(h)
-			v.presence.FieldPets[i] = game.Handle[game.Object]{}
-		}
-		if v.displaySlot == i {
-			v.displaySlot = -1
-			if record, err := s.playerRecord(v); err == nil {
-				notice := textPacket("nsY", record)
-				s.nearbyPacket(p.recipient, p, notice)
-				out += notice
-			}
-		}
+		out += s.clearPetDisplay(p, v, i)
 	}
 	return handled, []byte(out)
+}
+
+func bankPetDeadline(old, next *character.Pet, deadline int32, now uint32) int32 {
+	if old != nil {
+		old.Fields[46] = storage.EatRemaining(deadline, now)
+	}
+	if next != nil {
+		return storage.EatDeadline(next.Fields[46], now)
+	}
+	return 0
+}
+
+func (s *server) clearPetDisplay(p *link, v *player, i int) string {
+	h := v.presence.FieldPets[i]
+	if h != (game.Handle[game.Object]{}) {
+		s.fieldPetNotice(h, true)
+		s.world.Objects.Remove(h)
+		v.presence.FieldPets[i] = game.Handle[game.Object]{}
+	}
+	if v.displaySlot == i {
+		v.displaySlot = -1
+		if record, err := s.playerRecord(v); err == nil {
+			notice := textPacket("nsY", record)
+			s.nearbyPacket(p.recipient, p, notice)
+			return notice
+		}
+	}
+	return ""
 }

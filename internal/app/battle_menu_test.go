@@ -17,7 +17,7 @@ func battleMenuFixture(t *testing.T) (*server, func(string) string) {
 	s.itemRoll = func(lo, hi int) int { return lo }
 	p := s.links[0]
 	s.observer(p).login.State.Dir = 2
-	r := router{handlers: map[string]handler{"watch_start": s.receiveBattleMenu, "watch_window": s.receiveBattleMenu}}
+	r := gameplayRouter(s)
 	return s, func(line string) string {
 		t.Helper()
 		status, out := r.route(p.entry, p.owner, []byte(line), time.Unix(200, 0))

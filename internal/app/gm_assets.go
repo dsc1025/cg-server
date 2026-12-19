@@ -63,6 +63,24 @@ func (c *gmCall) addItem() string {
 	if !ok {
 		return c.fail(invalid)
 	}
+	out, granted := c.grantItems(id, qty, full, 0)
+	if c.result != "ok" {
+		return out
+	}
+	c.target += fmt.Sprintf(" item=%d granted=%d/%d", id, granted, qty)
+	if granted == 0 {
+		c.result = "item not granted"
+	} else if granted < qty {
+		c.result = "partial item grant"
+	}
+	label := "items"
+	if full {
+		label = "full stacks"
+	}
+	return out + textPacket("Zd", fmt.Sprintf("Granted %d of %d %s (ID %d).", granted, qty, label, id))
+}
+
+func (c *gmCall) grantItems(id int32, qty int, full bool, material int32) (string, int) {
 	s, v := c.s, c.v
 	granted := 0
 	var notice string
@@ -70,14 +88,37 @@ func (c *gmCall) addItem() string {
 		view := inventoryView{s.cfg, l, int32(c.q.now.Unix())}
 		var packets strings.Builder
 		available := s.world.FreeItemSlots()
-		for granted < min(available, qty) {
+		random := c.name == "addranditem"
+		var pending []int32
+		for attempt := 0; attempt < qty && granted < available; attempt++ {
 			slot := freeInventory(l, v.inventoryPage)
 			if slot < 0 {
 				break
 			}
+			if random {
+				catalog := s.cfg.data.Items
+				if catalog == nil || len(catalog.Templates) == 0 || s.itemRoll == nil {
+					break
+				}
+				n := s.itemRoll(0, len(catalog.Templates)-1)
+				if n < 0 || n >= len(catalog.Templates) {
+					break
+				}
+				var ok bool
+				id, ok = s.world.SampleItemID(n, pending)
+				if !ok {
+					continue
+				}
+			}
 			item := character.NewItem(id, view.now, s.cfg.data, s.cfg.primary, s.itemRoll)
 			if item == nil {
+				if random {
+					continue
+				}
 				break
+			}
+			if material > 0 {
+				item.Fields[63], item.Fields[9] = 1, material
 			}
 			name := item.Text[0]
 			if item.Fields[63] == 1 {
@@ -95,8 +136,15 @@ func (c *gmCall) addItem() string {
 				item.Fields[9] = item.Fields[10]
 			}
 			l.Items[slot] = item
+			if random {
+				pending = append(pending, item.Fields[0])
+			}
 			packets.WriteString(textPacket("Zd", msg))
-			packets.WriteString(view.slots(v.inventoryPage, slot))
+			if (slot-8)/20 == v.inventoryPage {
+				packets.WriteString(view.slots(v.inventoryPage, slot))
+			} else {
+				item.StartTimer(s.cfg.data.Crafting, view.now)
+			}
 			granted++
 		}
 		if granted != 0 {
@@ -117,22 +165,12 @@ func (c *gmCall) addItem() string {
 		return packets.String(), true
 	})
 	if c.result != "ok" {
-		return out
+		return out, 0
 	}
 	if notice != "" {
 		s.nearbyPacket(c.p.recipient, c.p, notice)
 	}
-	c.target += fmt.Sprintf(" item=%d granted=%d/%d", id, granted, qty)
-	if granted == 0 {
-		c.result = "item not granted"
-	} else if granted < qty {
-		c.result = "partial item grant"
-	}
-	label := "items"
-	if full {
-		label = "full stacks"
-	}
-	return out + textPacket("Zd", fmt.Sprintf("Granted %d of %d %s (ID %d).", granted, qty, label, id))
+	return out, granted
 }
 
 func (c *gmCall) createPet(index int, level int32) (int, string) {

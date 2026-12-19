@@ -241,6 +241,8 @@ func (r *eventRun) action(line string) bool {
 		seconds, rest, ok := eventNumber(text)
 		r.n.Origins[line[11]-'a'] = uint32(r.now.Unix()) - uint32(seconds)
 		return ok && rest == "" || text == "" || text == "+" || text == "-"
+	case strings.HasPrefix(line, "sethouselimit"):
+		return r.world.SetHouseLimit(a, r.now.Unix(), line[13:])
 	case strings.HasPrefix(line, "setvisitor"):
 		value, ok := eventInt(line[10:])
 		if !ok {

@@ -47,8 +47,12 @@ func TestIncenseActivation(t *testing.T) {
 		if tc.inverse {
 			item.Fields[45] = 8
 		}
-		draws := 0
+		draws, walkDraws := 0, 0
 		s.itemRoll = func(lo, hi int) int {
+			if lo == 0 && hi == 9999 {
+				walkDraws++
+				return 9999
+			}
 			if lo != 0 || hi != 20 {
 				t.Fatal(lo, hi)
 			}
@@ -79,6 +83,9 @@ func TestIncenseActivation(t *testing.T) {
 		}
 		if !s.stepPlayer(s.links[0], v, 2) || v.area.Override8A4 != 0 || v.area.Override89C != 0 || v.area.Override8A0 != 0 || v.area.Values != [2]int32{12, 18} {
 			t.Fatal(tc, "expire", v.area)
+		}
+		if draws != 2 || walkDraws != 1 || v.walk.battle {
+			t.Fatal(tc, draws, walkDraws)
 		}
 	}
 }

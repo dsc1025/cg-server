@@ -3,6 +3,7 @@ package app
 import (
 	"github.com/dsc1025/cg-server/internal/config"
 	"github.com/dsc1025/cg-server/internal/protocol"
+	"github.com/dsc1025/cg-server/internal/storage"
 	"io"
 	"strings"
 	"testing"
@@ -42,6 +43,7 @@ func TestChatDelivery(t *testing.T) {
 			v := s.observer(p)
 			a := &v.login.State
 			a.Gold = 1
+			s.guilds = storage.GuildRegistry{1: {ID: 1}}
 			for i := 0; i < 10; i++ {
 				q := s.links[i]
 				m := s.observer(q)
@@ -53,6 +55,8 @@ func TestChatDelivery(t *testing.T) {
 				if i == 0 || i == 9 {
 					b.Level = 14
 					b.GuildID = 1
+					b.Sequence, b.TitleID = int32(i+1), 0
+					s.guilds[1].Members = append(s.guilds[1].Members, storage.GuildMember{Key: m.lock.Key, Sequence: b.Sequence})
 				}
 				if i == 0 || i == 1 {
 					b.JobAncestry = 10
@@ -100,7 +104,7 @@ func TestChatDelivery(t *testing.T) {
 			case "disabled":
 				s.cfg.primary = config.Primary{"usechannel": "0"}
 			}
-			r := router{handlers: map[string]handler{"chat": s.receiveChat}}
+			r := gameplayRouter(s)
 			wire := "uSr " + protocol.Number(a.X) + " " + protocol.Number(a.Y) + " " + protocol.Escape("P|"+prepared(tc.text, 254)) + " 4 3 1 \n"
 			status, reply := r.route(p.entry, p.owner, []byte(wire), time.Unix(100, 0))
 			if status != handled || string(reply) != tc.expected {

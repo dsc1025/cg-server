@@ -84,7 +84,10 @@ func (l *Login) SetTitleSlot(slot int, title Title) {
 	l.State.Titles[slot], l.State.TitleMakerIDs[slot] = title.ID, title.Maker
 }
 
-func (l *Login) addTitle(names map[int32]string, id int32) bool {
+func (l *Login) AddTitle(names map[int32]string, id int32) bool {
+	if _, ok := names[id]; !ok || id < 0 {
+		return false
+	}
 	empty, highest := -1, int32(-1)
 	for i, t := range l.Titles {
 		if t.ID == id {
@@ -104,7 +107,21 @@ func (l *Login) addTitle(names map[int32]string, id int32) bool {
 		return false
 	}
 	l.SetTitleSlot(empty, Title{ID: id, Maker: highest + 1, Text: names[id]})
-	return id != 0
+	return true
+}
+
+func (l *Login) RemoveTitle(id int32) bool {
+	lost := false
+	for i, t := range l.Titles {
+		if t.ID == id && id >= 0 {
+			l.SetTitleSlot(i, Title{ID: -1, Maker: -1})
+			if l.State.IndexOfEqTitle == int32(i) {
+				l.State.IndexOfEqTitle = -1
+			}
+			lost = true
+		}
+	}
+	return lost
 }
 
 func (l *Login) UpdateTitles(g *resource.Growth, event int) (added, removed int, ok bool) {
@@ -143,22 +160,12 @@ func (l *Login) UpdateTitles(g *resource.Growth, event int) (added, removed int,
 			continue
 		}
 		if matches[id] {
-			if l.addTitle(g.Titles, id) {
+			if l.AddTitle(g.Titles, id) && id != 0 {
 				added++
 			}
 			continue
 		}
-		lost := false
-		for i, t := range l.Titles {
-			if t.ID == id {
-				l.SetTitleSlot(i, Title{ID: -1, Maker: -1})
-				if l.State.IndexOfEqTitle == int32(i) {
-					l.State.IndexOfEqTitle = -1
-				}
-				lost = true
-			}
-		}
-		if lost {
+		if l.RemoveTitle(id) {
 			removed++
 		}
 	}

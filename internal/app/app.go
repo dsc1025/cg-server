@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"syscall"
 
 	"time"
 
@@ -73,7 +74,7 @@ func serve(cfg settings, stdout io.Writer) error {
 	cfg.events = eventLog{log.New(stdout, "", log.LstdFlags)}
 	cfg.events.print("[启动] 配置 %q，系统消息 %d 条，耗时 %s", cfg.setup.Path, len(cfg.messages), elapsed(cfg.started))
 	err := withLifetime(func(l *lifetime) error {
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		l.own(func() (bool, error) { stop(); return true, nil })
 		if err := ctx.Err(); err != nil {
 			return err

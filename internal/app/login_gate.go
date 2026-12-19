@@ -23,13 +23,18 @@ func (s *server) receiveLoginGate(q request) (outcome, []byte) {
 	if v == nil || p.entry != q.entry {
 		return handled, nil
 	}
+	status, out, _ := s.performLoginGate(q, p, v)
+	return status, out
+}
+
+func (s *server) performLoginGate(q request, p *link, v *player) (outcome, []byte, bool) {
 	g := s.loginGate
 	l := &v.login
 	a := &l.State
 	if a.GuildID != -1 && g.dailyUpdated == nil {
-		return failed, nil
+		return failed, nil, false
 	}
-	reply := func(ok, selected bool) (outcome, []byte) {
+	reply := func(ok, selected bool) (outcome, []byte, bool) {
 		id := int32(617)
 		if selected {
 			id = 616
@@ -38,7 +43,7 @@ func (s *server) receiveLoginGate(q request) (outcome, []byte) {
 		if !ok {
 			status = failed
 		}
-		return status, []byte(s.mailNotice(id, ""))
+		return status, []byte(s.mailNotice(id, "")), selected
 	}
 	inBattle := v.battle != (battleHandle{})
 	if g.daily == nil || s.cfg.data.Travel.Points == nil || inBattle && g.battleExit == nil {
@@ -46,7 +51,7 @@ func (s *server) receiveLoginGate(q request) (outcome, []byte) {
 	}
 	if inBattle {
 		if !g.battleExit(q.entry.ID, v, true) {
-			return failed, nil
+			return failed, nil, false
 		}
 		v.battleReturn = 0
 	}

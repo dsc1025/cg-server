@@ -18,10 +18,7 @@ func TestProfilePrivacy(t *testing.T) {
 	d.Profile = resource.Categories{Version: 3, Entries: []resource.Category{{ID: 1, Value: 5, Text: "地域"}, {ID: 2, Value: 6, Text: "喜 好"}}}
 	d.About = resource.Categories{Version: 4, Entries: []resource.Category{{ID: 3, Value: 7, Text: "介绍"}}}
 	d.Skills = &resource.Skills{JobIndex: map[int32]int{0: 0}, Jobs: []resource.Job{{Names: [2]string{"旅行 者"}}}}
-	r := router{handlers: map[string]handler{}}
-	for _, op := range []string{"HoW", "TLKH", "wD", "lz", "Ot"} {
-		r.handlers[candidates(op)[0]] = s.receiveProfile
-	}
+	r := gameplayRouter(s)
 	send := func(slot int, line string) string {
 		t.Helper()
 		p := s.links[slot]

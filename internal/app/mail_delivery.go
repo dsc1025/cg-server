@@ -6,14 +6,17 @@ import (
 	"github.com/dsc1025/cg-server/internal/protocol"
 	"github.com/dsc1025/cg-server/internal/record"
 	"github.com/dsc1025/cg-server/internal/session"
+	"github.com/dsc1025/cg-server/internal/storage"
 	"strconv"
 	"strings"
 )
 
 type pendingMail struct {
-	sender  character.Key
-	payload string
-	flags   int32
+	sender                character.Key
+	payload               string
+	flags                 int32
+	guild                 *storage.Guild
+	fromSeq, toSeq, title int32
 }
 
 func (s *server) queueMail(to character.Key, m pendingMail) bool {
@@ -39,6 +42,19 @@ func systemMail(text string) string {
 }
 
 func (s *server) deliverMail(p *link, v *player, m pendingMail) bool {
+	if m.guild != nil {
+		if s.validGuildMail(v, m) {
+			s.sendSelection(p, []byte(mailPacket("Rll", m.fromSeq, m.payload, m.flags)))
+			return !p.entry.Closing
+		}
+		notice := s.mailNotice(1445, v.login.State.Name)
+		if peer, t := s.onlineCharacter(m.sender); t != nil {
+			s.sendSelection(peer, []byte(notice))
+		} else if notice != "" {
+			s.queueMail(m.sender, pendingMail{payload: notice})
+		}
+		return true
+	}
 	if m.sender.Account == "" {
 		if m.payload != "" {
 			s.sendSelection(p, []byte(m.payload))
@@ -113,27 +129,37 @@ func (s *server) receiveMailMessage(id session.ID, f []string) bool {
 			}
 			from.Account = character.AccountID(account)
 		}
-		_, sender := s.onlineCharacter(from)
-		if sender == nil || sender.login.State.GuildID <= 0 {
-			return false
-		}
-		a := &sender.login.State
-		packet := mailPacket("Rll", a.Sequence, payload, flags&255)
 		if to.Account != "GrpMsg" {
 			p, t := s.onlineCharacter(to)
-			if t == nil || t.login.State.GuildID != a.GuildID {
+			if t == nil {
 				return false
 			}
-			s.sendSelection(p, []byte(packet))
+			g, m := s.membership(t)
+			if m == nil {
+				return false
+			}
+			sender := guildIdentity(g, from)
+			if sender == nil || sender.Title < 0 || sender.Title >= 32 {
+				return false
+			}
+			s.sendSelection(p, []byte(mailPacket("Rll", sender.Sequence, payload, flags&255)))
 			return !p.entry.Closing
 		}
-		if int32(guild) != a.GuildID {
+		g := s.guilds[int32(guild)]
+		sender := guildIdentity(g, from)
+		if sender == nil || sender.Title < 0 || sender.Title >= 32 || to.Registration < 0 || to.Registration >= 32 {
 			return false
 		}
-		for _, slot := range s.slots {
-			p := s.links[slot]
-			t := s.observer(p)
-			if t != nil && t.login.State.GuildID == a.GuildID && (to.Registration == -1 || t.login.State.TitleID == to.Registration) {
+		packet := mailPacket("Rll", sender.Sequence, payload, flags&255)
+		for _, member := range g.Members {
+			if member.Title != to.Registration {
+				continue
+			}
+			p, t := s.onlineCharacter(member.Key)
+			if t == nil {
+				continue
+			}
+			if current, m := s.membership(t); current == g && m != nil {
 				s.sendSelection(p, []byte(packet))
 			}
 		}

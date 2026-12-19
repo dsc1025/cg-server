@@ -127,7 +127,7 @@ func (d *Data) FindMap(loc Location) *Map {
 		return nil
 	}
 	m := d.Maps[loc]
-	if m != nil && loc.Group == 1 && !d.Dungeons.Contains(DungeonKey{m.DungeonID, m.Sequence}) {
+	if m != nil && loc.Group == 1 && (d.Dungeons == nil || !d.Dungeons.Contains(DungeonKey{m.DungeonID, m.Sequence})) {
 		return nil
 	}
 	return m

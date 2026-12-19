@@ -8,16 +8,18 @@ import (
 )
 
 type NPC struct {
-	Definition *resource.NPC
-	State      character.State
-	Object     Handle[Object]
-	Stock      []Handle[OwnedItem]
-	Origins    [2]uint32
-	Enabled    bool
-	Warp       [14]int32
-	Mine       *MineMaster
-	respawn    *npcRespawn
-	index      int
+	Definition    *resource.NPC
+	State         character.State
+	Object        Handle[Object]
+	Stock         []Handle[OwnedItem]
+	Origins       [2]uint32
+	Enabled       bool
+	Warp          [14]int32
+	Mine          *MineMaster
+	house         *houseSign
+	respawn       *npcRespawn
+	dungeonMarker *uint16
+	index         int
 }
 
 func (w *World) Product(n *NPC, slot int) *character.Item {
@@ -38,9 +40,10 @@ type npcSpawn struct {
 }
 
 type NPCFactory struct {
-	Messages map[int32]string
-	Config   config.Primary
-	Roll     resource.Random
+	HouseDirectory string
+	Messages       map[int32]string
+	Config         config.Primary
+	Roll           resource.Random
 }
 
 func (w *World) NPC(h Handle[Object]) *NPC {
@@ -59,6 +62,19 @@ func (w *World) NPC(h Handle[Object]) *NPC {
 	return n
 }
 
+func (w *World) VisitFloorNPCs(group, floor int32, visit func(*NPC) bool) {
+	for _, slot := range w.npcs.entries {
+		n := slot.value
+		if n != nil && n.State.MapID == group && n.State.Floor == floor && w.NPC(n.Object) == n && !visit(n) {
+			return
+		}
+	}
+}
+
+func (w *World) HasNPCDefinition(n *NPC) bool {
+	return n != nil && n.Definition != nil && uint(n.index) < uint(len(w.Objects.data.NPCs)) && uint(n.index) < uint(len(w.npcSpawns)) && w.npcSpawns[n.index].count > 0
+}
+
 func (w *World) ReleaseNPC(h Handle[Object]) bool {
 	n := w.NPC(h)
 	if n == nil {
@@ -69,6 +85,11 @@ func (w *World) ReleaseNPC(h Handle[Object]) bool {
 	slot := w.npcs.entries[number-w.npcs.base]
 	if !w.Objects.Remove(h) {
 		return false
+	}
+	if n.dungeonMarker != nil {
+		if p := w.markerCell(obj.Cell()); p != nil && *p == uint16(n.Definition.Fields[18]) {
+			*p = *n.dungeonMarker
+		}
 	}
 	for _, item := range n.Stock {
 		w.items.Release(item)
@@ -99,7 +120,22 @@ func (w *World) SpawnNPCs(at time.Time, phased bool, factory NPCFactory) int {
 		}
 		d, state := &defs[index], &w.npcSpawns[index]
 		kind := d.FixedKind()
-		if state.expired || kind == 0 || d.Fields[19] < 0 || state.count >= d.Fields[20] || now-state.last <= uint32(d.Fields[19])*1000 {
+		if state.expired || kind == 0 || d.Fields[19] < 0 || state.count >= d.Fields[20] {
+			continue
+		}
+		if state.count > 0 {
+			for _, entry := range w.npcs.entries {
+				n := entry.value
+				if n == nil || n.index != index {
+					continue
+				}
+				o, ok := w.Objects.Get(n.Object)
+				if !ok || w.NPC(n.Object) != n || o.Cell() != (Cell{n.State.MapID, n.State.Floor, n.State.X, n.State.Y}) {
+					return -1
+				}
+			}
+		}
+		if now-state.last <= uint32(d.Fields[19])*1000 {
 			continue
 		}
 		state.last = now
@@ -175,7 +211,7 @@ func (w *World) spawnNPC(index int, kind int32, now uint32, factory NPCFactory) 
 			event = 2
 		}
 	case 45:
-		sign = w.houseSign(d.Argument, now)
+		sign = w.houseSign(d.Argument, now, factory.HouseDirectory)
 		if sign == nil {
 			return false
 		}
@@ -194,6 +230,12 @@ func (w *World) spawnNPC(index int, kind int32, now uint32, factory NPCFactory) 
 	case 7:
 		n.Warp, n.Origins[0] = args, now
 		if f[18] >= 1000 && f[18] < 100000 {
+			if f[0] == 1 {
+				if p := w.markerCell(Cell{s.MapID, s.Floor, s.X, s.Y}); p != nil {
+					old := *p
+					n.dungeonMarker = &old
+				}
+			}
 			if !w.setNPCMarker(Cell{s.MapID, s.Floor, s.X, s.Y}, f[18]) {
 				w.ReleaseNPC(h)
 				return false

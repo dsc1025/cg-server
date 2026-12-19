@@ -37,7 +37,7 @@ func stallFixture(t *testing.T) (*server, *player, func(int, int32), func(int, i
 			t.Fatal("position")
 		}
 	}
-	r := router{handlers: map[string]handler{"stall_start": s.receiveStall, "stall_end": s.receiveStall, "stall_browse": s.receiveStall, "stall_purchase": s.receiveStall}}
+	r := gameplayRouter(s)
 	send := func(slot int, now int64, line string) string {
 		t.Helper()
 		p := s.links[slot]

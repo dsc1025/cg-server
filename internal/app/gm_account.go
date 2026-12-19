@@ -1,6 +1,38 @@
 package app
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
+
+func (c *gmCall) debuggerList() string {
+	name := strings.Trim(c.args, " ")
+	add := c.name == "adddebug"
+	if name == "" || len(name) > 23 || strings.Contains(name, " ") {
+		if add {
+			return c.fail("usage: [adddebug account]")
+		}
+		return c.fail("usage: [deldebug account|all]")
+	}
+	c.target = "debugger=" + name
+	r := &c.s.registration
+	switch {
+	case add:
+		if len(r.debug) >= 100 {
+			return c.fail("debugger list update failed")
+		}
+		r.debug = append(r.debug, name)
+	case name == "all":
+		r.debug = nil
+	default:
+		i := slices.Index(r.debug, name)
+		if i < 0 {
+			return c.fail("debugger list update failed")
+		}
+		r.debug = slices.Delete(r.debug, i, i+1)
+	}
+	return textPacket("Zd", "GM command completed.")
+}
 
 type gmAccountStore interface {
 	versionStore

@@ -60,6 +60,38 @@ func visibilityServerWithBattles(t *testing.T, capacity int) (*server, []net.Con
 	s.links[10].entry.Closing = true
 	return s, clients
 }
+
+type shortOutputConn struct{ net.Conn }
+
+func (c shortOutputConn) Write(b []byte) (int, error) { return c.Conn.Write(b[:min(2, len(b))]) }
+
+func TestFinalBatchShortWrite(t *testing.T) {
+	a, b := net.Pipe()
+	peer := network.Open(shortOutputConn{a})
+	defer func() { b.Close(); peer.Close(); peer.Wait() }()
+	b.SetDeadline(time.Now().Add(3 * time.Second))
+	s := &server{table: session.NewTable(6, "", 1)}
+	p := &link{entry: s.table.Attach("ip", 0, false), peer: peer, eof: true}
+	if !p.batch.Remove(7) || !p.batch.Motion("step") || !s.advance(p, time.Unix(1, 0)) {
+		t.Fatal("pending batch dropped")
+	}
+	if !s.advance(p, time.Unix(1, 0)) {
+		t.Fatal("closed during write")
+	}
+	want := textPacket("NI", "step") + Numbers("uSB", 7)
+	buf := make([]byte, len(want))
+	if _, err := io.ReadFull(b, buf); err != nil || string(buf) != want {
+		t.Fatal(string(buf), err)
+	}
+	deadline := time.Now().Add(time.Second)
+	for s.advance(p, time.Unix(1, 0)) {
+		if time.Now().After(deadline) {
+			t.Fatal("output did not drain")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 func TestWorldVisibility(t *testing.T) {
 	s, clients := visibilityServer(t)
 	p := s.links[0]
@@ -92,6 +124,9 @@ func TestWorldVisibility(t *testing.T) {
 	}
 	v := s.observer(p)
 	for _, x := range []int32{41, 40} {
+		if x == 41 {
+			s.links[3].batch.Motion("last")
+		}
 		before := p.recipient
 		if !s.world.Objects.Move(v.presence.Object, game.Cell{Floor: 1, X: x, Y: 30}) {
 			t.Fatal("move")
@@ -107,6 +142,9 @@ func TestWorldVisibility(t *testing.T) {
 		}
 		read(0, Numbers("uSB", int32(leave))+textPacket("nsY", record(enter)))
 		read(enter, textPacket("nsY", record(0)))
+		if x == 41 {
+			read(leave, textPacket("NI", "last"))
+		}
 		read(leave, Numbers("uSB", 0))
 	}
 	s.removePlayer(p.entry.ID, v)

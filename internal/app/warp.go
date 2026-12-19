@@ -69,7 +69,7 @@ func (s *server) transferPlayers(p *link, to resource.Point, now time.Time, part
 func (s *server) transferFromBattle(p *link, to resource.Point, now time.Time, party bool, commit func() bool, battle battleHandle) bool {
 	leader := s.observer(p)
 	c := game.Cell{Map: int32(to.Group), Floor: int32(to.Floor), X: int32(to.X), Y: int32(to.Y)}
-	if leader == nil || party && leader.walk.follower || point(c) != to || !s.contains(c) {
+	if leader == nil || party && leader.walk.follower || point(c) != to || !s.contains(c) || s.world.HouseSaving(c) {
 		return false
 	}
 	m := s.cfg.data.FindMap(to.Location)
@@ -110,6 +110,18 @@ func (s *server) transferFromBattle(p *link, to resource.Point, now time.Time, p
 		v := s.observer(q)
 		if v == nil || q.entry.ID != id || !v.walk.follower || q.recipient.Scene != p.recipient.Scene || !add(q, v) {
 			return false
+		}
+	}
+	if party && len(group) == 1 {
+		for current := leader; ; {
+			q, linked := s.followPeer(current.companion)
+			if linked == nil || members[q] {
+				break
+			}
+			if !add(q, linked) {
+				return false
+			}
+			current = linked
 		}
 	}
 	moved := 0

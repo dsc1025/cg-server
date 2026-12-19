@@ -39,6 +39,9 @@ func (s *server) expireInventory(p *link, v *player, now int32) {
 			out += s.dismount(p, v)
 		}
 		s.sendSelection(p, []byte(out))
+		if p.entry.Closing {
+			s.inventoryErr = fmt.Errorf("inventory expiry notification failed for session %d", p.entry.ID.Serial)
+		}
 	}
 }
 
@@ -126,12 +129,12 @@ func (s *server) receiveItem(q request) (outcome, []byte) {
 	}
 	switch handler {
 	case "ITEMBOX_useKey", "IBuK":
-		return s.useKey(p, v, view, slot)
+		return s.useKey(p, v, q.now, slot)
 	case "IuBA":
 		if s.itemEncounter == nil {
 			return failed, nil
 		}
-		s.bombAttack(p, v, item)
+		s.bombAttack(p, v, item, q.now)
 	case "ITEM_useMasterKey", "IuMK":
 		return s.masterKey(p, v, view, slot)
 	case "ITEM_useMap", "IuMp":
@@ -140,7 +143,7 @@ func (s *server) receiveItem(q request) (outcome, []byte) {
 		inverse := handler == "ITEM_useInverseTohelos" || handler == "IuIT" || handler == "ITEM_useCashInTohelos"
 		return s.useIncense(p, v, view, slot, inverse, handler == "ITEM_useCashTohelos" || handler == "ITEM_useCashInTohelos")
 	case "ITEM_useShovel", "IuSh":
-		return s.useShovel(p, v, slot, now)
+		return s.useShovel(p, v, slot, q.now)
 	case "ITEM_useWarp", "IuWr":
 		return s.useWarpItem(p, v, view, slot, q.now)
 	case "ChangeItem", "ChIt":

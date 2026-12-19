@@ -115,7 +115,7 @@ func (s *Store) FinishReview(ctx context.Context, r Review) (int32, error) {
 				r.Status = 2
 			}
 		}
-		return one(ctx, tx, "UPDATE tbl_guild_dissolution SET reviewStatus=? WHERE operationID=? AND globalID=? AND reviewStatus=0", r.Status, r.Operation, r.GlobalID)
+		return one(ctx, tx, "UPDATE tbl_guild_dissolution SET reviewStatus=? WHERE operationID=? AND globalID=? AND lastAccess=? AND reviewStatus=0", r.Status, r.Operation, r.GlobalID, r.LastAccess)
 	})
 	if e != nil {
 		return 0, e

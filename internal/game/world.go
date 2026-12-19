@@ -25,6 +25,7 @@ type OwnedItem struct {
 	Item  *character.Item
 }
 type World struct {
+	houseSaves                     map[int32]*HouseSave
 	GuildGuardians                 map[int32]*[3]GuildGuardian
 	battles                        *Slots[BattleRuntime]
 	battleCursor                   int
@@ -169,6 +170,14 @@ func (w *World) Leave(p *Presence) bool {
 }
 func (w *World) PresenceByKey(key character.Key) *Presence { return w.byKey[key] }
 
+func (w *World) EachPlayer(visit func(Actor)) {
+	for _, slot := range w.players.entries {
+		if slot.value != nil {
+			visit(*slot.value)
+		}
+	}
+}
+
 func (w *World) Player(h Handle[Actor]) (Actor, bool) {
 	a, ok := w.players.Lookup(h)
 	if !ok {
@@ -182,6 +191,36 @@ func (w *World) HasItemSpace() bool {
 
 func (w *World) FreeItemSlots() int {
 	return w.items.limit - len(w.items.entries) + len(w.items.free)
+}
+
+// SampleItemID includes grants awaiting publication by EditAssets in allocation order.
+func (w *World) SampleItemID(number int, pending []int32) (int32, bool) {
+	pool := w.items
+	if number < 0 || number >= pool.base+pool.limit {
+		return 0, false
+	}
+	i := number - pool.base
+	if i < 0 {
+		return 0, true
+	}
+	if i < len(pool.entries) {
+		if current := pool.entries[i].value; current != nil && current.Item != nil {
+			return current.Item.Fields[0], true
+		}
+	}
+	for j, id := range pending {
+		next := len(pool.entries) + j
+		if next >= pool.limit {
+			if next-pool.limit >= len(pool.free) {
+				break
+			}
+			next = pool.free[next-pool.limit]
+		}
+		if next == i {
+			return id, true
+		}
+	}
+	return 0, true
 }
 
 func (w *World) ArmorRepairFallback(itemType int32) bool {

@@ -196,6 +196,9 @@ func candidates(op string) []string {
 	return nil
 }
 func (r router) route(e *session.Entry, owner character.Key, line []byte, now time.Time) (outcome, []byte) {
+	return r.routeAt(e, owner, line, now, now)
+}
+func (r router) routeAt(e *session.Entry, owner character.Key, line []byte, wall, now time.Time) (outcome, []byte) {
 	if e == nil || e.Closing || e.Upstream || e.Phase() == session.Closed || e.Phase() == session.Saving {
 		return failed, nil
 	}
@@ -209,6 +212,9 @@ func (r router) route(e *session.Entry, owner character.Key, line []byte, now ti
 	}
 	if (op == "PGXE" || op == "WA" || op == "DE" || op == "UUN") && len(line) > len(op) && line[len(op)] == 0x17 {
 		return unmatched, nil
+	}
+	if op == "DE" || op == "PGXE" {
+		now = wall
 	}
 	req := request{string(line), f, e, now}
 	chain := candidates(op)

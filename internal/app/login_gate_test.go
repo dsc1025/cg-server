@@ -19,7 +19,7 @@ func TestLoginGateBindings(t *testing.T) {
 	a.GuildID = -1
 	s.cfg.messages = map[int32]string{616: "returned", 617: "denied"}
 	s.cfg.data.Travel.Points = resource.LoginPoints{-1: {{0, 2, 45, 34}}}
-	r := router{handlers: map[string]handler{"login_gate": s.receiveLoginGate}}
+	r := gameplayRouter(s)
 	now := time.Unix(200, 0)
 	h := pollDuel(t, s, 0)
 	for i := range 3 {

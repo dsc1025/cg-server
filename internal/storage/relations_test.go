@@ -13,6 +13,7 @@ import (
 )
 
 type script struct {
+	guildRows  []Rows
 	noChange   int
 	missUnlock bool
 	selection  map[string]Rows
@@ -71,6 +72,15 @@ func (c *testConn) QueryContext(_ context.Context, q string, args []driver.Named
 	s := c.p.script
 	if e := s.step(q); e != nil {
 		return nil, e
+	}
+	if len(s.guildRows) > 0 {
+		rows := s.guildRows[0]
+		s.guildRows = s.guildRows[1:]
+		width := 1
+		if len(rows) > 0 {
+			width = len(rows[0])
+		}
+		return &resultRows{make([]string, width), rows}, nil
 	}
 	if rows, ok := s.selection[q]; ok {
 		width := 1

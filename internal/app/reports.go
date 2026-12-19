@@ -8,7 +8,7 @@ import (
 
 type submitSave func(session.ID, character.Key) bool
 
-func reports(policy session.Policy, warning string, save submitSave) map[string]handler {
+func reports(policy *session.Policy, warning string, save submitSave) map[string]handler {
 	return map[string]handler{
 		"client_timing": func(q request) (outcome, []byte) {
 			m := &q.entry.Clock
@@ -18,11 +18,11 @@ func reports(policy session.Policy, warning string, save submitSave) map[string]
 			return handled, nil
 		},
 		"client_clock": func(q request) (outcome, []byte) {
-			q.entry.ClockReport(policy, uint32(q.now.Unix()))
+			q.entry.ClockReport(*policy, uint32(q.now.Unix()))
 			return handled, nil
 		},
 		"client_report": func(q request) (outcome, []byte) {
-			if q.entry.Report(policy, protocol.Integer(protocol.Field(q.fields, 1))) {
+			if q.entry.Report(*policy, protocol.Integer(protocol.Field(q.fields, 1))) {
 				b := []byte("Zd " + protocol.Escape(warning) + " \n")
 				if len(b) < 1024 {
 					return handled, b

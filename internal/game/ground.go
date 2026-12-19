@@ -41,8 +41,13 @@ func (w *World) GroundActive(h Handle[Object]) bool {
 	return m == g.floor && m.Sequence == g.sequence
 }
 
+func (w *World) FrozenGround(h Handle[Object]) bool {
+	o, ok := w.Objects.Get(h)
+	return ok && w.HouseSaving(o.Cell())
+}
+
 func (w *World) GroundPet(h Handle[Object]) *character.Pet {
-	if !w.GroundActive(h) {
+	if !w.GroundActive(h) || w.FrozenGround(h) {
 		return nil
 	}
 	g := w.ground[h]
@@ -68,6 +73,20 @@ func (w *World) EditGroundPet(p *Presence, l *character.Login, h Handle[Object],
 	return true
 }
 
+func (w *World) GroundItem(h Handle[Object]) *character.Item {
+	g := w.ground[h]
+	o, ok := w.Objects.Get(h)
+	if !ok || o.Fields[0] != 2 || !w.GroundActive(h) || len(g.presence.Items) != 1 || len(g.login.Items) != 1 {
+		return nil
+	}
+	id := g.presence.Items[0]
+	item, ok := w.items.Lookup(id)
+	if !ok || id.Number() != int(o.Fields[1]) || item.Owner != (Handle[Actor]{}) || item.Item != g.login.Items[0] || item.Item != w.Objects.Appearance(h).Item {
+		return nil
+	}
+	return item.Item
+}
+
 func (w *World) GroundObjects() []Handle[Object] {
 	return slices.SortedFunc(maps.Keys(w.ground), func(a, b Handle[Object]) int { return a.Number() - b.Number() })
 }
@@ -89,7 +108,7 @@ func (w *World) DropAsset(p *Presence, l *character.Login, c Cell, slot int, pet
 
 func (w *World) dropAsset(p *Presence, l *character.Login, c Cell, slot int, pet bool, now, eat int32, mail *PetMailRequest, edit func() bool) (Handle[Object], bool) {
 	var zero, h Handle[Object]
-	if p == nil || l == nil || slot < 0 || !w.Objects.contains(c) {
+	if p == nil || l == nil || slot < 0 || !w.Objects.contains(c) || w.HouseSaving(c) {
 		return zero, false
 	}
 	var view Appearance
@@ -174,7 +193,7 @@ func (w *World) dropAsset(p *Presence, l *character.Login, c Cell, slot int, pet
 func (w *World) PickAsset(p *Presence, l *character.Login, h Handle[Object], slot int, edit func() bool) (int32, bool) {
 	g := w.ground[h]
 	o, ok := w.Objects.Get(h)
-	if !ok || !w.GroundActive(h) || slot < 0 || p == nil || l == nil || o.Fields[2] != l.State.MapID || o.Fields[5] != l.State.Floor {
+	if !ok || !w.GroundActive(h) || w.HouseSaving(o.Cell()) || slot < 0 || p == nil || l == nil || o.Fields[2] != l.State.MapID || o.Fields[5] != l.State.Floor {
 		return 0, false
 	}
 	owners := []assetOwner{{presence: p, login: l}, {presence: &g.presence, login: &g.login, ground: true}}
@@ -212,7 +231,7 @@ func (w *World) PickAsset(p *Presence, l *character.Login, h Handle[Object], slo
 }
 
 func (w *World) PlaceBox(c Cell, item *character.Item, now int32) (Handle[Object], bool) {
-	if item == nil || !w.Objects.contains(c) {
+	if item == nil || !w.Objects.contains(c) || w.HouseSaving(c) {
 		return Handle[Object]{}, false
 	}
 	id, ok := w.items.Acquire(OwnedItem{Item: item})
@@ -236,7 +255,7 @@ func (w *World) PlaceBox(c Cell, item *character.Item, now int32) (Handle[Object
 
 func (w *World) OpenBox(h Handle[Object], box *character.Item, party map[*Presence]*character.Login, edit func() bool) bool {
 	g := w.ground[h]
-	if !w.GroundActive(h) || len(g.login.Items) != 1 || box == nil || g.login.Items[0] != box || w.Objects.Appearance(h).Item != box || len(party) < 1 || len(party) > 5 {
+	if !w.GroundActive(h) || w.FrozenGround(h) || len(g.login.Items) != 1 || box == nil || g.login.Items[0] != box || w.Objects.Appearance(h).Item != box || len(party) < 1 || len(party) > 5 {
 		return false
 	}
 	owners := []assetOwner{{presence: &g.presence, login: &g.login, ground: true}}
@@ -254,7 +273,7 @@ func (w *World) OpenBox(h Handle[Object], box *character.Item, party map[*Presen
 
 func (w *World) ReleaseGround(h Handle[Object]) bool {
 	g := w.ground[h]
-	if g == nil || !w.Objects.Remove(h) {
+	if g == nil || w.FrozenGround(h) || !w.Objects.Remove(h) {
 		return false
 	}
 	delete(w.ground, h)

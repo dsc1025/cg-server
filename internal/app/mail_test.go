@@ -13,7 +13,7 @@ import (
 func TestMailRoutes(t *testing.T) {
 	s, clients := visibilityServer(t)
 	s.cfg.messages = map[int32]string{1285: "sent %s", 1287: "group", 1296: "%s rejected %s", 1289: "cannot %s", 1318: "offline", 1322: "profile %s", 1448: "guild %s", 1449: "guild group"}
-	r := router{handlers: map[string]handler{"mail": s.receiveMail, "profile_mail": s.receiveProfileMail, "profile_contact_remove": s.receiveProfile}}
+	r := gameplayRouter(s)
 	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.Local)
 	p, q, b := s.links[0], s.links[1], s.links[2]
 	v, w, u := s.observer(p), s.observer(q), s.observer(b)
@@ -90,6 +90,8 @@ func TestMailRoutes(t *testing.T) {
 		t.Fatal("bounce")
 	}
 	v.login.State.GuildID, v.login.State.Sequence = 12, 6
+	v.login.State.TitleID = 0
+	s.guilds = storage.GuildRegistry{12: {ID: 12, Members: []storage.GuildMember{{Key: v.lock.Key, Sequence: 6}, {Key: w.lock.Key, Sequence: 9, Title: 2, Name: "b"}}}}
 	w.login.State.GuildID, w.login.State.Sequence, w.login.State.TitleID = 12, 9, 2
 	u.login.State.GuildID, u.login.State.Sequence, u.login.State.TitleID = 13, 9, 2
 	if mail("uId", 9) != textPacket("Zd", "guild b") || mail("uId", 1026) != textPacket("Zd", "guild group") {
@@ -97,6 +99,40 @@ func TestMailRoutes(t *testing.T) {
 	}
 	read(1, strings.Repeat("Rll 6 "+payload+" 7 \n", 2))
 	read(2, "")
+	s.cfg.messages[1445] = "stale %s"
+	g := s.guilds[12]
+	for _, scenario := range []string{"deliver", "title", "leave", "rejoin", "sender"} {
+		s.links[1] = nil
+		if mail("uId", 1026) != textPacket("Zd", "guild group") || len(s.mailbox[w.lock.Key]) != 1 {
+			t.Fatal(scenario)
+		}
+		s.links[1] = q
+		before := append([]storage.GuildMember(nil), g.Members...)
+		switch scenario {
+		case "title":
+			g.Members[1].Title = 3
+			w.login.State.TitleID = 3
+		case "leave":
+			g.Members = g.Members[:1]
+		case "rejoin":
+			g.Members[1].Sequence++
+			w.login.State.Sequence++
+		case "sender":
+			g.Members = g.Members[1:]
+		}
+		s.flushMail(q)
+		if len(s.mailbox[w.lock.Key]) != 0 {
+			t.Fatal(scenario)
+		}
+		if scenario == "deliver" {
+			read(1, "Rll 6 "+payload+" 7 \n")
+		} else {
+			read(1, "")
+			read(0, textPacket("Zd", "stale b"))
+		}
+		g.Members = before
+		w.login.State.TitleID, w.login.State.Sequence = 2, 9
+	}
 	s.world.RegisterProfile(v.presence)
 	s.world.RegisterProfile(w.presence)
 	gh := func(name string) string {

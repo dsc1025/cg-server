@@ -19,6 +19,7 @@ func partyMember(slot int, v *player) string {
 }
 
 func (s *server) partyFlag(p *link, v *player, value int) {
+	s.watchGround(p, v, 41)
 	a := &v.login.State
 	if a.OtherFlags&0x40 != 0 {
 		return
@@ -102,47 +103,54 @@ func (s *server) receiveParty(q request) (outcome, []byte) {
 		return handled, nil
 	}
 	s.verifyWalk(p, v, n(1), n(2))
-	var target *link
-	var leader *player
-	var msg int32
 	if window {
 		if n(4) != -1 || v.walk.battle || v.login.State.OtherFlags&0x40 != 0 {
 			return handled, nil
 		}
 		index, _ := strconv.Atoi(protocol.Unescape(protocol.Field(q.fields, 6)))
-		target, leader = s.selectParty(p, v, index)
-		msg = 785
-	} else {
-		switch n(3) {
-		case 0:
-			return handled, []byte(s.leaveParty(p, v))
-		case 1:
-		default:
-			return handled, nil
-		}
-		if p.entry.HasWindow(-1, 4) {
-			p.entry.CloseWindow()
-		}
-		if s.partyCandidates(p, v) {
-			msg = 500
-		}
-		refs := v.walk.candidates
-		if len(refs) > 1 {
-			var names strings.Builder
-			names.WriteString(s.cfg.messages[501])
-			for _, ref := range refs {
-				names.WriteString(s.saves.players[ref.id].login.State.Name + "\n")
-			}
-			if names.Len() > 1024 || !p.entry.OpenWindow(-1, 4, 2, 0) {
-				return failed, nil
-			}
-			return handled, []byte(strings.TrimSuffix(Numbers("BZ", 2, 2, 4, -1), "\n") + protocol.Escape(names.String()) + " \n")
-		}
-		if len(refs) == 1 {
-			target, leader = s.partyLeader(refs[0])
-			v.walk.candidates = nil
-		}
+		target, leader := s.selectParty(p, v, index)
+		return s.finishPartyRequest(p, v, target, leader, 785)
 	}
+	switch n(3) {
+	case 0:
+		return handled, []byte(s.leaveParty(p, v))
+	case 1:
+		return s.requestPartyJoin(p, v)
+	default:
+		return handled, nil
+	}
+}
+
+func (s *server) requestPartyJoin(p *link, v *player) (outcome, []byte) {
+	var target *link
+	var leader *player
+	var msg int32
+	if p.entry.HasWindow(-1, 4) {
+		p.entry.CloseWindow()
+	}
+	if s.partyCandidates(p, v) {
+		msg = 500
+	}
+	refs := v.walk.candidates
+	if len(refs) > 1 {
+		var names strings.Builder
+		names.WriteString(s.cfg.messages[501])
+		for _, ref := range refs {
+			names.WriteString(s.saves.players[ref.id].login.State.Name + "\n")
+		}
+		if names.Len() > 1024 || !p.entry.OpenWindow(-1, 4, 2, 0) {
+			return failed, nil
+		}
+		return handled, []byte(strings.TrimSuffix(Numbers("BZ", 2, 2, 4, -1), "\n") + protocol.Escape(names.String()) + " \n")
+	}
+	if len(refs) == 1 {
+		target, leader = s.partyLeader(refs[0])
+		v.walk.candidates = nil
+	}
+	return s.finishPartyRequest(p, v, target, leader, msg)
+}
+
+func (s *server) finishPartyRequest(p *link, v *player, target *link, leader *player, msg int32) (outcome, []byte) {
 	if packet, ok := s.joinParty(p, v, target, leader); ok {
 		return handled, []byte(packet)
 	}

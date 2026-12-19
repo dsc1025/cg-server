@@ -144,13 +144,20 @@ func (s *server) returnMail(m *petDelivery, pet *character.Pet, p *link, v *play
 	s.sendSelection(p, []byte(out))
 }
 
+func mailDelay(route int32) uint32 {
+	if uint32(route) >= 4 {
+		return 600
+	}
+	return [4]uint32{5, 30, 120, 240}[route]
+}
+
 func (s *server) stepMail(m *petDelivery, pet *character.Pet, at time.Time) {
 	f := &pet.Fields
 	now := int32(at.Unix())
 	elapsed := uint32(now - f[58])
 	switch f[56] {
 	case 2:
-		delay := [4]uint32{5, 30, 120, 240}[m.Route]
+		delay := mailDelay(m.Route)
 		deadline := uint32(f[58]) + delay
 		if uint32(now) <= deadline {
 			return
@@ -241,6 +248,10 @@ func (s *server) stepMail(m *petDelivery, pet *character.Pet, at time.Time) {
 			}
 		}
 	case 6:
+		if s.world.MailAttachment(m.object) != nil {
+			s.returnMail(m, pet, p, v, here, now)
+			return
+		}
 		if elapsed > 1800 {
 			s.centerMail(m, now)
 		} else if v != nil && distance >= 12 {
@@ -262,20 +273,39 @@ func (s *server) stepMail(m *petDelivery, pet *character.Pet, at time.Time) {
 	}
 }
 
+func (m *petDelivery) due(at time.Time, interval int32) bool {
+	elapsed := uint32(at.UnixMicro() - m.last.UnixMicro())
+	return interval > 0 && int64(interval)*1000 <= int64(elapsed)
+}
+
 func (s *server) tickPetMail(t game.Tick) error {
 	if t.Draining {
 		return nil
 	}
 	remaining := s.petMail[:0]
+	at := t.GameTime()
+	now := at.Unix()
+	scan := now > s.petLogLastScan+300
+	if scan {
+		s.petLogLastScan = now
+	}
 	for i := range s.petMail {
 		m := &s.petMail[i]
 		pet := s.world.Objects.Appearance(m.object).Pet
 		if pet == nil || pet.Fields[56] == 0 {
 			continue
 		}
-		if t.Wall.Sub(m.last) >= time.Duration(pet.Fields[40])*time.Millisecond {
-			m.last = t.Wall
-			s.stepMail(m, pet, t.Wall)
+		if scan {
+			idle, interval := int64(pet.Fields[58]), pet.Fields[40]
+			if idle+20 < now && (s.petLogEnabled || interval < 1 || interval > 5000 || idle+86400 < now || m.last.Unix() == idle) {
+				if obj, ok := s.world.Objects.Get(m.object); ok {
+					s.cfg.events.print("PetMail number=%d name=%s registration=%d mode=%d idle=%d interval=%d watch=1", obj.Fields[1], pet.Text[0], pet.Fields[48], pet.Fields[56], idle, interval)
+				}
+			}
+		}
+		if m.due(at, pet.Fields[40]) {
+			m.last = at
+			s.stepMail(m, pet, at)
 		}
 		if s.world.Objects.Appearance(m.object).Pet == pet {
 			remaining = append(remaining, *m)

@@ -79,6 +79,9 @@ func TestNPCShopSell(t *testing.T) {
 	if !strings.Contains(out, "rU ") || strings.Contains(out, "aPc ") || v.login.Items[9] != nil || a.Gold != 285 {
 		t.Fatal("partial sale", out, a.Gold)
 	}
+	if l := reloadShopLogin(t, v); l.State.Gold != 285 || l.Items[9] != nil || l.Items[8] == nil {
+		t.Fatal("partial sale reload")
+	}
 	i = v.login.Items[8]
 	i.Fields[56], i.Fields[63], i.Fields[66] = 1, 0, 1
 	s.shopSell(v, n, "8|2", 104)
@@ -91,6 +94,14 @@ func TestNPCShopReload(t *testing.T) {
 	s, v, n, _ := shopFixture(t)
 	v.login.State.Gold = 500
 	s.shopBuy(v, n, "0|2", 100)
+	l := reloadShopLogin(t, v)
+	if l.State.Gold != 380 || l.Items[9] == nil || l.Items[9].Fields[0] != 100 || l.Items[9].Fields[9] != 2 {
+		t.Fatal("reload")
+	}
+}
+
+func reloadShopLogin(t *testing.T, v *player) *character.Login {
+	t.Helper()
 	v.bundle.Main[265] = storage.Cell{Text: "a", Valid: true}
 	v.bundle.Main[49] = storage.Cell{Text: "1", Valid: true}
 	v.login.Bank = map[int]*character.Item{}
@@ -101,7 +112,49 @@ func TestNPCShopReload(t *testing.T) {
 	}
 	selected := storage.Selected{Lock: v.lock, Bundle: snap.Copy(), Limits: storage.Limits{Skills: 15, Bag: 28, BankItems: 20, BankPets: 5}}
 	l, err := selected.DecodeLogin()
-	if err != nil || l.State.Gold != 380 || l.Items[9] == nil || l.Items[9].Fields[0] != 100 || l.Items[9].Fields[9] != 2 {
-		t.Fatal("reload", err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
+func TestNPCShopPartialRefill(t *testing.T) {
+	s, v, n, send := shopStockFixture(t, "100|100|-1")
+	v.login.State.Gold = 500
+	p := s.links[0]
+	obj := int32(n.Object.Number())
+	first, second := s.world.Product(n, 0), s.world.Product(n, 1)
+	if first == nil || second == nil || s.world.HasItemSpace() {
+		t.Fatal("pool setup", s.world.Usage())
+	}
+	send("hi")
+	if !p.entry.HasWindow(obj, 333) {
+		t.Fatal("menu")
+	}
+	shopReply(t, s, p, 333, obj, 0, "1")
+	if !p.entry.HasWindow(obj, 335) {
+		t.Fatal("buy list")
+	}
+	out := shopReply(t, s, p, 335, obj, 0, "0|5|1|2")
+	if !strings.Contains(out, "aPc ") || strings.Count(out, "rU ") != 2 || v.login.State.Gold != 80 || v.login.Items[9] != first || v.login.Items[10] != second || v.login.Items[11] != nil || first.Fields[9] != 4 || second.Fields[9] != 2 || s.world.Product(n, 0) != nil || s.world.Product(n, 1) != nil {
+		t.Fatal("partial delivery", out, v.login.State.Gold)
+	}
+	l := reloadShopLogin(t, v)
+	if l.State.Gold != 80 || l.Items[9] == nil || l.Items[10] == nil || l.Items[9].Fields[9] != 4 || l.Items[10].Fields[9] != 2 || l.Items[11] != nil {
+		t.Fatal("partial buy reload")
+	}
+}
+
+func TestNPCShopStackSplit(t *testing.T) {
+	s, v, n, _ := shopFixture(t)
+	v.login.State.Gold = 500
+	v.login.State.ItemLimit = 10
+	if s.shopBuy(v, n, "0|5", 100) != "" || v.login.State.Gold != 500 || v.login.Items[9] != nil {
+		t.Fatal("stack preflight")
+	}
+	v.login.State.ItemLimit = 28
+	s.shopBuy(v, n, "0|5", 100)
+	if v.login.State.Gold != 200 || v.login.Items[9] == nil || v.login.Items[10] == nil || v.login.Items[9].Fields[9] != 4 || v.login.Items[10].Fields[9] != 1 {
+		t.Fatal("stack split")
 	}
 }

@@ -56,7 +56,7 @@ func TestM4PartyBattleReload(t *testing.T) {
 	if !s.world.Objects.Move(u.presence.Object, cell(q)) {
 		t.Fatal("move")
 	}
-	r := router{handlers: map[string]handler{"trade_targets": s.receiveTrade, "party": s.receiveParty, "chat": s.receiveChat, "battle_command": s.receiveBattleCommand}}
+	r := gameplayRouter(s)
 	send := func(i int, line string) {
 		t.Helper()
 		peer := s.links[i]

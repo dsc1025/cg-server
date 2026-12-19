@@ -13,7 +13,7 @@ func gmFixture(t *testing.T) (*server, *player, func(string) string) {
 	s, v, _ := cardFixture(t, "")
 	v.login.State.Debugger = 1
 	p := s.links[0]
-	r := router{handlers: map[string]handler{"chat": s.receiveChat}}
+	r := gameplayRouter(s)
 	return s, v, func(text string) string {
 		t.Helper()
 		a := v.login.State
@@ -81,7 +81,7 @@ func TestGMCommandCoverage(t *testing.T) {
 		}
 		enabled = append(enabled, command.name)
 	}
-	if len(seen) != 206 || len(enabled) != 73 || seen["logclose"] || seen["doluafile"] {
+	if len(seen) != 206 || len(enabled) != 206 || seen["logclose"] || seen["doluafile"] {
 		t.Fatal(len(seen), len(enabled))
 	}
 	var lines []string

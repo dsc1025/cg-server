@@ -106,6 +106,20 @@ func (o *Objects) ByNumber(n int) (Handle[Object], bool) {
 	}
 	return Handle[Object]{n, o.slots.entries[n].generation, &o.slots}, true
 }
+func (o *Objects) RaiseFieldPetLoyalty() int {
+	changed := 0
+	for h, a := range o.appearances {
+		if a.Pet == nil || a.Pet.Fields[0] != 3 || a.Pet.Fields[51] >= 5000 {
+			continue
+		}
+		if obj, ok := o.Get(h); ok && obj.Fields[0] == 1 {
+			a.Pet.Fields[51] = 5000
+			changed++
+		}
+	}
+	return changed
+}
+
 func (o *Objects) SetGold(h Handle[Object], amount int32) bool {
 	v, ok := o.slots.Lookup(h)
 	if !ok || v.Fields[0] != 3 {

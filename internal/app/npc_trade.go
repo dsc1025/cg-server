@@ -34,6 +34,7 @@ func (s *server) shopBuy(v *player, n *game.NPC, text string, now int32) string 
 	type purchase struct {
 		index int
 		qty   int32
+		last  bool
 	}
 	var orders []purchase
 	gold := int64(l.State.Gold)
@@ -51,7 +52,7 @@ func (s *server) shopBuy(v *player, n *game.NPC, text string, now int32) string 
 		gold -= price * int64(qty)
 		for qty > 0 {
 			q := min(qty, stack)
-			orders = append(orders, purchase{index, q})
+			orders = append(orders, purchase{index, q, qty == q})
 			qty -= q
 		}
 		if !more {
@@ -63,12 +64,19 @@ func (s *server) shopBuy(v *player, n *game.NPC, text string, now int32) string 
 	out := maskedNumbers("aPc", -0x78000000, l.State.Gold)
 	view := inventoryView{s.cfg, l, now}
 	factory := game.NPCFactory{Config: s.cfg.primary, Roll: s.itemRoll}
-	for _, order := range orders {
+	for i := 0; i < len(orders); i++ {
+		order := orders[i]
 		slot := freeInventory(l, v.inventoryPage)
 		if !s.world.TakeProduct(n, order.index, order.qty, v.presence, l, slot, now, factory) {
 			break
 		}
 		out += view.slots(v.inventoryPage, slot)
+		// A failed refill skips only the remaining stacks in this request pair.
+		if s.world.Product(n, order.index) == nil {
+			for !orders[i].last {
+				i++
+			}
+		}
 	}
 	return out
 }

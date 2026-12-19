@@ -22,6 +22,7 @@ func (s *server) startBattleChoice(p *link, v *player, choice battleChoice, seq 
 				h, code := s.prepareDuel(p, leader, now)
 				if code == 0 {
 					if s.sendBattleModes(h) {
+						s.watchCompanion(v, h, now)
 						if policy, ok := s.duelPolicy(); ok && policy.Exempt(int(v.login.State.Floor)) {
 							s.refreshRingWatchers()
 						}

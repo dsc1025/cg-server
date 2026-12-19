@@ -7,6 +7,40 @@ import (
 	"github.com/dsc1025/cg-server/internal/resource"
 )
 
+func TestLiveWearRules(t *testing.T) {
+	q, _ := targetFixture(t)
+	r := new(WearRules)
+	q.notices.Wear = r
+	item := &character.Item{Enabled: true}
+	item.Fields[13] = 100
+	draw := 0
+	q.roll = func(lo, hi int) int { return draw }
+	check := func(reason int, after int32) {
+		t.Helper()
+		item.Fields[65] = 60
+		got, ok := q.wearItem(item)
+		if !ok || got != reason || item.Fields[65] != after || item.Fields[71] != 60 {
+			t.Fatal(draw, got, item.Fields[65])
+		}
+	}
+	check(1, 30)
+	if !r.Configure(false, [4]int32{3, -4, 20, 25}) || !r.Configure(true, [4]int32{10000, 20000, 30000, 40000}) {
+		t.Fatal("rules")
+	}
+	check(1, 45)
+	draw = 40000
+	check(2, 40)
+	draw = 70000
+	check(0, 56)
+	draw = 99999
+	check(0, 57)
+	if !r.Configure(true, [4]int32{}) {
+		t.Fatal("zero")
+	}
+	draw = 0
+	check(0, 60)
+}
+
 func TestBattleWearRanges(t *testing.T) {
 	q, _ := targetFixture(t)
 	for _, tc := range []struct {

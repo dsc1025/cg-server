@@ -9,7 +9,7 @@ import (
 
 func TestReports(t *testing.T) {
 	calls := 0
-	r := router{handlers: reports(session.Policy{KickMacro: true}, "test notice", func(session.ID, character.Key) bool { calls++; return true })}
+	r := router{handlers: reports(&session.Policy{KickMacro: true}, "test notice", func(session.ID, character.Key) bool { calls++; return true })}
 	e := session.NewTable(8, "", 1).Attach("ip", 0, false)
 	send := func(line string) (outcome, string) {
 		status, b := r.route(e, e.Owner(), []byte(line), time.Unix(101, 123000))

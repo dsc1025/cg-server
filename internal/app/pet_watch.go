@@ -6,19 +6,25 @@ import (
 	"github.com/dsc1025/cg-server/internal/protocol"
 )
 
-func (s *server) petReactions(p *link, v *player, event int) {
-	if s.itemRoll == nil {
+func (s *server) watchGround(p *link, v *player, event int) {
+	if v == nil || v.login.State.OtherFlags&64 != 0 || s.observer(p) != v {
 		return
 	}
-	c := cell(p)
+	s.watchArea(cell(p), p, v, event)
+}
+
+func (s *server) watchArea(c game.Cell, p *link, v *player, event int) {
 	seen := make(map[game.Handle[game.Object]]bool)
 	for dx := int32(-11); dx <= 11; dx++ {
 		for dy := int32(-11); dy <= 11; dy++ {
 			at := game.Cell{Map: c.Map, Floor: c.Floor, X: c.X + dx, Y: c.Y + dy}
 			for _, h := range s.world.Objects.At(at) {
+				if seen[h] || s.world.FrozenGround(h) || s.expireWatched(h, p) || p == nil || s.itemRoll == nil {
+					continue
+				}
 				view := s.world.Objects.Appearance(h)
 				pet := view.Pet
-				if pet == nil || view.Hidden || seen[h] {
+				if pet == nil || view.Hidden || pet.Fields[0] != 3 {
 					continue
 				}
 				seen[h] = true
@@ -29,12 +35,14 @@ func (s *server) petReactions(p *link, v *player, event int) {
 					if event != 5 || at != frontCell(p, v) {
 						continue
 					}
-					action = s.itemRoll(8, 9)
+					action = 8 + s.itemRoll(0, 1)
 				case f[56] != 0:
 					continue
 				case pet.Loyalty < 100:
 					if c.Map != 3 && s.itemRoll(0, 30) == 1 {
-						s.stepPet(h, s.itemRoll(0, 7), 100)
+						if s.stepPet(h, s.itemRoll(0, 7), 100) < 0 {
+							s.petWatchErr = fmt.Errorf("watched pet %d walk failed", h.Number())
+						}
 					}
 					continue
 				default:
@@ -46,6 +54,7 @@ func (s *server) petReactions(p *link, v *player, event int) {
 					}
 				}
 				source := p.recipient
+				s.watchArea(at, nil, nil, action)
 				source.X, source.Y = at.X, at.Y
 				packet := fmt.Sprintf("%s|%d|%d|%d|%d", protocol.Number(int32(h.Number())), at.X, at.Y, action, f[7])
 				s.nearbyPacket(source, nil, textPacket("NI", packet))

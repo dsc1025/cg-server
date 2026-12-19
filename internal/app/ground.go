@@ -1,6 +1,8 @@
 package app
 
 import (
+	"errors"
+	"fmt"
 	"github.com/dsc1025/cg-server/internal/character"
 	"github.com/dsc1025/cg-server/internal/game"
 	"github.com/dsc1025/cg-server/internal/protocol"
@@ -56,7 +58,7 @@ func (s *server) goldLimit() int32 {
 func (s *server) receiveGround(q request) (outcome, []byte) {
 	p := s.links[q.entry.ID.Slot]
 	v := s.observer(p)
-	if v == nil || p.entry != q.entry || v.walk.battle {
+	if v == nil || p.entry != q.entry || v.walk.battle || s.world.HouseSaving(cell(p)) {
 		return handled, nil
 	}
 	n := func(i int) int32 { return protocol.Integer(protocol.Field(q.fields, i)) }
@@ -65,7 +67,7 @@ func (s *server) receiveGround(q request) (outcome, []byte) {
 	s.expireInventory(p, v, now)
 	switch q.fields[0] {
 	case "fIM":
-		return handled, []byte(s.pickup(p, v, n(3), now))
+		return handled, []byte(s.pickup(p, v, n(3), q.now))
 	case "woz":
 		return handled, []byte(s.dropGold(p, v, n(3), now))
 	case "FvWm":
@@ -105,6 +107,7 @@ func (s *server) dropGold(p *link, v *player, amount, now int32) string {
 	}
 	a.Gold -= amount
 	s.fieldPetNotice(h, false)
+	s.watchGround(p, v, 53)
 	return maskedNumbers("aPc", -0x78000000, a.Gold)
 }
 
@@ -221,6 +224,7 @@ func (s *server) dropItem(p *link, v *player, slot int, now int32, bury bool) st
 		}
 		if !bury {
 			s.fieldPetNotice(h, false)
+			s.watchGround(p, v, 53)
 		}
 	}
 	if slot == 7 {
@@ -232,65 +236,84 @@ func (s *server) dropItem(p *link, v *player, slot int, now int32, bury bool) st
 	return out
 }
 
-func (s *server) watchGround(now int32) {
-	if s.world == nil {
-		return
+func (s *server) expireWatched(h game.Handle[game.Object], p *link) bool {
+	if !s.world.GroundActive(h) || s.world.FrozenGround(h) {
+		return false
 	}
-	for _, h := range s.world.GroundObjects() {
-		if !s.world.GroundActive(h) {
-			s.boxes.remove(h)
-			s.world.ReleaseGround(h)
-			continue
+	o, _ := s.world.Objects.Get(h)
+	elapsed := s.watchTime - o.Fields[10]
+	var notice string
+	switch o.Fields[0] {
+	case 1:
+		if p == nil || s.world.GroundPet(h) == nil || o.Fields[2] == 3 || elapsed <= s.cfg.setup.Numbers["petdeletetime"] {
+			return false
 		}
-		o, ok := s.world.Objects.Get(h)
-		if !ok {
-			continue
+	case 2:
+		item := s.world.GroundItem(h)
+		if item == nil {
+			return false
 		}
-		elapsed := now - o.Fields[10]
-		view := s.world.Objects.Appearance(h)
-		expire := false
-		switch o.Fields[0] {
-		case 1:
-			expire = view.Pet != nil && view.Pet.Fields[0] == 3 && view.Pet.Fields[70] != 3 &&
-				view.Pet.Fields[56] == 0 && o.Fields[2] != 3 && elapsed > s.cfg.setup.Numbers["petdeletetime"]
-		case 2:
-			if view.Item == nil {
-				continue
-			}
-			switch view.Item.Text[6] {
-			case "ITEM_DeleteTimeWatched", "IDTW":
-				switch o.Fields[2] {
-				case 1:
-					expire = elapsed >= 1200
-				case 3:
-					continue
-				default:
-					expire = uint32(elapsed) >= uint32(s.cfg.runtime.Rules.ItemDeleteTime/time.Second)
+		switch item.Text[6] {
+		case "ITEM_DeleteTimeWatched", "IDTW":
+			switch o.Fields[2] {
+			case 1:
+				if elapsed < 1200 {
+					return false
 				}
-			case "ITEM_DeleteByWatched", "IDBW":
-				expire = true
+			case 3:
+				return false
+			default:
+				if uint32(elapsed) < uint32(s.cfg.runtime.Rules.ItemDeleteTime/time.Second) {
+					return false
+				}
 			}
-		case 3:
-			limit := s.cfg.setup.Numbers["golddeletetime"]
-			stamp := int64(o.Fields[11])<<32 | int64(uint32(o.Fields[10]))
-			expire = limit != 0 && int64(now)-stamp > int64(limit)
+			if item.Fields[3] == 27 && o.Fields[2] != -1 {
+				s.expireBox(h, o.Cell())
+			}
+		case "ITEM_DeleteByWatched", "IDBW":
+			if p != nil {
+				name := item.Text[0]
+				if item.Fields[63] != 0 {
+					name = item.Text[1]
+				}
+				if len(name) >= 32 {
+					s.itemWatchErr = errors.New("invalid watched item name")
+				} else {
+					notice = textPacket("Zd", fmt.Sprintf(s.cfg.messages[1350], name))
+				}
+			}
+		default:
+			return false
 		}
-		if !expire {
-			continue
+	case 3:
+		limit := s.cfg.setup.Numbers["golddeletetime"]
+		stamp := int64(o.Fields[11])<<32 | int64(uint32(o.Fields[10]))
+		if limit == 0 || int64(s.watchTime)-stamp <= int64(limit) {
+			return false
 		}
-		c := o.Cell()
-		for _, slot := range s.slots {
-			p := s.links[slot]
-			if s.observer(p) == nil {
-				continue
-			}
-			source := p.recipient
-			source.X, source.Y = c.X, c.Y
-			if c.Map == source.Scene.Map && c.Floor == source.Scene.Floor && inView(source, p.recipient, false) {
-				s.fieldPetNotice(h, true)
-				s.world.ReleaseGround(h)
-				break
-			}
+	default:
+		return false
+	}
+	if notice != "" {
+		s.sendSelection(p, []byte(notice))
+		if p.entry.Closing {
+			s.itemWatchErr = errors.New("watched item notification failed")
 		}
 	}
+	if !s.world.ReleaseGround(h) {
+		s.itemWatchErr = errors.New("watched object release failed")
+		return false
+	}
+	s.groundNotice(h, o.Cell(), true, true)
+	return true
+}
+
+func (s *server) checkWatches(game.Tick) error {
+	if s.petWatchErr != nil {
+		return s.petWatchErr
+	}
+	if s.inventoryErr != nil {
+		return s.inventoryErr
+	}
+	return s.itemWatchErr
 }

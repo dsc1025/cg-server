@@ -4,9 +4,14 @@ import (
 	"github.com/dsc1025/cg-server/internal/character"
 	"github.com/dsc1025/cg-server/internal/game"
 	"strings"
+	"time"
 )
 
-func (s *server) bombAttack(p *link, v *player, item *character.Item) {
+func (s *server) startItemEncounter(p *link, kind int, at time.Time) {
+	s.createEncounter(p, game.EncounterRequest{Kind: kind}, at)
+}
+
+func (s *server) bombAttack(p *link, v *player, item *character.Item, at time.Time) {
 	if s.itemEncounter == nil || len(s.world.Objects.At(game.Cell{Floor: 777, X: item.Fields[46], Y: item.Fields[47]})) == 0 {
 		return
 	}
@@ -27,7 +32,7 @@ func (s *server) bombAttack(p *link, v *player, item *character.Item) {
 				for _, slot := range s.slots {
 					t := s.observer(s.links[slot])
 					if t != nil && t != v && t.login.State.WhichType == 1 && !t.walk.battle && t.presence.Object == h {
-						s.itemEncounter(t, 1)
+						s.itemEncounter(s.links[slot], 1, at)
 						break
 					}
 				}
@@ -36,7 +41,7 @@ func (s *server) bombAttack(p *link, v *player, item *character.Item) {
 	}
 }
 
-func (s *server) useKey(p *link, v *player, view inventoryView, slot int) (outcome, []byte) {
+func (s *server) useKey(p *link, v *player, at time.Time, slot int) (outcome, []byte) {
 	key := v.login.Items[slot]
 	if key.Fields[3] != 28 {
 		return handled, nil
@@ -67,14 +72,15 @@ func (s *server) useKey(p *link, v *player, view inventoryView, slot int) (outco
 	if !matched {
 		return handled, []byte(textPacket("Zd", s.cfg.messages[message]))
 	}
-	out, result := s.openBox(p, v, handle, box, view.now, slot, -1)
+	out, result := s.openBox(p, v, handle, box, at, slot, -1)
 	if result < 0 {
 		return failed, nil
 	}
 	return handled, []byte(out)
 }
 
-func (s *server) openBox(p *link, v *player, h game.Handle[game.Object], box *character.Item, now int32, key, carried int) (string, int) {
+func (s *server) openBox(p *link, v *player, h game.Handle[game.Object], box *character.Item, at time.Time, key, carried int) (string, int) {
+	now := int32(at.Unix())
 	if s.itemRoll == nil {
 		return "", -1
 	}
@@ -150,7 +156,7 @@ func (s *server) openBox(p *link, v *player, h game.Handle[game.Object], box *ch
 	}
 	s.nearbyPacket(p.recipient, nil, Numbers("uSB", int32(h.Number())))
 	if kind != 0 && s.itemEncounter != nil {
-		s.itemEncounter(members[0], kind)
+		s.itemEncounter(links[0], kind, at)
 	}
 	return out[v], 1
 }

@@ -71,7 +71,7 @@ func checkEntry(t *testing.T, cfg settings) {
 	s.saves.leaving = s.removePlayer
 	s.slots = []int{p.entry.ID.Slot}
 	s.route.handlers["select"] = s.selectCharacter(db, s.enter)
-	s.route.handlers["logout"] = reports(s.policy, "", s.logout)["logout"]
+	s.route.handlers["logout"] = reports(&s.policy, "", s.logout)["logout"]
 	e := p.entry
 	if !e.BeginAuth("alice") || !s.table.Authenticated(e.ID, true) {
 		t.Fatal("auth")

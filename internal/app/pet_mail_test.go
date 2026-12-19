@@ -9,8 +9,24 @@ import (
 	"time"
 )
 
+func TestPetMailDue(t *testing.T) {
+	m := petDelivery{last: time.Unix(100, 999999999)}
+	for _, tc := range []struct {
+		us   int64
+		ms   int32
+		want bool
+	}{
+		{1000, 0, false}, {1000, -1, false}, {999, 1, false}, {1000, 1, true},
+		{1<<32 + 999, 1, false}, {1<<32 + 1000, 1, true}, {-1, 1, true}, {-1, 4294968, false},
+	} {
+		if m.due(m.last.Add(time.Duration(tc.us)*time.Microsecond), tc.ms) != tc.want {
+			t.Fatal(tc)
+		}
+	}
+}
+
 func TestPetMailRuntime(t *testing.T) {
-	for _, scenario := range []string{"success", "full", "drop", "vanish", "offline", "blocked", "wrong name", "guild", "no attachment", "queue full", "wall clock", "center", "no card"} {
+	for _, scenario := range []string{"success", "full", "drop", "vanish", "offline", "blocked", "wrong name", "guild", "no attachment", "queue full", "wall clock", "center", "no card", "gm"} {
 		t.Run(scenario, func(t *testing.T) {
 			s, v, _ := cardFixture(t, "")
 			p, q := s.links[0], s.links[1]
@@ -70,7 +86,7 @@ func TestPetMailRuntime(t *testing.T) {
 					t.Fatal("move")
 				}
 			}
-			r := router{handlers: map[string]handler{"pet_mail": s.receivePetMail}}
+			r := gameplayRouter(s)
 			send := func() string {
 				status, out := r.route(p.entry, p.owner, []byte(op+" 0 0 "+attach+" hi 2 \n"), at)
 				if status != handled {
@@ -93,6 +109,39 @@ func TestPetMailRuntime(t *testing.T) {
 				t.Fatal("dispatch", got)
 			}
 			h := s.petMail[0].object
+			if scenario == "gm" {
+				v.login.State.Debugger = 1
+				v.login.State.Dir = 2
+				s.cfg.messages[1793] = "watch %s"
+				s.cfg.messages[1794] = "%s mode %d"
+				c := frontCell(p, v)
+				if !s.world.MoveMailPet(h, c, 2, 0) {
+					t.Fatal("move")
+				}
+				gm := func(cmd string) string {
+					out, _ := s.gmCommand(p, v, request{now: at.Add(4 * time.Second)}, cmd)
+					return out
+				}
+				if got := gm("infopetmail"); !strings.Contains(got, "MailMode:2") || !strings.Contains(got, "LoopInterval=5000") {
+					t.Fatal(got)
+				}
+				if gm("setmailmode 邮差 100") != textPacket("Zd", "watch 邮差") || s.petMail[0].last.Unix() != 4 {
+					t.Fatal("watch")
+				}
+				gm("setmailmode 邮差 99")
+				if pet.Fields[56] != 2 {
+					t.Fatal("unsupported")
+				}
+				for _, mode := range []string{"5", "6", "4"} {
+					if gm("setmailmode 邮差 "+mode) != textPacket("Zd", "邮差 mode "+mode) || pet.Fields[57] != -1 || s.world.MailAttachment(h) != item {
+						t.Fatal(mode)
+					}
+				}
+				if gm("setmailmode 邮差 200") != "" || v.login.Items[8] != item || s.world.MailAttachment(h) != nil || pet.Fields[56] != 6 {
+					t.Fatal("return", pet.Fields[56])
+				}
+				return
+			}
 			if scenario == "no attachment" {
 				if v.login.Items[8] != item {
 					t.Fatal("item")
@@ -110,9 +159,40 @@ func TestPetMailRuntime(t *testing.T) {
 				t.Fatal("drain")
 			}
 			if scenario == "wall clock" {
-				tick(4, 2)
-				tick(5, 3)
-				if w.login.Items[8] != item || pet.Fields[64] != 1 {
+				s.cfg.messages[557] = "expired %s"
+				if !s.world.EditAssets(w.presence, &w.login, func(l *character.Login) bool {
+					l.Items[8] = &character.Item{Fields: [79]int32{68: 1, 69: int32(at.Unix() + 4)}}
+					return true
+				}) {
+					t.Fatal("recipient inventory")
+				}
+				inputs := 0
+				steps := worldSteps(t, s)
+				for _, peer := range s.links {
+					peer.entry.Last = uint32(at.Unix())
+				}
+				s.links[10].entry.Closing = false
+				input := steps[game.Connections]
+				steps[game.Connections] = func(tick game.Tick) error {
+					inputs++
+					if inputs == 1 && (w.login.Items[8] == nil || w.login.Items[8] == item || pet.Fields[56] != 2) {
+						t.Fatal("early delivery")
+					}
+					if inputs == 2 && (w.login.Items[8] != item || pet.Fields[56] != 3) {
+						t.Fatal("delivery before input")
+					}
+					return input(tick)
+				}
+				loop, err := game.NewLoop(at, 0, steps)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, elapsed := range []time.Duration{4999 * time.Millisecond, 5 * time.Second} {
+					if err := loop.Step(at.Add(elapsed)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if inputs != 2 || w.login.Items[8] != item || pet.Fields[64] != 1 || s.world.MailAttachment(h) != nil {
 					t.Fatal("initial idle timer")
 				}
 				return

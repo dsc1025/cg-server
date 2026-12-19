@@ -7,6 +7,7 @@ import (
 	"github.com/dsc1025/cg-server/internal/protocol"
 	"github.com/dsc1025/cg-server/internal/session"
 	"github.com/dsc1025/cg-server/internal/storage"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -15,7 +16,11 @@ import (
 
 type registrationConfig struct {
 	policy storage.RegistrationPolicy
-	debug  map[string]bool
+	debug  []string
+}
+
+func (c registrationConfig) isDebugger(account string) bool {
+	return slices.Contains(c.debug, account)
 }
 
 func registrationPolicy(values map[string]string) storage.RegistrationPolicy {
@@ -37,11 +42,11 @@ func registrationPolicy(values map[string]string) storage.RegistrationPolicy {
 	return storage.RegistrationPolicy{Enabled: setting("enable", 0, 1) == 1 && interval >= 0 && limit > 0 && setting("trial", 8, 8) == 8, Interval: interval, Limit: limit}
 }
 func registrationSettings(cfg settings) registrationConfig {
-	c := registrationConfig{policy: registrationPolicy(cfg.setup.Text), debug: map[string]bool{}}
+	c := registrationConfig{policy: registrationPolicy(cfg.setup.Text)}
 	if cfg.data != nil {
 		for _, line := range strings.Split(cfg.data.Raw("debuggerfile"), "\n") {
 			if line != "" && line[0] != '#' {
-				c.debug[strings.TrimSuffix(line, "\r")] = true
+				c.debug = append(c.debug, strings.TrimSuffix(line, "\r"))
 			}
 		}
 	}
@@ -81,7 +86,7 @@ func (c registrationConfig) parse(line string) (name, password, reason string) {
 	if len(pass) < 6 || len(pass) > 15 || !utf8.ValidString(pass) || strings.IndexFunc(pass, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
 		return "", "", "invalid"
 	}
-	if c.debug[f[1]] {
+	if c.isDebugger(f[1]) {
 		return "", "", "duplicate"
 	}
 	return f[1], pass, ""

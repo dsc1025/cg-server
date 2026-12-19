@@ -14,7 +14,7 @@ func TestAddressBookExchange(t *testing.T) {
 	s, clients := visibilityServer(t)
 	s.cfg.setup.Numbers = map[string]int32{"servernumber": 7}
 	s.cfg.messages = map[int32]string{1278: "empty", 1279: "no", 1280: "select\n", 1281: "both %s", 1283: "full", 1284: "target full", 1291: "add %s", 1292: "have %s", 1293: "added %s"}
-	r := router{handlers: map[string]handler{"addressbook_exchange": s.receiveAddressBook, "addressbook_remove": s.receiveAddressBook, "party_window": s.receiveParty}}
+	r := gameplayRouter(s)
 	p, q, b := s.links[0], s.links[1], s.links[2]
 	v, w, u := s.observer(p), s.observer(q), s.observer(b)
 	v.login.State.Dir = 2

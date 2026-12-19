@@ -6,10 +6,16 @@ import (
 	"github.com/dsc1025/cg-server/internal/resource"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestBattleItemDispatch(t *testing.T) {
 	s, v, use := cardFixture(t, "IuBA")
+	dispatch := s.itemEncounter
+	if dispatch == nil {
+		t.Fatal("missing production encounter callback")
+	}
+	s.itemEncounter = nil
 	item := v.login.Items[8]
 	if result, out := use(100); result != failed || out != "" || item.Fields[9] != 2 {
 		t.Fatal("missing encounter callback", result, out)
@@ -22,11 +28,12 @@ func TestBattleItemDispatch(t *testing.T) {
 	}
 	target.login.State.X, s.links[1].recipient.X = 41, 41
 	calls := 0
-	s.itemEncounter = func(other *player, kind int) {
-		if other != target || kind != 1 {
+	s.itemEncounter = func(other *link, kind int, at time.Time) {
+		if s.observer(other) != target || kind != 1 || at.Unix() != 104 {
 			t.Fatal("wrong encounter")
 		}
 		calls++
+		dispatch(other, kind, at)
 	}
 	if result, _ := use(101); result != handled || calls != 0 {
 		t.Fatal("missing marker")
@@ -49,8 +56,65 @@ func TestBattleItemDispatch(t *testing.T) {
 		t.Fatal("busy target")
 	}
 	target.walk.battle = false
+	target.login.State.DataFlags1 |= 1
 	if result, out := use(104); result != handled || out != "" || calls != 1 || v.login.Items[8] != item || item.Fields[9] != 2 {
 		t.Fatal("encounter", result, out, calls)
+	}
+	if target.walk.battle || target.login.State.DataFlags1&1 == 0 {
+		t.Fatal("missing enemy list changed target")
+	}
+}
+
+func TestWalkInventoryOrder(t *testing.T) {
+	for _, mode := range []string{"active", "closing", "draining"} {
+		t.Run(mode, func(t *testing.T) {
+			s, v, _ := cardFixture(t, "IuPE")
+			p := s.links[0]
+			s.cfg.messages[557], s.cfg.messages[1363] = "expired %s", "spent %s"
+			if !s.world.EditAssets(v.presence, &v.login, func(l *character.Login) bool {
+				l.Items[9] = &character.Item{Fields: [79]int32{68: 1, 69: 160}}
+				return true
+			}) {
+				t.Fatal("inventory")
+			}
+			item := v.login.Items[8]
+			item.Fields[45], item.Fields[46], item.Fields[47] = 22, 0, 1
+			v.login.Status.PeriodicActive = true
+			v.periodicTime = 100
+			v.walk.commands = "cc"
+			v.walk.last = time.Unix(160, 750000000).UnixMicro()
+			steps := 0
+			s.itemRoll = func(lo, hi int) int {
+				if lo == 0 && hi == 9999 {
+					steps++
+					if v.login.Items[9] != nil || v.login.Items[8] != item || v.periodicTime != 100 {
+						t.Fatal("wrong step order")
+					}
+					p.entry.Closing = mode == "closing"
+				}
+				return hi
+			}
+			tick := game.Tick{Wall: time.Unix(999, 0), Game: time.Unix(161, 0), Draining: mode == "draining"}
+			if err := s.tickWalk(tick); err != nil {
+				t.Fatal(err)
+			}
+			if tick.Draining {
+				if steps != 0 || len(v.presence.Items) != 2 || v.periodicTime != 100 {
+					t.Fatal("draining")
+				}
+				return
+			}
+			if steps != 1 || v.login.State.X != 41 || v.walk.commands != "c" {
+				t.Fatal(steps, v.walk)
+			}
+			if mode == "closing" {
+				if v.login.Items[8] != item || len(v.presence.Items) != 1 || v.periodicTime != 100 {
+					t.Fatal("consumed after closing")
+				}
+			} else if v.login.Items[8] != nil || len(v.presence.Items) != 0 || v.periodicTime != 161 {
+				t.Fatal("last item", v.periodicTime)
+			}
+		})
 	}
 }
 

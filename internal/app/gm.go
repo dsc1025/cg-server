@@ -152,6 +152,30 @@ func gmNumber(raw string) (int32, bool) {
 	return int32(n), err == nil
 }
 
+func (c *gmCall) globalFlag() string {
+	op, temp := strings.CutPrefix(c.name, "t")
+	bits, label := c.v.login.State.GlobalFlags[:], "Global"
+	if temp {
+		bits, label = c.v.vars.temporary[:], "Temporary"
+	}
+	id, ok := gmNumber(c.args)
+	if !ok || int(id) >= len(bits)*32 {
+		return c.fail("invalid flag index")
+	}
+	word := &bits[id/32]
+	shift := id % 32
+	before := *word >> shift & 1
+	switch op {
+	case "setglobalflg":
+		*word |= 1 << shift
+	case "resetglobalflg":
+		*word &^= 1 << shift
+	}
+	after := *word >> shift & 1
+	c.target += fmt.Sprintf(" temporary=%t flag=%d value=%d->%d", temp, id, before, after)
+	return textPacket("Zd", fmt.Sprintf("%s flag %d = %d", label, id, after))
+}
+
 func (c *gmCall) eventFlag() string {
 	flag, ok := gmNumber(c.args)
 	if !ok || flag >= 1024 {

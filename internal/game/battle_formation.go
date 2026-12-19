@@ -115,7 +115,8 @@ func (b *BattleRuntime) FirstFormation(d *resource.Data, at resource.Point, req 
 		}
 		f.Level = level
 	}
-	b.NextWave, b.EnemyLevel, b.EnemyLevelRange = f.Next, f.Level, f.LevelRange
+	b.setNextWave(d, f.Next)
+	b.EnemyLevel, b.EnemyLevelRange = f.Level, f.LevelRange
 	if req.Kind != 1 {
 		b.EnemyLevel = 0
 	}
@@ -132,20 +133,27 @@ func (b *BattleRuntime) FirstFormation(d *resource.Data, at resource.Point, req 
 	return f, category
 }
 
+func (b *BattleRuntime) setNextWave(d *resource.Data, index int) {
+	b.NextWave, b.nextWaveMap = index, nil
+	if index >= 0 && index < len(d.Encounters) && d.Encounters[index][2] == 1 {
+		b.nextWaveMap = d.FindMap(resource.Location{Group: 1, Floor: uint32(d.Encounters[index][3])})
+	}
+}
+
 func (b *BattleRuntime) NextFormation(d *resource.Data) (resource.EncounterFormation, int) {
 	f := emptyWave()
 	index := b.NextWave
 	if b.Type != 1 || index < 0 || d == nil {
 		return f, -1
 	}
-	if index >= len(d.Encounters) || d.Encounters[index][10] == -1 {
-		b.NextWave = 0
+	if index >= len(d.Encounters) || d.Encounters[index][10] == -1 || b.nextWaveMap != nil && d.FindMap(resource.Location{Group: 1, Floor: uint32(d.Encounters[index][3])}) != b.nextWaveMap {
+		b.NextWave, b.nextWaveMap = 0, nil
 		return f, 0
 	}
 	if !b.rollWave(d, index, &f) {
 		return f, -1
 	}
-	b.NextWave = f.Next
+	b.setNextWave(d, f.Next)
 	if !f.Available {
 		return f, 0
 	}

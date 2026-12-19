@@ -20,6 +20,28 @@ func contractFile(dir string, floor, x, y int) (string, error) {
 	}
 	return filepath.Join(dir, fmt.Sprintf("%d_%d_%d", floor, x, y)), nil
 }
+func RemoveContract(dir string, floor, x, y int) error {
+	p, err := contractFile(dir, floor, x, y)
+	if err != nil {
+		return err
+	}
+	info, err := os.Lstat(p)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return os.ErrInvalid
+	}
+	err = os.Remove(p)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	return err
+}
+
 func (c HouseContract) valid() bool {
 	for _, v := range []string{c.Account, c.Character, c.Identifier} {
 		if v == "" || !utf8.ValidString(v) || strings.ContainsAny(v, "\r\n\x00") {

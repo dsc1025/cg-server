@@ -13,7 +13,7 @@ func TestBankPageWindow(t *testing.T) {
 	p := s.links[0]
 	v.login.State.MaxPoolItemHaveLimit = 40
 	v.login.State.MaxPoolPetHaveLimit = 10
-	r := router{handlers: map[string]handler{"bank_page": s.receiveBankPage, "bank_window": s.receiveBankWindow}}
+	r := gameplayRouter(s)
 	send := func(line string) []byte {
 		t.Helper()
 		status, reply := r.route(p.entry, p.owner, []byte(line), time.Unix(100, 0))

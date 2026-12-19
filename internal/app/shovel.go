@@ -7,6 +7,7 @@ import (
 	"github.com/dsc1025/cg-server/internal/protocol"
 	"slices"
 	"strings"
+	"time"
 )
 
 func (s *server) shovelMessage(c game.Cell, item *character.Item, id int32) string {
@@ -24,13 +25,13 @@ func (s *server) shovelMessage(c game.Cell, item *character.Item, id int32) stri
 	return textPacket("Zd", fmt.Sprintf(s.cfg.messages[id], name, location, c.X, c.Y))
 }
 
-func (s *server) useShovel(p *link, v *player, slot int, now int32) (outcome, []byte) {
+func (s *server) useShovel(p *link, v *player, slot int, at time.Time) (outcome, []byte) {
 	for _, h := range s.world.Objects.At(cell(p)) {
 		item := s.world.Objects.Appearance(h).Item
 		if item == nil || item.Fields[4]&4 == 0 {
 			continue
 		}
-		out, result := s.pickItem(p, v, h, item, now)
+		out, result := s.pickItem(p, v, h, item, at)
 		if result != 0 {
 			return handled, []byte(out)
 		}

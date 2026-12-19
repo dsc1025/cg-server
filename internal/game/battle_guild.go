@@ -129,6 +129,10 @@ func (b *BattleRuntime) ChargeGuardian(position int) bool {
 		}
 		return true
 	}
+	if len(rooms) == 1 {
+		chances[rooms[0]] = 12800
+		return true
+	}
 	index, ok := b.draw(0, int32(len(rooms)-1))
 	if !ok {
 		return false
@@ -165,7 +169,7 @@ func (g *battleGuardians) selectGuardian(side int) (guardianChoice, bool) {
 	guild := g.entries[side][c.slot].guild
 	if guild != nil {
 		for i := range guild {
-			if guild[i].DisplaySlot == c.room+1 {
+			if guild[i].Active && guild[i].DisplaySlot == c.room+1 {
 				c.beast = &guild[i]
 				return c, true
 			}

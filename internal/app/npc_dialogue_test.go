@@ -11,6 +11,10 @@ import (
 )
 
 func shopFixture(t *testing.T) (*server, *player, *game.NPC, func(string) string) {
+	return shopStockFixture(t, "100|-1")
+}
+
+func shopStockFixture(t *testing.T, products string) (*server, *player, *game.NPC, func(string) string) {
 	t.Helper()
 	s, v, send := gmFixture(t)
 	v.login.State.Dir = 2
@@ -18,7 +22,7 @@ func shopFixture(t *testing.T) (*server, *player, *game.NPC, func(string) string
 	d.Messages = resource.Messages{1: "welcome", 2: "buy", 3: "cost", 4: "confirm", 5: "sell", 6: "again"}
 	d.Items = &resource.Items{Templates: []resource.Template{{Fields: [79]int32{0: 100, 1: 101, 2: 50, 3: 30, 10: 4, 56: 1}, Text: [13]string{1: "药"}}}, Index: map[int32]int{100: 0}}
 	d.NPCs = []resource.NPC{{Type: 15, Name: "商店", Fields: [22]int32{6: 1, 7: 42, 8: 30, 9: 42, 10: 30, 17: 6, 18: 14051, 20: 1},
-		Argument: "120|50|3|1|2|3|4|5|6|" + strings.Repeat("1|", 48) + "100|-1"}}
+		Argument: "120|50|3|1|2|3|4|5|6|" + strings.Repeat("1|", 48) + products}}
 	s.itemRoll = func(lo, hi int) int { return lo }
 	if s.world.SpawnNPCs(time.Unix(10, 0), false, game.NPCFactory{Roll: s.itemRoll}) != 1 {
 		t.Fatal("shop spawn")
@@ -37,7 +41,7 @@ func shopFixture(t *testing.T) (*server, *player, *game.NPC, func(string) string
 
 func shopReply(t *testing.T, s *server, p *link, seq, object, button int32, text string) string {
 	t.Helper()
-	r := router{handlers: map[string]handler{"npc_window": s.receiveNPCWindow, "bank_window": s.receiveBankWindow}}
+	r := gameplayRouter(s)
 	line := strings.TrimSuffix(Numbers("xD", p.recipient.X, p.recipient.Y, seq, object, button), "\n")
 	if text != "" {
 		line += protocol.Escape(text) + " "

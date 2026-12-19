@@ -92,6 +92,11 @@ func checkNPCSpawn(t *testing.T, cfg settings) {
 		seen++
 	}
 	t.Log("spawned", count, "visible", visible, "hidden", hidden, "hall", hall, "stock", u.Items.Used)
+	for name, want := range map[string]int{"Warp": 48, "Event": 4131, "StandEnemy": 347, "Pilot": 1, "MineMaster": 1, "HouseMaster": 37, "HouseWarp2": 43, "Itemshop2": 240, "BossBox": 0} {
+		if got := visible[name] + hidden[name]; got != want {
+			t.Errorf("%s spawned %d, want %d", name, got, want)
+		}
+	}
 	if hall != 5 || s.world.SpawnNPCs(now, false, factory) != 0 {
 		t.Fatal("hall or duplicate spawn", hall)
 	}

@@ -31,9 +31,8 @@ func (d *Data) appearance() Appearance {
 	if e != nil {
 		return a
 	}
-	a.Covers = map[int32]int32{}
+	a.Covers = parseCovers(d.Raw("headcoverlistfile"))
 	a.Gear = map[int32]int{}
-	rows(d.Raw("headcoverlistfile"), func(f []string) { a.Covers[decimal(f[0])] = decimal(f[min(1, len(f)-1)]) })
 	if root != nil && root.Kind == yaml.MappingNode {
 		for i, k := range []string{"front", "back", "pet0", "pet1", "pet2"} {
 			for j := 0; j < len(root.Content); j += 2 {
@@ -54,6 +53,12 @@ func (d *Data) appearance() Appearance {
 	}
 	return a
 }
+func parseCovers(raw string) map[int32]int32 {
+	covers := map[int32]int32{}
+	rows(raw, func(f []string) { covers[decimal(f[0])] = decimal(f[min(1, len(f)-1)]) })
+	return covers
+}
+
 func (a Appearance) Allowed(id int32) bool {
 	if uint32(id)-101000 <= 999 || uint32(id)-107000 <= 999 {
 		return true

@@ -15,6 +15,26 @@ func NewShip(ship resource.Ship) *Ship {
 
 func (s *Ship) Docked() bool { return s != nil && s.state == 1 }
 
+func (s *Ship) Scheduled() bool {
+	return s != nil && s.state >= 1 && s.state <= 3 && len(s.route) <= 5 && s.stop >= 0 && s.stop < len(s.route)
+}
+
+func (s *Ship) Arrival(now int64, harbor int32) (int64, bool) {
+	if !s.Scheduled() {
+		return 0, false
+	}
+	for _, stop := range s.route {
+		if stop[0] == harbor {
+			if s.Docked() && s.Harbor == harbor {
+				return 0, true
+			}
+			remaining := int64(int32(s.deadline)) - int64(int32(now))
+			return max(0, s.travelSeconds(remaining, harbor)), true
+		}
+	}
+	return 0, false
+}
+
 func (s *Ship) Advance(now int64) {
 	if len(s.route) == 0 || now < s.deadline {
 		return
@@ -46,6 +66,11 @@ func (s *Ship) Seconds(now int64, target int32, specified bool) int32 {
 		}
 		return 0
 	}
+	return int32(s.travelSeconds(seconds, target))
+}
+
+func (s *Ship) travelSeconds(seconds int64, target int32) int64 {
+	i := s.stop
 	if s.state == 1 {
 		seconds += int64(s.route[i][2]) + 15
 	} else if s.state == 2 {
@@ -55,5 +80,5 @@ func (s *Ship) Seconds(now int64, target int32, specified bool) int32 {
 		i = (i + 1) % len(s.route)
 		seconds += int64(s.route[i][1]) + int64(s.route[i][2]) + 15
 	}
-	return int32(seconds)
+	return seconds
 }

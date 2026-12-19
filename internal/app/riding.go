@@ -66,7 +66,7 @@ func (s *server) receiveParameter(q request) (outcome, []byte) {
 	}
 	v.action = action
 	if action <= 19 || action == 30 || action == 31 {
-		s.petReactions(p, v, int(action))
+		s.watchGround(p, v, int(action))
 		s.nearbyPacket(p.recipient, p, v.parameterPacket(action))
 	}
 	return handled, nil
@@ -79,7 +79,11 @@ func (s *server) receiveSkill(q request) (outcome, []byte) {
 		return handled, nil
 	}
 	n := func(i int) int { return int(protocol.Integer(protocol.Field(q.fields, i))) }
-	slot, index := n(1), n(2)
+	result, out, _ := s.executeSkill(q, p, v, n(1), n(2), n(3))
+	return result, out
+}
+
+func (s *server) executeSkill(q request, p *link, v *player, slot, index, target int) (outcome, []byte, bool) {
 	alternate := slot >= 200
 	if alternate {
 		slot %= 200
@@ -87,24 +91,26 @@ func (s *server) receiveSkill(q request) (outcome, []byte) {
 		slot %= 100
 	}
 	l, d := &v.login, s.cfg.data.Skills
-	if slot < 0 || slot >= len(l.Skills) || index < 0 || index >= len(l.Skills[slot].Techs) {
-		return handled, nil
+	if d == nil || slot < 0 || slot >= len(l.Skills) || index < 0 || index >= len(l.Skills[slot].Techs) {
+		return handled, nil, false
 	}
 	i, ok := d.TechIndex[l.Skills[slot].Techs[index]]
 	if !ok {
-		return handled, nil
+		return handled, nil, false
 	}
 	tech := &d.Techs[i]
 	if d.Limit(tech.Fields[2], l.State.MainJob) < tech.Fields[3] {
-		return handled, nil
+		return handled, nil, false
 	}
 	if tech.Text[1] == "TECH_Rider" {
 		if v.walk.riding {
-			return handled, []byte(s.dismount(p, v))
+			return handled, []byte(s.dismount(p, v)), true
 		}
-		return handled, []byte(s.mount(p, v, tech, int32(q.now.Unix())))
+		out := s.mount(p, v, tech, int32(q.now.Unix()))
+		return handled, []byte(out), v.walk.riding
 	}
-	return s.workSkill(q, p, v, slot, index, n(3), tech, alternate)
+	result, out := s.workSkill(q, p, v, slot, index, target, tech, alternate)
+	return result, out, result == handled && len(out) > 0
 }
 
 func ridePetPacket(slot int, pet *character.Pet) string {

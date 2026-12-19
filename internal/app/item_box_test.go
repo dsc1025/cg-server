@@ -3,9 +3,40 @@ package app
 import (
 	"github.com/dsc1025/cg-server/internal/character"
 	"github.com/dsc1025/cg-server/internal/resource"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestBoxEncounterRoute(t *testing.T) {
+	for _, tc := range []struct{ id, special int32 }{{18002, 612}, {18004, 611}} {
+		s, v, _ := cardFixture(t, "IBuK")
+		setupBattleWaves(s)
+		v.trial = 8
+		s.cfg.messages[842] = "trap"
+		d := s.cfg.data
+		special := d.Encounters[1]
+		special[0] = tc.special
+		d.Encounters = append(d.Encounters, special)
+		p := s.links[0]
+		key := v.login.Items[8]
+		key.Fields[3], key.Text[3] = 28, strconv.Itoa(int(tc.id))
+		h, ok := s.world.PlaceBox(frontCell(p, v), &character.Item{Fields: [79]int32{0: tc.id, 3: 27}}, 100)
+		if !ok {
+			t.Fatal("box")
+		}
+		at := time.Unix(101, 123456000)
+		result, out := s.route.route(p.entry, p.owner, []byte(Numbers("Ak", 40, 30, 8, 0)), at)
+		if result != handled || !strings.Contains(string(out), textPacket("Zd", "trap")) || key.Fields[9] != 1 || s.world.GroundActive(h) {
+			t.Fatal(tc, result, string(out))
+		}
+		b, ok := s.world.Battle(v.battle)
+		if !ok || !v.walk.battle || b.Microseconds != 123456 || b.AtPosition(10) == nil || b.NextWave != -1 {
+			t.Fatal(tc, "trap encounter", ok, v.walk.battle)
+		}
+	}
+}
 
 func TestBoxKeyActivation(t *testing.T) {
 	for _, handler := range []string{"ITEMBOX_useKey", "IBuK"} {

@@ -35,8 +35,13 @@ func (b *Bundle) snapshotItems(l *character.Login) error {
 			return ErrConflict
 		}
 	}
-	for group, pets := range []map[int]*character.Pet{l.Pets, l.BankPets} {
-		pool := 20 + group*5
+	for _, i := range slices.Sorted(maps.Keys(l.House)) {
+		if i >= 20 || l.House[i] == nil || !add(slot{2, i}, l.House[i]) {
+			return ErrConflict
+		}
+	}
+	for group, pets := range []map[int]*character.Pet{l.Pets, l.BankPets, l.HousePets} {
+		pool := [...]int{20, 25, 40}[group]
 		for _, i := range slices.Sorted(maps.Keys(pets)) {
 			if pets[i] == nil || i < 0 {
 				return ErrConflict
@@ -81,9 +86,11 @@ func (b *Bundle) snapshotItems(l *character.Login) error {
 		}
 		original[key] = true
 		switch key.pool {
-		case 2, 40:
-			rows = append(rows, row)
-		case 0, 1, 20, 25:
+		case 0, 1, 2, 20, 25, 40:
+			if key.pool == 2 && l.House == nil || key.pool == 40 && l.HousePets == nil {
+				rows = append(rows, row)
+				continue
+			}
 			if current[key] != nil {
 				write(key, row)
 			}

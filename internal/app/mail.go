@@ -129,38 +129,53 @@ func (s *server) receiveMail(q request) (outcome, []byte) {
 }
 
 func (s *server) guildMail(v *player, recipient int32, payload string, flags int32) string {
-	a := &v.login.State
-	if a.GuildID <= 0 || a.Sequence < 0 {
+	g, from := s.membership(v)
+	if from == nil || recipient < 0 {
 		return ""
 	}
-	group := recipient&0x400 != 0
+	title := int32(-1)
+	if recipient&0x400 != 0 {
+		title = recipient & 255
+	}
 	var reply string
-	packet := mailPacket("Rll", a.Sequence, payload, flags&255)
-	for _, slot := range s.slots {
-		p := s.links[slot]
-		t := s.observer(p)
-		if t == nil || t.login.State.GuildID != a.GuildID {
+	sent := false
+	for _, to := range g.Members {
+		if to.Title < 0 || to.Title >= 32 || title >= 0 && title != to.Title || title < 0 && to.Sequence != recipient {
 			continue
 		}
-		b := &t.login.State
-		if group {
-			if b.TitleID != recipient&255 {
+		m := pendingMail{sender: from.Key, payload: payload, flags: flags & 255, guild: g, fromSeq: from.Sequence, toSeq: to.Sequence, title: title}
+		p, t := s.onlineCharacter(to.Key)
+		if t != nil {
+			if !s.validGuildMail(t, m) {
+				reply += s.mailNotice(1445, to.Name)
 				continue
 			}
-			reply = s.mailNotice(1449, "")
-		} else {
-			if b.Sequence != recipient {
-				continue
-			}
-			reply = s.mailNotice(1448, b.Name)
+			s.sendSelection(p, []byte(mailPacket("Rll", from.Sequence, payload, m.flags)))
 		}
-		s.sendSelection(p, []byte(packet))
-		if !group {
+		if (t == nil || p.entry.Closing) && !s.queueMail(to.Key, m) {
+			reply += s.mailNotice(1289, to.Name)
+			continue
+		}
+		sent = true
+		if title < 0 {
+			reply += s.mailNotice(1448, to.Name)
 			break
 		}
 	}
-	if reply != "" {
-		a.SendMailCount++
+	if sent {
+		v.login.State.SendMailCount++
+		if title >= 0 {
+			reply += s.mailNotice(1449, "")
+		}
 	}
 	return reply
+}
+
+func (s *server) validGuildMail(v *player, m pendingMail) bool {
+	g, to := s.membership(v)
+	if g != m.guild || to == nil || to.Sequence != m.toSeq || m.title >= 0 && to.Title != m.title {
+		return false
+	}
+	from := guildIdentity(g, m.sender)
+	return from != nil && from.Title >= 0 && from.Title < 32 && from.Sequence == m.fromSeq
 }

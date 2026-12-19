@@ -19,7 +19,7 @@ func TestBattleReturnAndRejoin(t *testing.T) {
 	s.cfg.data.Skills = &resource.Skills{JobIndex: map[int32]int{0: 0}, SkillIndex: map[int32]int{8: 0, 9: 1}, Skills: []resource.Skill{{Fields: [18]int32{8, 2: 1}}, {Fields: [18]int32{9, 2: 3, 3: 1}}}}
 	u.login.Skills = []character.Skill{{ID: 8}, {ID: 9}}
 	u.battleReturn = 3
-	route := router{handlers: map[string]handler{"battle_command": s.receiveBattleCommand}}
+	route := gameplayRouter(s)
 	send := func() string {
 		t.Helper()
 		status, reply := route.route(q.entry, q.owner, []byte("eL \n"), now)

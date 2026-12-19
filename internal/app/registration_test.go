@@ -4,11 +4,42 @@ import (
 	"context"
 	"github.com/dsc1025/cg-server/internal/character"
 	"github.com/dsc1025/cg-server/internal/storage"
+	"io"
 	"testing"
+	"time"
 )
 
+func TestRegistrationDispatch(t *testing.T) {
+	s, p, client := authServer(t, nil)
+	s.cfg.store = &storage.Store{}
+	s.registration.policy = storage.RegistrationPolicy{Enabled: false}
+	client.SetReadDeadline(time.Now().Add(3 * time.Second))
+	for _, tc := range []struct{ line, want string }{
+		{"RegisterInfo \n", "RegisterInfoResult disabled 0 0 0 0 0 \n"},
+		{"RegisterAccount alice secret \n", "RegisterAccountResult disabled 0 0 0 0 0 \n"},
+	} {
+		if status, reply := s.register(p, []byte(tc.line)); status != handled || len(reply) != 0 {
+			t.Fatal(status, string(reply))
+		}
+		drainUntil(t, s.saves.queue, func() bool { return len(s.saves.queue.pending) == 0 })
+		buf := make([]byte, len(tc.want))
+		if _, err := io.ReadFull(client, buf); err != nil || string(buf) != tc.want {
+			t.Fatal(string(buf), err)
+		}
+	}
+	if status, reply := s.register(p, []byte("RegisterAccount x \n")); status != handled || string(reply) != "RegisterAccountResult invalid 0 0 0 0 0 \n" || len(s.saves.queue.pending) != 0 {
+		t.Fatal("malformed", status, string(reply))
+	}
+	if !p.entry.BeginAuth("alice") {
+		t.Fatal("phase")
+	}
+	if status, reply := s.register(p, []byte("RegisterInfo \n")); status != failed || len(reply) != 0 || len(s.saves.queue.pending) != 0 {
+		t.Fatal("late registration", status, string(reply))
+	}
+}
+
 func TestRegistrationWireFields(t *testing.T) {
-	c := registrationConfig{debug: map[string]bool{"Debug": true}}
+	c := registrationConfig{debug: []string{"Debug"}}
 	for line, want := range map[string]string{"RegisterInfo \n": "", "RegisterAccount abc_ 密码 \n": "", "RegisterAccount abcd aa\\Saaa \n": "invalid", "RegisterAccount abcd 12345 \n": "invalid", "RegisterAccount ROOT 123456 \n": "", "RegisterAccount Debug 123456 \n": "duplicate", "RegisterInfo x \n": "invalid", "RegisterAccount abc- 123456 \n": "invalid"} {
 		if _, _, got := c.parse(line); got != want {
 			t.Fatal(got, want)

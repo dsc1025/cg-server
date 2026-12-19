@@ -7,6 +7,7 @@ import (
 	"github.com/dsc1025/cg-server/internal/session"
 	"slices"
 	"strings"
+	"time"
 )
 
 func (v *player) displayPet() {
@@ -150,6 +151,7 @@ func (s *server) visiblePlayers(source game.Recipient) (string, error) {
 	return textPacket("nsY", strings.TrimSuffix(b.String(), "\t")) + events.String(), nil
 }
 func (s *server) removePlayer(id session.ID, v *player) {
+	s.clearFollow(id, v)
 	if v.battle != (battleHandle{}) {
 		s.leaveCombat(id, v, true)
 	}
@@ -159,6 +161,7 @@ func (s *server) removePlayer(id session.ID, v *player) {
 	}
 	s.cancelTrade(id, v)
 	s.closeProfile(v)
+	s.guildPresence(v, false, time.Now())
 	s.contactPresence(v, false)
 	if v.presence != nil {
 		for _, h := range v.presence.FieldPets {
@@ -187,6 +190,7 @@ func (s *server) visibilityChange(p *link, before game.Recipient) error {
 		packet string
 	}
 	var pending []delivery
+	var removed []int
 	var inbound, events strings.Builder
 	var added []string
 	var own string
@@ -204,8 +208,8 @@ func (s *server) visibilityChange(p *link, before game.Recipient) error {
 			continue
 		}
 		if !now {
-			inbound.WriteString(Numbers("uSB", int32(target.presence.Object.Number())))
-			pending = append(pending, delivery{other, Numbers("uSB", int32(v.presence.Object.Number()))})
+			removed = append(removed, target.presence.Object.Number())
+			pending = append(pending, delivery{link: other})
 			continue
 		}
 		if own == "" {
@@ -247,11 +251,19 @@ func (s *server) visibilityChange(p *link, before game.Recipient) error {
 					if side.enter {
 						added = append(added, rec)
 					} else {
-						inbound.WriteString(Numbers("uSB", int32(h.Number())))
+						removed = append(removed, h.Number())
 					}
 				}
 			}
 		}
+	}
+	for _, n := range removed {
+		if !p.batch.Remove(int32(n)) {
+			return protocol.ErrFrame
+		}
+	}
+	if len(removed) > 0 && !s.flushBatch(p) {
+		return protocol.ErrFrame
 	}
 	if len(added) > 0 {
 		inbound.WriteString(textPacket("nsY", strings.Join(added, "\t")))
@@ -264,6 +276,10 @@ func (s *server) visibilityChange(p *link, before game.Recipient) error {
 		}
 	}
 	for _, d := range pending {
+		if d.packet == "" {
+			s.sendRemoval(d.link, v.presence.Object.Number())
+			continue
+		}
 		s.sendSelection(d.link, []byte(d.packet))
 	}
 	return nil

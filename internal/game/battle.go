@@ -52,6 +52,7 @@ type BattleRuntime struct {
 	Presentation                       uint32
 	EnemyLevel, EnemyLevelRange        int32
 	AccountingMode, NextWave           int
+	nextWaveMap                        *resource.Map
 	ExperienceTotal                    int32
 	fame                               fameBounds
 	Opponent                           int

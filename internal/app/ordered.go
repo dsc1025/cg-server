@@ -10,7 +10,11 @@ import (
 )
 
 type operation func(context.Context) error
+
+const jobGuildChange jobKind = jobREGISTER + 1
+
 type orderedJob struct {
+	accounts   []character.AccountID
 	second     character.AccountID
 	accept     func() bool
 	authorized func() bool
@@ -52,6 +56,7 @@ func newOrdered(ctx context.Context, count, limit int) (*ordered, error) {
 }
 func (q *ordered) submit(j orderedJob) *pendingJob {
 	switch j.kind {
+	case jobGuildChange, jobGUILD_DISSOLVE, jobGUILD_REVIEW:
 	case jobAUTH, jobREGISTER, jobREGISTER_INFO:
 		if j.ip == "" {
 			return nil
@@ -64,11 +69,11 @@ func (q *ordered) submit(j orderedJob) *pendingJob {
 		if j.second == "" || j.second == j.key.Account {
 			return nil
 		}
-	case jobCDKEY_SEARCH, jobISAO_SEARCH, jobCHANGE_ISAO_ID, jobSET_TRIAL, jobRESET_VERUP_KEY, jobVERUP, jobLIST, jobCREATE, jobSAVE, jobCHECKPOINT, jobDELETE, jobCREATE_GUILD, jobUNLOCK_SELECTION:
+	case jobCDKEY_SEARCH, jobISAO_SEARCH, jobCHANGE_ISAO_ID, jobSET_TRIAL, jobRESET_VERUP_KEY, jobVERUP, jobLIST, jobCREATE, jobSAVE, jobCHECKPOINT, jobDELETE, jobGET_GUILD, jobCREATE_GUILD, jobUNLOCK_SELECTION:
 	default:
 		return nil
 	}
-	if len(q.pending) >= q.limit || (j.key.Account == "" && j.kind != jobREGISTER_INFO) || j.work == nil {
+	if len(q.pending) >= q.limit || (j.key.Account == "" && j.kind != jobREGISTER_INFO && j.kind != jobGUILD_REVIEW) || j.work == nil {
 		return nil
 	}
 	p := &pendingJob{job: j}
@@ -81,9 +86,22 @@ func (q *ordered) submit(j orderedJob) *pendingJob {
 func (q *ordered) dispatch() {
 	seen := make(map[character.AccountID]bool)
 	ips := map[string]bool{}
+	guildBusy := false
 	for _, p := range q.pending {
 		a := p.job.key.Account
 		blocked := seen[a] || ips[p.job.ip] || seen[p.job.second]
+		for _, account := range p.job.accounts {
+			blocked = blocked || seen[account]
+		}
+		for _, account := range p.job.accounts {
+			if account != "" {
+				seen[account] = true
+			}
+		}
+		if p.job.kind == jobCREATE_GUILD || p.job.kind == jobGET_GUILD || p.job.kind == jobGuildChange || p.job.kind == jobGUILD_DISSOLVE || p.job.kind == jobGUILD_REVIEW {
+			blocked = blocked || guildBusy
+			guildBusy = true
+		}
 		if p.job.second != "" {
 			seen[p.job.second] = true
 		}
@@ -105,6 +123,10 @@ func (q *ordered) dispatch() {
 	}
 }
 func (q *ordered) complete(p *pendingJob, e error) {
+	idx := slices.Index(q.pending, p)
+	if idx < 0 {
+		return
+	}
 	previous := p.failure
 	p.failure = e
 	j := p.job
@@ -130,14 +152,39 @@ func (q *ordered) complete(p *pendingJob, e error) {
 	if previous != nil && e == nil {
 		q.events.print("[数据库] %s，角色编号 %d，任务已恢复", jobLabel(j.kind), j.key.Registration)
 	}
-	idx := slices.Index(q.pending, p)
 	q.pending = slices.Delete(q.pending, idx, idx+1)
 	if j.done != nil {
 		j.done(e)
 	}
 }
 func (q *ordered) collect() int {
-	n := q.pool.Collect(func(r game.Result[*pendingJob, struct{}]) { q.complete(r.Job, r.Err) })
+	return q.collectRound(false)
+}
+
+func (q *ordered) collectRound(autoRetry bool) int {
+	requeue := func(p *pendingJob) bool {
+		if p.phase != retryable || errors.Is(p.failure, storage.ErrConflict) {
+			return false
+		}
+		p.phase = waiting
+		return true
+	}
+	n := q.pool.Collect(func(r game.Result[*pendingJob, struct{}]) {
+		q.complete(r.Job, r.Err)
+		if autoRetry {
+			requeue(r.Job)
+		}
+	})
+	if autoRetry {
+		for _, p := range q.pending {
+			if n >= game.CompletionBudget {
+				break
+			}
+			if requeue(p) {
+				n++
+			}
+		}
+	}
 	q.dispatch()
 	return n
 }

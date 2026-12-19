@@ -11,6 +11,9 @@ import (
 type battleHandle = game.Handle[game.BattleRuntime]
 
 func (s *server) reserveBattle(p *link, kind int, now time.Time) (battleHandle, bool) {
+	if s.draining {
+		return battleHandle{}, false
+	}
 	v := s.observer(p)
 	if v == nil || v.walk.battle || v.battle != (battleHandle{}) || kind < 1 || kind > 3 {
 		return battleHandle{}, false
@@ -150,6 +153,7 @@ func (s *server) initializeBattle(h battleHandle) bool {
 		return false
 	}
 	notices.WearFloors = floors
+	notices.Wear = &s.wear
 	fmt.Sscanf(s.cfg.primary.Text("trainjobrate", "1", 64), "%f", &notices.TrainingJobRate)
 	notices.HeadMode = int(s.cfg.primary.Integer("useheadcoverlist", 0))
 	notices.ResourceUpdated = func(owner int, mask, value int32) {
@@ -273,7 +277,7 @@ func (s *server) executeBattleTurn(h battleHandle, now time.Time) error {
 	if !ok {
 		return fmt.Errorf("战斗槽位已释放")
 	}
-	err := b.ExecuteTurnAt(now, s.cfg.data, game.ReadBattleRules(s.cfg.primary))
+	err := b.ExecuteTurnAt(now, s.cfg.data, s.battleRules())
 	if err == nil {
 		for next := b.Watcher; next != (battleHandle{}); {
 			w, live := s.world.Battle(next)

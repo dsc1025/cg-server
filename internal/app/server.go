@@ -2,13 +2,16 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"github.com/dsc1025/cg-server/internal/character"
 	"github.com/dsc1025/cg-server/internal/game"
 	"github.com/dsc1025/cg-server/internal/network"
 	"github.com/dsc1025/cg-server/internal/protocol"
 	"github.com/dsc1025/cg-server/internal/random"
+	"github.com/dsc1025/cg-server/internal/resource"
 	"github.com/dsc1025/cg-server/internal/session"
+	"github.com/dsc1025/cg-server/internal/storage"
 	"io"
 	"net"
 	"os"
@@ -30,35 +33,60 @@ type link struct {
 	stream    protocol.Stream
 }
 type server struct {
-	loginGate        loginGateContext
-	stalls           map[game.Cell]*player
-	nextStall        int32
-	petMail          []petDelivery
-	petMailCursor    int32
-	mailbox          map[character.Key][]pendingMail
-	mailCount        int
-	ships            map[int32]*game.Ship
-	gmStore          gmAccountStore
-	petFactory       character.PetFactory
-	lastEffectSecond int64
-	guildTimeActive  bool
-	world            *game.World
-	draining         bool
-	luckRoll         func() uint32
-	itemRoll         func(int, int) int
-	itemEncounter    func(*player, int)
-	boxes            boxRuntime
-	registration     registrationConfig
-	saves            *persistence
-	policy           session.Policy
-	cfg              settings
-	socket           *network.Listener
-	table            *session.Table
-	links            map[int]*link
-	slots            []int
-	dict             []byte
-	upstream         *upstream
-	route            router
+	stopped                                 bool
+	petWatchErr, inventoryErr, itemWatchErr error
+	watchTime                               int32
+	houseChecked                            uint32
+	gameOffset                              time.Duration
+	roundOffset                             time.Duration
+	guildReviews                            map[int32]storage.Review
+	reviewQueue                             []storage.Review
+	reviewRunning                           bool
+	guildUpdates                            map[int32]*pendingJob
+	guildSequences                          map[int32]int32
+	guilds                                  storage.GuildRegistry
+	guildDB                                 guildStore
+	loginGate                               loginGateContext
+	stalls                                  map[game.Cell]*player
+	nextStall                               int32
+	petMail                                 []petDelivery
+	petLogEnabled                           bool
+	petLogLastScan                          int64
+	petMailCursor                           int32
+	mailbox                                 map[character.Key][]pendingMail
+	mailCount                               int
+	ships                                   map[int32]*game.Ship
+	gmStore                                 gmAccountStore
+	petFactory                              character.PetFactory
+	lastEffectSecond                        int64
+	guildTimeActive                         bool
+	world                                   *game.World
+	wear                                    game.WearRules
+	draining                                bool
+	luckRoll                                func() uint32
+	itemRoll                                func(int, int) int
+	itemEncounter                           func(*link, int, time.Time)
+	boxes                                   boxRuntime
+	dungeonSlots                            *resource.DungeonSlots
+	dungeonWorkers                          resource.DungeonWorkers
+	dungeonBuilds                           [2]*resource.DungeonBuild
+	dungeonExpiry                           []*resource.DungeonLifetime
+	dungeonClock                            int
+	registration                            registrationConfig
+	saves                                   *persistence
+	policy                                  session.Policy
+	rescuePercent                           *int32
+	morphMode                               int32
+	macroThresholds                         [2]int32
+	noCompress                              int32
+	cfg                                     settings
+	socket                                  *network.Listener
+	table                                   *session.Table
+	links                                   map[int]*link
+	slots                                   []int
+	dict                                    []byte
+	upstream                                *upstream
+	route                                   router
 }
 
 func runServer(ctx context.Context, cfg settings, c network.Config, out io.Writer) error {
@@ -82,15 +110,9 @@ func runServer(ctx context.Context, cfg settings, c network.Config, out io.Write
 	v := cfg.setup.Numbers
 	s.policy = session.Policy{Interval: uint32(v["fctime"]), Count: uint32(v["fccount"]), Wait: uint32(v["fcwait"]), KickFast: v["unfairuserdown"] == 1, KickMacro: v["macrouserdown"] == 1}
 	s.route.onlineElsewhere = s.table.OnlineElsewhere
-	s.route.handlers = reports(s.policy, cfg.messages[1382], nil)
-	defer func() {
-		for _, p := range s.links {
-			p.peer.Close()
-		}
-		for _, p := range s.links {
-			p.peer.Wait()
-		}
-	}()
+	s.route.handlers = reports(&s.policy, cfg.messages[1382], nil)
+	s.noCompress = v["nocompress"]
+	defer s.closePeers()
 	if file, e := os.Open("dict_s2c.txt"); e == nil {
 		s.dict, _ = io.ReadAll(io.LimitReader(file, protocol.DictionaryLimit))
 		file.Close()
@@ -108,59 +130,10 @@ func runServer(ctx context.Context, cfg settings, c network.Config, out io.Write
 		rng := random.New(seed)
 		s.luckRoll = rng.Selection.Next
 		s.boxes.roll = rng.Selection.Between
-		s.route.handlers["warp_event"] = s.receiveWarp
-		s.route.handlers["growth"] = s.receiveGrowth
-		s.route.handlers["own_title"] = s.receiveTitle
-		s.route.handlers["title"] = s.receiveTitle
-		s.route.handlers["position"] = s.receivePosition
-		s.route.handlers["skill_order"] = s.receiveSkillOrder
-		s.route.handlers["pet_skill_order"] = s.receiveSkillOrder
-		s.route.handlers["inventory"] = s.receiveInventory
-		s.route.handlers["pet_name"] = s.receivePetName
-		s.route.handlers["pet_swap"] = s.receivePetSwap
-		s.route.handlers["pet_states"] = s.receivePetStates
-		s.route.handlers["pet_equipment"] = s.receivePetEquipment
-		s.route.handlers["bank_page"] = s.receiveBankPage
-		s.route.handlers["bank_window"] = s.receiveBankWindow
-		s.route.handlers["npc_window"] = s.receiveNPCWindow
-		s.route.handlers["party"] = s.receiveParty
-		s.route.handlers["party_window"] = s.receiveParty
-		s.route.handlers["addressbook_exchange"] = s.receiveAddressBook
-		s.route.handlers["addressbook_remove"] = s.receiveAddressBook
-		s.route.handlers["item_targets"] = s.receiveItemTargets
-		s.route.handlers["character_parameter"] = s.receiveParameter
-		s.route.handlers["skill"] = s.receiveSkill
-		s.route.handlers["recipe_list"] = s.receiveRecipes
-		s.route.handlers["item_stamp"] = s.receiveItemStamp
-		s.route.handlers["item_activation"] = s.receiveItem
-		s.route.handlers["item_use"] = s.receiveItem
-		s.route.handlers["trade_targets"] = s.receiveTrade
-		for _, key := range []string{"stall_start", "stall_browse", "stall_end", "stall_purchase"} {
-			s.route.handlers[key] = s.receiveStall
-		}
 		s.gmStore = cfg.store
-		s.route.handlers["chat"] = s.receiveChat
-		s.route.handlers["battle_command"] = s.receiveBattleCommand
-		s.route.handlers["login_gate"] = s.receiveLoginGate
-		s.route.handlers["watch_start"] = s.receiveBattleMenu
-		s.route.handlers["watch_window"] = s.receiveBattleMenu
-		s.route.handlers["mail"] = s.receiveMail
-		s.route.handlers["pet_mail"] = s.receivePetMail
-		s.route.handlers["profile_mail"] = s.receiveProfileMail
-		s.route.handlers["profile_window"] = s.receiveProfileWindow
-		s.route.handlers["shovel_window"] = s.receiveShovelWindow
-		s.route.handlers["profile_query"] = s.receiveProfileQuery
-		for _, name := range []string{"profile_contact_remove", "profile_visibility", "profile_update", "profile_categories", "profile_detail"} {
-			s.route.handlers[name] = s.receiveProfile
-		}
-		for _, name := range []string{"item_drop", "pet_drop", "gold_drop", "pickup"} {
-			s.route.handlers[name] = s.receiveGround
-		}
-		s.route.handlers["walk"] = s.receiveWalk
-		s.route.handlers["client_flags"] = s.clientFlags
-		s.route.handlers["map"] = s.mapRequest
+		s.registerGameplay()
 		s.route.handlers["select"] = s.selectCharacter(cfg.store, s.enter)
-		s.route.handlers["logout"] = reports(s.policy, cfg.messages[1382], s.logout)["logout"]
+		s.route.handlers["logout"] = reports(&s.policy, cfg.messages[1382], s.logout)["logout"]
 		s.itemRoll = func(a, b int) int { return int(rng.Battle.Between(int32(a), int32(b))) }
 		s.petFactory = character.PetFactory{
 			Data: cfg.data, Config: cfg.primary, Identity: character.NewGenerator(seed), Roll: s.itemRoll,
@@ -177,6 +150,19 @@ func runServer(ctx context.Context, cfg settings, c network.Config, out io.Write
 		}
 		defer instance.Close()
 		instanceLost = instance.Lost()
+		s.guilds, err = cfg.store.LoadGuilds(ctx)
+		if err != nil {
+			return fmt.Errorf("装载家族注册表失败：%w", err)
+		}
+		s.guildDB = cfg.store
+		for _, g := range s.guilds {
+			s.syncGuildGuardians(g)
+		}
+		reviews, err := cfg.store.LoadReviews(ctx, v["servernumber"])
+		if err != nil {
+			return fmt.Errorf("装载家族解散流水失败：%w", err)
+		}
+		s.loadGuildReviews(reviews)
 		cfg.events.print("[在线锁] 已取得数据库独占运行权，回收残留账号及 IP 锁记录共 %d 行", recovered)
 		workerCtx, stopWorkers := context.WithCancel(instance.Context(context.WithoutCancel(ctx)))
 		q, err := newOrdered(workerCtx, 4, int(v["dbquenum"]))
@@ -193,61 +179,110 @@ func runServer(ctx context.Context, cfg settings, c network.Config, out io.Write
 			}
 		}()
 		s.saves = &persistence{leaving: s.removePlayer, returned: s.returnToSelection, db: cfg.store, table: s.table, queue: q, players: make(map[session.ID]*player)}
+		s.saves.houseNotice = s.fieldPetNotice
+		s.saves.instanceLost = instanceLost
 		factory := game.NPCFactory{Config: cfg.primary, Roll: s.itemRoll, Messages: cfg.messages}
 		cfg.events.print("[世界] 固定 NPC 已生成 %d", s.world.SpawnNPCs(time.Now(), false, factory))
-		steps[game.SpawnNPC] = func(t game.Tick) error {
-			s.world.SpawnNPCs(t.Game, true, factory)
-			return nil
-		}
-		steps[game.Walk] = s.tickWalk
-		steps[game.Battles] = s.tickBattles
-		steps[game.PetMail] = s.tickPetMail
-		steps[game.NPCEvents] = s.tickNPCs
-		steps[game.Ships] = s.tickShips
-		steps[game.Boxes] = s.tickBoxes
-		steps[game.Results] = s.saves.results
+		s.dungeonWorkers.NewRandom = rng.NewDungeon
+		defer s.cancelDungeons()
+		s.bindWorldSteps(steps, workerCtx, factory)
 	}
-	loop, e := game.NewLoop(time.Now(), 0, steps)
+	loop, e := game.NewLoop(time.Unix(0, 0), 0, steps)
 	if e != nil {
 		return e
 	}
 	if _, err = fmt.Fprintf(out, "%s [就绪] cg-server %s/%s (%s)，启动耗时 %s，等待客户端连接 %s\n", time.Now().Format(time.DateTime), runtime.GOOS, runtime.GOARCH, runtime.Version(), elapsed(cfg.started), l.Address()); err != nil {
 		return err
 	}
-	delay := max(time.Millisecond, cfg.runtime.Idle)
-	ticker := time.NewTicker(delay)
-	defer ticker.Stop()
+	timer := time.NewTimer(0)
+	defer timer.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			cfg.events.print("[关闭] 收到停止请求，正在处理存档及待完成任务")
-			s.draining = true
-			loop.Drain()
-			if s.saves != nil {
-				deadline, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-				defer cancel()
-				if err := s.saves.drain(deadline); err != nil {
-					return fmt.Errorf("停止时存档未完成：%w", err)
-				}
-			}
-			if cfg.data != nil {
-				if err := cfg.data.FlushRuntime(cfg.sources()); err != nil {
-					return fmt.Errorf("运行数据写入失败：%w", err)
-				}
-			}
-			return nil
+			return s.shutdown(loop)
 		case err := <-instanceLost:
 			return fmt.Errorf("单实例锁连接失效，已停止服务，未存档进度可能丢失：%w", err)
 		case err := <-l.Failed():
-			return fmt.Errorf("网络监听中断：%w", err)
-		case now := <-ticker.C:
-			if e := loop.Step(now); e != nil {
-				return e
+			return errors.Join(fmt.Errorf("网络监听中断：%w", err), s.shutdown(loop))
+		case <-timer.C:
+			loop.SetOffset(s.gameOffset)
+			if e := loop.StepContext(ctx, time.Now()); e != nil {
+				if e == ctx.Err() {
+					return s.shutdown(loop)
+				}
+				return errors.Join(e, s.shutdown(loop))
 			}
+			timer.Reset(cfg.runtime.Idle)
 		}
 	}
 }
+
+func (s *server) bindWorldSteps(steps map[game.Phase]game.Step, workerCtx context.Context, factory game.NPCFactory) {
+	steps[game.SpawnNPC] = func(t game.Tick) error {
+		if s.world.SpawnNPCs(t.Game, true, factory) < 0 {
+			return fmt.Errorf("NPC 生成时角色与地图对象不一致")
+		}
+		return nil
+	}
+	steps[game.Walk] = s.tickWalk
+	steps[game.Battles] = s.tickBattles
+	steps[game.PetMail] = s.tickPetMail
+	steps[game.Houses] = s.tickHouses
+	steps[game.NPCEvents] = s.tickNPCs
+	steps[game.Ships] = s.tickShips
+	steps[game.Boxes] = s.tickBoxes
+	steps[game.WatchResults] = s.checkWatches
+	steps[game.Dungeons] = func(t game.Tick) error { return s.tickDungeons(workerCtx, t) }
+	steps[game.GuildReviews] = func(game.Tick) error {
+		s.pollGuildReview()
+		return nil
+	}
+	steps[game.Results] = s.saves.results
+}
+
+func (s *server) closePeers() {
+	for _, p := range s.links {
+		p.peer.Close()
+	}
+	for slot, p := range s.links {
+		p.peer.Wait()
+		delete(s.links, slot)
+	}
+	s.slots = nil
+}
+
+func (s *server) shutdown(loop *game.Loop) error {
+	if s.stopped {
+		return nil
+	}
+	s.draining = true
+	loop.Drain()
+	if s.socket != nil {
+		s.socket.Close()
+	}
+	s.cancelDungeons()
+	for _, p := range s.links {
+		p.entry.Closing = true
+		s.table.Disconnect(p.entry.ID, false)
+	}
+	if s.saves != nil {
+		if err := s.saves.drain(context.Background()); err != nil {
+			return fmt.Errorf("停止时存档未完成：%w", err)
+		}
+	}
+	s.closePeers()
+	if s.cfg.data != nil {
+		if err := s.cfg.data.FlushRuntime(s.cfg.sources()); err != nil {
+			return fmt.Errorf("运行数据写入失败：%w", err)
+		}
+	}
+	s.stopped = true
+	return nil
+}
+
 func (s *server) accept(t game.Tick) error {
+	s.watchTime = int32(t.GameTime().Unix())
 	select {
 	case err := <-s.socket.DialFailed():
 		s.cfg.events.print("[警告] 上游连接失败，将自动重试，连续失败不重复提示：%v", err)
@@ -296,7 +331,16 @@ func (s *server) attach(conn net.Conn, up bool, now time.Time) {
 	}
 }
 func (s *server) step(t game.Tick) error {
-	s.refreshEffects(t.Wall)
+	if t.Draining || s.draining {
+		for _, slot := range s.slots {
+			if p := s.links[slot]; p != nil && !s.flushBatch(p) {
+				p.entry.Closing = true
+			}
+		}
+		return nil
+	}
+	s.roundOffset = t.GameTime().Sub(t.Wall)
+	s.refreshEffects(t.GameTime())
 	for _, slot := range s.slots {
 		p := s.links[slot]
 		if s.advance(p, t.Wall) {
@@ -361,7 +405,7 @@ func (s *server) advance(p *link, now time.Time) bool {
 		return false
 	}
 	if p.eof && p.stream.Buffered() == 0 {
-		return p.peer.Pending() > 0
+		return s.flushBatch(p) && p.peer.Pending() > 0
 	}
 	if !p.eof && e.Phase() == session.Online && len(s.mailbox[p.owner]) != 0 {
 		s.flushMail(p)
@@ -380,18 +424,22 @@ func (s *server) advance(p *link, now time.Time) bool {
 		}
 		if line == nil {
 			if p.eof {
-				return p.peer.Pending() > 0
+				return s.flushBatch(p) && p.peer.Pending() > 0
 			}
 			break
 		}
 		var status outcome
 		var reply []byte
 		if e.Upstream {
+			ready := s.upstream.ready
 			status, reply = s.upstream.receive(e.ID, line)
+			if !ready && s.upstream.ready {
+				s.recheckGuildReviews()
+			}
 		} else if p.stream.Registration() {
 			status, reply = s.register(p, line)
 		} else {
-			status, reply = s.route.route(e, p.owner, line, now)
+			status, reply = s.route.routeAt(e, p.owner, line, now, now.Add(s.roundOffset))
 		}
 		if status != handled && !e.Reject() {
 			return false
@@ -404,21 +452,39 @@ func (s *server) advance(p *link, now time.Time) bool {
 		}
 	}
 	e.Poll(s.policy, uint32(now.Unix()))
-	return !e.Closing && p.batch.Flush(func(raw []byte) bool {
+	return !e.Closing && s.flushBatch(p)
+}
+
+func (s *server) flushBatch(p *link) bool {
+	return p.batch.Flush(func(raw []byte) bool {
 		b, err := p.stream.Encode(raw, s.dict, false)
 		return err == nil && p.peer.Queue(b)
 	})
+}
+
+func (s *server) sendRemoval(p *link, number int) {
+	if !p.batch.Remove(int32(number)) || !s.flushBatch(p) {
+		p.entry.Closing = true
+	}
 }
 
 func (s *server) initWorld() error {
 	s.ships = make(map[int32]*game.Ship)
 	if s.cfg.data != nil {
 		for id, ship := range s.cfg.data.Travel.Ships {
-			s.ships[id] = game.NewShip(ship)
+			if route := game.NewShip(ship); route.Scheduled() {
+				s.ships[id] = route
+			}
 		}
 	}
 	n := s.cfg.setup.Numbers
 	var err error
 	s.world, err = game.NewWorld(s.cfg.data, game.Capacity{Connections: int(n["fdnum"]), Dummies: int(n["dummynum"]), Pets: int(n["petnum"]), NPCs: int(n["othercharnum"]), Objects: int(n["objnum"]), Items: int(n["itemnum"]), Battles: int(n["battlenum"]), Dungeons: int(n["autodungeonnum"]), MapJobs: int(n["mapjobnum"])})
+	if err == nil && n["autodungeonnum"] > 0 && n["mapjobnum"] > 0 {
+		s.dungeonSlots = resource.NewDungeonSlots(int(n["autodungeonnum"]))
+		s.dungeonWorkers = resource.DungeonWorkers{Slots: s.dungeonSlots, Queue: resource.NewDungeonQueue(int(n["mapjobnum"])), Spawn: func(keys []resource.DungeonKey, now int32) bool {
+			return s.world.SpawnDungeonNPCs(keys, now, s.npcChange)
+		}}
+	}
 	return err
 }

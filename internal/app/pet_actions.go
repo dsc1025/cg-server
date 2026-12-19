@@ -7,8 +7,8 @@ import (
 	"strings"
 )
 
-func (s *server) petSlotPackets(view inventoryView, slot int, bank bool) (string, error) {
-	l, d := view.login, s.cfg.data
+func (s *server) petStatePackets(l *character.Login, slot int, bank bool) (string, error) {
+	d := s.cfg.data
 	n := protocol.Number(int32(slot))
 	pet := l.Pets[slot]
 	if pet == nil {
@@ -27,6 +27,16 @@ func (s *server) petSlotPackets(view inventoryView, slot int, bank bool) (string
 	if bank {
 		out = status + points + skills
 	}
+	return out, nil
+}
+
+func (s *server) petSlotPackets(view inventoryView, slot int, bank bool) (string, error) {
+	out, err := s.petStatePackets(view.login, slot, bank)
+	pet := view.login.Pets[slot]
+	if err != nil || pet == nil {
+		return out, err
+	}
+	n := protocol.Number(int32(slot))
 	for i := range pet.Equipment {
 		record, err := view.petRecord(pet, i)
 		if err != nil {

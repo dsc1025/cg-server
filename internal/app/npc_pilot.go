@@ -10,6 +10,9 @@ import (
 
 func (r *eventRun) npcMotion(action int32) {
 	n := r.n
+	if n.State.OtherFlags&64 == 0 {
+		r.watchArea(game.Cell{Map: n.State.MapID, Floor: n.State.Floor, X: n.State.X, Y: n.State.Y}, nil, nil, int(action))
+	}
 	record := fmt.Sprintf("%s|%d|%d|%d|%d", protocol.Number(int32(n.Object.Number())), n.State.X, n.State.Y, action, n.State.Dir)
 	source := game.Recipient{Scene: r.p.recipient.Scene, X: n.State.X, Y: n.State.Y}
 	r.viewers(source, false, func(q *link, _ *player) {

@@ -18,6 +18,30 @@ func npcWorld(t *testing.T, actors, objects, items int, defs ...resource.NPC) *W
 	return w
 }
 
+func TestNPCBatchCursor(t *testing.T) {
+	d := resource.NPC{Type: 8, Fields: [22]int32{6: 1, 20: 2}}
+	defs := make([]resource.NPC, 501)
+	for i := range defs {
+		defs[i] = d
+	}
+	w := npcWorld(t, 1, 2, 1, defs...)
+	at := time.Unix(1, 0)
+	if w.SpawnNPCs(at, true, NPCFactory{}) != 1 || w.npcCursor < 1 || w.npcCursor > 500 || w.npcSpawns[500].last != 0 {
+		t.Fatal(w.npcCursor)
+	}
+	first := w.npcCursor
+	w.SpawnNPCs(at.Add(time.Second), true, NPCFactory{})
+	if w.npcSpawns[first].last != 2000000 {
+		t.Fatal("cursor did not advance")
+	}
+	n := w.npcs.entries[0].value
+	n.State.X++
+	w.npcCursor = 0
+	if w.SpawnNPCs(at.Add(2*time.Second), true, NPCFactory{}) != -1 {
+		t.Fatal("invalid map binding")
+	}
+}
+
 func TestNPCRegistration(t *testing.T) {
 	at := time.Unix(5, 0)
 	d := resource.NPC{Type: 8, Name: strings.Repeat("门", 11), Fields: [22]int32{6: 1, 17: 10, 18: 1234, 19: 1, 20: 1}}

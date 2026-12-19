@@ -42,7 +42,7 @@ func TestProfileCardStaleConfirmation(t *testing.T) {
 			t.Fatal("open", result, out)
 		}
 	}
-	r := router{handlers: map[string]handler{"profile_window": s.receiveProfileWindow}}
+	r := gameplayRouter(s)
 	confirm := func(want *character.Item) {
 		t.Helper()
 		result, reply := r.route(p.entry, p.owner, []byte(Numbers("xD", 40, 30, 20, -1, 1)), time.Unix(101, 0))
@@ -79,7 +79,7 @@ func TestProfileCardWindow(t *testing.T) {
 		}}}
 		s.cfg.data.Messages = resource.Messages{100: "a bird"}
 		p := s.links[0]
-		r := router{handlers: map[string]handler{"profile_window": s.receiveProfileWindow, "profile_query": s.receiveProfileQuery}}
+		r := gameplayRouter(s)
 		send := func(line string) string {
 			t.Helper()
 			result, reply := r.route(p.entry, p.owner, []byte(line), time.Unix(101, 0))

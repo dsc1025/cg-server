@@ -18,7 +18,7 @@ func TestPositionRecovery(t *testing.T) {
 	if base.TimeOutServerNumber != 2 || base.DataFlags1>>16 != 1 {
 		t.Fatal()
 	}
-	for i, want := range []int{1, 0, 2, 3, 4, 1} {
+	for i, want := range []int{1, 0, 2, 3, 4, 1, 4} {
 		s := base
 		now := uint32(160)
 		switch i {
@@ -31,6 +31,9 @@ func TestPositionRecovery(t *testing.T) {
 			s.TimeOutDungeonID = 5
 		case 4:
 			s.DataFlags1 |= 5 << 16
+		case 6:
+			s.MapID = 3
+			d.Maps[resource.Location{Group: 3, Floor: 10}] = m
 		}
 		v, e := r.resolve(&s, now, i == 5)
 		if e != nil || v != want || s.DataFlags1&(savedPosition|1) != 0 || s.HP != 1 || want != 1 && s.Floor != 11 || i == 5 && s.Floor != 900 {

@@ -7,7 +7,6 @@ import (
 	"github.com/dsc1025/cg-server/internal/resource"
 	"github.com/dsc1025/cg-server/internal/session"
 	"math"
-	"sort"
 	"time"
 )
 
@@ -39,7 +38,7 @@ func (s *server) contains(c game.Cell) bool {
 	return m != nil && c.X >= 0 && c.Y >= 0 && int(c.X) < m.Width && int(c.Y) < m.Height
 }
 func (s *server) motion(p *link, v *player, event int) {
-	s.petReactions(p, v, event)
+	s.watchGround(p, v, event)
 	a := &v.login.State
 	r := fmt.Sprintf("%s|%d|%d|%d|%d", protocol.Number(int32(v.presence.Object.Number())), a.X, a.Y, event, a.Dir)
 	if event == 1 {
@@ -117,6 +116,18 @@ func (s *server) stepPlayerAt(p *link, v *player, dir int, now time.Time) bool {
 	} else {
 		ar.Transition, ar.Previous = prev.Transition, prev.Previous
 	}
+	if !v.walk.follower {
+		a.OtherFlags &^= 0x10
+	}
+	if s.itemRoll != nil {
+		roll := s.itemRoll(0, 9999)
+		if roll >= 0 && roll <= 9999 && ar.Values[1] > 0 && !refresh && !v.walk.follower && !v.walk.battle && a.OtherFlags&8 == 0 && ar.Previous*100 > int32(roll) {
+			ar.Transition, ar.Previous = 0, ar.Values[0]
+			if _, code := s.createEncounter(p, game.EncounterRequest{}, now); code == 0 {
+				v.walk.commands = ""
+			}
+		}
+	}
 	if ar.Transition < 6 {
 		ar.Transition++
 	} else if ar.Previous < ar.Values[1] {
@@ -176,6 +187,21 @@ func (s *server) walkPartyAt(p *link, v *player, dir int, now time.Time) {
 		}
 		old = c
 	}
+	q, linked := s.followPeer(v.companion)
+	if linked == nil || linked.walk.battle {
+		return
+	}
+	c := cell(q)
+	dx, dy := old.X-c.X, old.Y-c.Y
+	if c.Map != old.Map || c.Floor != old.Floor || dx < -1 || dx > 1 || dy < -1 || dy > 1 {
+		s.transferPlayers(q, point(cell(p)), now, false, nil)
+		return
+	}
+	if d := toward(dx, dy); d >= 0 {
+		s.stepPlayerAt(q, linked, d, now)
+		a := &linked.login.State
+		s.sendSelection(q, []byte(Numbers("QBt", a.X, a.Y, a.Dir)))
+	}
 }
 func (s *server) verifyWalk(p *link, v *player, x, y int32) {
 	c := cell(p)
@@ -211,39 +237,33 @@ func (s *server) tickWalk(t game.Tick) error {
 	if t.Draining {
 		return nil
 	}
-	var due []*link
-	s.watchGround(int32(t.Wall.Unix()))
-	for _, i := range s.slots {
-		p := s.links[i]
+	now := t.GameTime()
+	s.watchTime = int32(now.Unix())
+	s.world.EachPlayer(func(actor game.Actor) {
+		p := s.links[actor.Session.Slot]
 		v := s.observer(p)
-		if v == nil {
-			continue
+		if v == nil || p.entry.ID != actor.Session || p.owner != actor.Key {
+			return
 		}
-		s.expireInventory(p, v, int32(t.Wall.Unix()))
-		s.tickPeriodic(p, v, int32(t.Wall.Unix()))
+		s.expireInventory(p, v, int32(now.Unix()))
+		if s.observer(p) != v {
+			return
+		}
 		if v.walk.riding && v.timers.Fever != 0 {
-			v.walk.extraCost = v.timers.Active(&v.login.State, int32(t.Wall.Unix()), false)
+			v.walk.extraCost = v.timers.Active(&v.login.State, int32(now.Unix()), false)
 			if !v.walk.extraCost {
 				s.sendSelection(p, []byte(Numbers("MTg", v.login.State.FeverHaveTime, 0)))
 			}
 		}
-		if v.walk.commands == "" {
-			continue
-		}
 		w := v.walk
 		interval := v.login.State.WalkInterval
-		if w.speed == 0 && interval < 0 || w.speed != 0 && float32(int32(t.Wall.UnixMicro()-w.last)) >= float32(interval)*(100000/float32(w.speed)) {
-			due = append(due, p)
+		if w.commands != "" && (w.speed == 0 && interval < 0 || w.speed != 0 && float32(int32(now.UnixMicro()-w.last)) >= float32(interval)*(100000/float32(w.speed))) {
+			s.advanceWalk(p, v, now)
 		}
-	}
-	sort.Slice(due, func(i, j int) bool {
-		return s.observer(due[i]).presence.Actor.Number() < s.observer(due[j]).presence.Actor.Number()
+		if s.observer(p) == v {
+			s.tickPeriodic(p, v, int32(now.Unix()))
+		}
 	})
-	for _, p := range due {
-		if v := s.observer(p); v != nil {
-			s.advanceWalk(p, v, t.Wall)
-		}
-	}
 	return nil
 }
 func (w *walkState) tooFast(c game.Cell, now time.Time, limit int32) bool {

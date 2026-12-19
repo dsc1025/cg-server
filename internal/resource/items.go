@@ -103,6 +103,40 @@ var defaults = [79]int32{0, 0, 0, 26, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0,
 	-1, -1, -1, -1, 0, 0, 1, 0, 1, -1, -1, 0, 0, 0, 0, 0,
 	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -1, -1}
 
+func (a AutoItem) Generate(level int32, roll Random) ([79]int32, bool) {
+	f := defaults
+	if level < 1 || roll == nil {
+		return f, false
+	}
+	for i, slot := range [...]int{18, 19, 20, 21, 13} {
+		base := a.Fields[6+i]
+		whole := base / 10
+		growth, scale := float64(base-whole)/100, float64(a.Fields[1+i])/100
+		value := float64(float32(float64(float32((float64(whole)+growth)*scale)) + growth*scale*float64(level-1)))
+		low, high := value*0.9, value*1.1
+		if low < -2147483648 || low > 2147483647 || high < -2147483648 || high > 2147483647 {
+			return f, false
+		}
+		lo, hi := int(low), int(high)
+		if float64(hi) < high {
+			hi++
+		}
+		if lo > hi {
+			lo, hi = hi, lo
+		}
+		n := roll(lo, hi)
+		if n < lo || n > hi {
+			return f, false
+		}
+		f[slot] = int32(n)
+	}
+	f[0], f[1], f[3], f[5], f[6], f[7], f[70] = 99, a.Fields[13], a.Fields[12], a.Fields[14], 1, 6, level
+	if f[5] == 1 {
+		f[7] = 10
+	}
+	return f, true
+}
+
 func parseTemplate(f []string) (Template, bool) {
 	it := Template{Fields: defaults}
 	it.Text[6] = "ITEM_DeleteTimeWatched"

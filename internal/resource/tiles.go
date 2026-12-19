@@ -144,6 +144,11 @@ func (m *Map) Information(x, y int, raw uint16) uint16 {
 	}
 	return raw | 0xc100
 }
+func (d *Data) BattleResources(tile uint16) [3]int32 {
+	fields := d.tiles[tile]
+	return [3]int32(fields[8:11])
+}
+
 func (m *Map) DuelScene(t Tiles, x, y int, random func(int, int) int) (uint32, bool) {
 	if m == nil || x < 0 || y < 0 || x >= m.Width || y >= m.Height || y*m.Width+x >= len(m.Tiles) {
 		return ^uint32(0), true

@@ -104,6 +104,29 @@ func (l *Login) Recalculate(d *resource.Data, p config.Primary) error {
 }
 
 func (l *Login) recalculate(d *resource.Data, p config.Primary, r StatRules) error {
+	if err := l.recalculateOwner(d, p, r); err != nil {
+		return err
+	}
+	for _, pet := range l.Pets {
+		if err := pet.restore(l, d, r, p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (l *Login) RecalculateOwner(d *resource.Data, p config.Primary) error {
+	if d == nil || d.Skills == nil || d.Crafting == nil {
+		return ErrStatus
+	}
+	r, err := ReadStatRules(p)
+	if err != nil {
+		return err
+	}
+	return l.recalculateOwner(d, p, r)
+}
+
+func (l *Login) recalculateOwner(d *resource.Data, p config.Primary, r StatRules) error {
 	status, err := l.State.restoreStatus(l.Items, d.Skills, d.Crafting.Suits, r, l.substitute)
 	if err != nil {
 		return err
@@ -151,11 +174,6 @@ func (l *Login) recalculate(d *resource.Data, p config.Primary, r StatRules) err
 		}
 	}
 	l.Effects = d.Appearance.Effects(int(p.Integer("useheadcoverlist", 0)), ids, enabled)
-	for _, pet := range l.Pets {
-		if err = pet.restore(l, d, r, p); err != nil {
-			return err
-		}
-	}
 	return nil
 }
 func (s *Skill) techs(defs *resource.Skills, limit int32, capacity int, owner *State) {
