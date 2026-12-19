@@ -3,6 +3,7 @@ package app
 import (
 	"bufio"
 	"io"
+	"log"
 	"strings"
 	"testing"
 	"time"
@@ -182,6 +183,27 @@ func TestBattlePollTimeoutWinner(t *testing.T) {
 		if !strings.Contains(got.String(), expected) {
 			t.Fatal(got.String())
 		}
+	}
+}
+
+func TestFirstRoundDebugger(t *testing.T) {
+	s, _ := visibilityServerWithBattles(t, 2)
+	h := pollDuel(t, s, 0)
+	var trace strings.Builder
+	s.cfg.events.logger = log.New(&trace, "", 0)
+	p := s.links[0]
+	s.observer(p).login.State.Debugger = 1
+	now := time.Unix(200, 0)
+	if err := s.tickBattles(game.Tick{Wall: now}); err != nil {
+		t.Fatal(err)
+	}
+	b, ok := s.world.Battle(h)
+	if !ok || b.Phase != 2 || strings.Count(trace.String(), "menu=") != 1 || !strings.Contains(trace.String(), "menu=P|0|90|0|0|0|FFFFFFFF") {
+		t.Fatal(trace.String())
+	}
+	s.receiveBattleCommand(request{entry: p.entry, fields: []string{"Rg", "G"}, now: now})
+	if !strings.Contains(trace.String(), `op="G" state=3 ready=1`) {
+		t.Fatal(trace.String())
 	}
 }
 

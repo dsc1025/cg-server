@@ -15,6 +15,10 @@ type npcDialogue struct {
 }
 
 func (s *server) talkNPC(p *link, v *player, text string, radius int32, quiet bool, now time.Time) string {
+	return s.interactNPC(p, v, text, radius, quiet, false, now)
+}
+
+func (s *server) interactNPC(p *link, v *player, text string, radius int32, quiet, turning bool, now time.Time) string {
 	c := cell(p)
 	dir := v.login.State.Dir & 7
 	var out strings.Builder
@@ -23,7 +27,16 @@ func (s *server) talkNPC(p *link, v *player, text string, radius int32, quiet bo
 		c.Y += offsets[dir][1]
 		for _, h := range s.world.Objects.At(c) {
 			n := s.world.NPC(h)
-			if n == nil || !n.Enabled {
+			if n == nil {
+				if turning && s.world.Objects.Appearance(h).Pet != nil {
+					return ""
+				}
+				continue
+			}
+			if !n.Enabled {
+				if turning {
+					return ""
+				}
 				continue
 			}
 			kind := n.State.WhichType
@@ -63,6 +76,9 @@ func (s *server) talkNPC(p *link, v *player, text string, radius int32, quiet bo
 				if n.State.BaseImageNumber != 0 {
 					out.WriteString(s.shopMenu(p, v, n, 3))
 				}
+			}
+			if turning {
+				return out.String()
 			}
 		}
 	}

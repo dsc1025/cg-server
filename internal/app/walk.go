@@ -232,6 +232,9 @@ func (s *server) advanceWalk(p *link, v *player, now time.Time) {
 	}
 	v.login.State.Dir = int32((b - 'a') & 7)
 	s.motion(p, v, 50)
+	if reply := s.interactNPC(p, v, "", 2, false, true, now); reply != "" {
+		s.sendSelection(p, []byte(reply))
+	}
 }
 func (s *server) tickWalk(t game.Tick) error {
 	if t.Draining {

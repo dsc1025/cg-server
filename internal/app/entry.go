@@ -24,6 +24,10 @@ func (s *server) enter(p *link, selected storage.Selected, options [2]int32) boo
 	n := s.cfg.setup.Numbers
 	r := positionRules{s.cfg.data, n["servernumber"], uint32(n["timeoutsafetime"]), uint32(n["timeoutchecktime"]), s.itemRoll}
 	a := &l.State
+	a.Debugger = 0
+	if s.registration.isDebugger(string(key.Account)) {
+		a.Debugger = 1
+	}
 	s.restoreMembership(a, key)
 	resolved, err := r.resolve(a, uint32(now), false)
 	if err != nil {

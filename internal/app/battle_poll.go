@@ -76,6 +76,9 @@ func (s *server) requestBattleCommands(h battleHandle, b *game.BattleRuntime, no
 			}
 			request := b.CommandRequest(e, s.cfg.data, v.limits.Bag, &petMask)
 			s.sendSelection(p, []byte(details+textPacket("LYIm", request)+textPacket("LYIm", scene)))
+			if b.Phase == 1 && v.login.State.Debugger != 0 {
+				s.cfg.events.print("[战斗] 首轮 battle=%d actor=%d menu=%s pet=%d sideFlags=%X sceneBytes=%d closing=%t", b.Number, e.Actor.Number, request, v.login.State.DefaultPet, b.SideFlags, len(scene), p.entry.Closing)
+			}
 		}
 	}
 	s.battleWatchers(b, scene)

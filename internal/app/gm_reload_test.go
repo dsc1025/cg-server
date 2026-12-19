@@ -6,13 +6,15 @@ import (
 	"github.com/dsc1025/cg-server/internal/protocol"
 	"github.com/dsc1025/cg-server/internal/session"
 	"github.com/dsc1025/cg-server/internal/storage"
+	"io"
 	"strings"
 	"testing"
 	"time"
 )
 
 func checkGMReload(t *testing.T, cfg settings) {
-	s, p, _ := authServer(t, nil)
+	s, p, client := authServer(t, nil)
+	go io.Copy(io.Discard, client)
 	s.cfg = cfg
 	if err := s.initWorld(); err != nil {
 		t.Fatal(err)
@@ -184,6 +186,35 @@ func checkGMReload(t *testing.T, cfg settings) {
 		reload()
 		if v.login.Pets[0] == nil || v.login.Pets[0].UUID != pet.UUID || v.login.Pets[1] != nil || v.login.Items[8] == nil || v.login.Items[9] != nil {
 			t.Fatal("saved return")
+		}
+	})
+	t.Run("DebuggerRelog", func(t *testing.T) {
+		relog := func() {
+			t.Helper()
+			if !s.logout(e.ID, p.owner) {
+				t.Fatal("logout")
+			}
+			drainUntil(t, s.saves.queue, func() bool { return len(s.saves.queue.pending) == 0 })
+			v = enter()
+		}
+		send := func(cmd string) string {
+			a := &v.login.State
+			return route("uSr " + protocol.Number(a.X) + " " + protocol.Number(a.Y) + " " + protocol.Escape("P|["+cmd+"]") + " 0 3 0 \n")
+		}
+		level := v.login.State.Level
+		send("deldebug alice")
+		if s.registration.isDebugger("alice") || v.login.State.Debugger == 0 {
+			t.Fatal("list change should apply on next login")
+		}
+		relog()
+		if v.login.State.Debugger != 0 || send("level 21") != textPacket("Zd", "GM command denied.") || v.login.State.Level != level {
+			t.Fatal("removed debugger retained access")
+		}
+		s.registration.debug = []string{"alice"}
+		relog()
+		send("level 21")
+		if v.login.State.Debugger != 1 || v.login.State.Level != 21 {
+			t.Fatal("existing character did not gain debugger access")
 		}
 	})
 }

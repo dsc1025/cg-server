@@ -121,6 +121,44 @@ func TestNPCEventOwners(t *testing.T) {
 	}
 }
 
+func TestHallTurn(t *testing.T) {
+	r, _, reply := scriptFixture(t)
+	t.Chdir("../..")
+	r.n.Definition.Argument = "EVE_6039.txt"
+	r.cfg.data.Messages = resource.Messages{12275: "传送"}
+	r.v.walk.commands = "AC"
+	r.advanceWalk(r.p, r.v, r.now)
+	if r.p.entry.HasWindow(11, 326) {
+		t.Fatal("wrong direction")
+	}
+	r.advanceWalk(r.p, r.v, r.now)
+	if !r.p.entry.HasWindow(11, 326) || r.p.entry.Closing {
+		t.Fatal("missing soldier dialogue")
+	}
+	reply(8, "")
+	if r.p.entry.HasWindow(11, 326) {
+		t.Fatal("declined")
+	}
+	c := frontCell(r.p, r.v)
+	c.X++
+	if !r.world.Objects.Move(r.n.Object, c) {
+		t.Fatal("move soldier")
+	}
+	r.n.State.X = c.X
+	r.n.State.Dir = 4
+	r.v.walk.commands = "C"
+	r.advanceWalk(r.p, r.v, r.now)
+	if r.p.entry.HasWindow(11, 326) {
+		t.Fatal("sideways soldier two cells away")
+	}
+	r.n.State.Dir = 6
+	r.v.walk.commands = "C"
+	r.advanceWalk(r.p, r.v, r.now)
+	if !r.p.entry.HasWindow(11, 326) {
+		t.Fatal("facing soldier two cells away")
+	}
+}
+
 func TestHallTalk(t *testing.T) {
 	r, run, reply := scriptFixture(t)
 	t.Chdir("../..")

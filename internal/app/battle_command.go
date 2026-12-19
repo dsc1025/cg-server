@@ -112,6 +112,9 @@ func (s *server) receiveBattleCommand(q request) (outcome, []byte) {
 		return handled, nil
 	}
 	result := b.Submit(n, game.BattleInput{Command: text, Page: v.inventoryPage, Maximum: v.limits.Bag}, s.cfg.data)
+	if b.Round == 0 && v.login.State.Debugger != 0 {
+		s.cfg.events.print("[战斗] 首轮回令 battle=%d actor=%d op=%q state=%d ready=%X violation=%t", b.Number, n, text[:min(1, len(text))], b.Entry(n).Actor.State, b.ReadyMask(), result.Violation)
+	}
 	if result.Violation && s.cfg.setup.Numbers["anitcheatingflg"] != 0 {
 		p.entry.Closing = true
 	}
