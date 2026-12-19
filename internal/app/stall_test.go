@@ -180,6 +180,56 @@ func TestStallPurchase(t *testing.T) {
 	}
 }
 
+func TestStallToBankReload(t *testing.T) {
+	s, seller, move, send, start, browse := stallFixture(t)
+	move(1, 41)
+	buyer := s.observer(s.links[1])
+	buyer.login.State.MaxPoolItemHaveLimit = 20
+	buyer.login.State.MaxPoolPetHaveLimit = 5
+	buyer.login.Bank = map[int]*character.Item{}
+	buyer.login.BankPets = map[int]*character.Pet{}
+	seller.petEat[0] = 321
+	item, pet := seller.login.Items[8], seller.login.Pets[0]
+	send(0, 100, start)
+	send(1, 100, browse)
+	for _, slot := range []int32{8, 0} {
+		if got := send(1, 101, Numbers("wAo", slot)); !strings.HasSuffix(got, Numbers("Yx", 0)) {
+			t.Fatal("purchase", slot, got)
+		}
+	}
+	send(0, 102, "JMh \n")
+	if got := send(1, 103, Numbers("rh", 0)); got == "" {
+		t.Fatal("bank closed")
+	}
+	command := func(op string) string {
+		t.Helper()
+		return send(1, 104, strings.TrimSuffix(Numbers("xD", 41, 30, 339, int32(buyer.presence.Object.Number()), 0), "\n")+op+" \n")
+	}
+	for _, op := range []string{"I|8|100", "P|0|100", "G|10"} {
+		if got := command(op); got == "" || strings.Contains(got, "%!") {
+			t.Fatal("deposit", op, got)
+		}
+	}
+	if buyer.login.Bank[0] != item || buyer.login.BankPets[0] != pet || buyer.petEat[0] != 0 || pet.Fields[46] != 217 {
+		t.Fatal("bank ownership", pet.Fields[46])
+	}
+	for _, op := range []string{"I|8|100", "P|0|100"} {
+		if got := command(op); got != "" {
+			t.Fatal("duplicate deposit", op, got)
+		}
+	}
+	a, b := reloadExchange(t, seller), reloadExchange(t, buyer)
+	if a.State.Gold != 50 || b.State.Gold != 40 || b.State.PoolGold != 10 || a.Items[8] != nil || a.Pets[0] != nil || b.Items[8] != nil || b.Pets[0] != nil {
+		t.Fatal("balances", a.State.Gold, b.State.Gold, b.State.PoolGold)
+	}
+	if stored := b.Bank[0]; stored == nil || stored.Fields[0] != item.Fields[0] || stored.Fields[9] != item.Fields[9] {
+		t.Fatal("stored item", stored)
+	}
+	if stored := b.BankPets[0]; stored == nil || stored.Text[0] != "bird" || stored.Text[2] != b.State.CDKey || stored.Fields[46] != 217 {
+		t.Fatal("stored pet", stored)
+	}
+}
+
 func TestStallRelease(t *testing.T) {
 	for _, disconnect := range []bool{false, true} {
 		s, a, move, send, start, browse := stallFixture(t)

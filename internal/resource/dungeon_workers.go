@@ -81,7 +81,7 @@ func (w *DungeonWorkers) Start(ctx context.Context, d *Data, worker int, name st
 	}
 	b.source = d.Encounters[b.sourceIndex]
 	roll := func(lo, hi int) int { return int(rng.Floor.Between(int32(lo), int32(hi))) }
-	plan, ok := b.config.Plan(d.tiles, d.Maps, check, roll)
+	plan, ok := b.config.plan(d.tiles, d.Maps, check, roll, d.Warps)
 	if !ok {
 		return fail()
 	}

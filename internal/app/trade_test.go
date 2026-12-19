@@ -152,7 +152,12 @@ func reloadExchange(t *testing.T, m *player) *character.Login {
 	t.Helper()
 	m.bundle.Main[265] = storage.Cell{Text: string(m.lock.Key.Account), Valid: true}
 	m.bundle.Main[49] = storage.Cell{Text: "1", Valid: true}
-	m.login.Bank, m.login.BankPets = map[int]*character.Item{}, map[int]*character.Pet{}
+	if m.login.Bank == nil {
+		m.login.Bank = map[int]*character.Item{}
+	}
+	if m.login.BankPets == nil {
+		m.login.BankPets = map[int]*character.Pet{}
+	}
 	snap, err := m.bundle.LoginSnapshot(m.lock.Key, &m.login, m.login.State, m.petEat)
 	if err != nil {
 		t.Fatal(err)

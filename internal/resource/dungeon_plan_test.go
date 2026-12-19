@@ -7,6 +7,40 @@ import (
 	"github.com/dsc1025/cg-server/internal/random"
 )
 
+func TestDungeonOutsideWarps(t *testing.T) {
+	tiles := Tiles{0: {1, 1, 1}}
+	c := DungeonConfig{Fields: [116]int32{6: 10, 10: 58, 12: 20, 36: 1, 37: 1}}
+	m := &Map{Width: 40, Height: 40}
+	maps := Maps{{Floor: 10}: m, {Floor: 20}: m}
+	end := Point{Location: Location{Floor: 20}}
+	warps := map[Point]Point{end: {Location: Location{Floor: 10}, X: 22, Y: 7}}
+	check := func(loc Location, x, y int) bool { _, used := warps[Point{loc, x, y}]; return !used }
+	first := true
+	roll := func(lo, hi int) int {
+		if first && hi == 58 {
+			first = false
+			return hi
+		}
+		return lo
+	}
+	for _, floor := range []int32{20, 10} {
+		c.Fields[12] = floor
+		p, ok := c.plan(tiles, maps, check, roll, warps)
+		if !ok || first || p.Positions[1] != 0 {
+			t.Fatal(floor, p)
+		}
+		links := p.OrdinaryWarps(&c, 0, 1, [4]int{1, 2, 3, 4}, Point{})
+		if len(links) != 2 || !links[0].BothWays || links[1].BothWays || links[1].To.Floor != uint32(floor) {
+			t.Fatal(links)
+		}
+	}
+	c.Fields[12] = 20
+	warps[end] = Point{Location: Location{Group: 1, Floor: 42}}
+	if _, ok := c.plan(tiles, maps, check, roll, warps); ok {
+		t.Fatal("occupied dungeon entrance")
+	}
+}
+
 func TestDungeonRoomPlan(t *testing.T) {
 	c := DungeonConfig{Text: [3]string{"", "B", "F"}, Fields: [116]int32{6: 10, 7: 1, 8: 2, 9: 8, 10: 9, 12: 20, 13: 11, 14: 20, 15: 19, 16: 30, 19: 200123, 20: 124, 22: 125, 26: 126, 27: 200201, 28: 200202, 29: 203, 30: 204, 31: 205, 32: 206, 35: 1, 36: 2, 37: 3, 38: 38, 39: 42, 40: 30, 41: 34, 42: 8, 43: 11, 44: 8, 45: 12, 47: 10, 48: 15, 52: 4, 54: 1001, 55: 103, 98: 1, 99: 70, 114: 8, 115: 9}}
 	tiles := Tiles{125: {3, 3}, 126: {2, 2}}

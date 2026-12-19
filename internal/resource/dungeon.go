@@ -107,6 +107,7 @@ func (c *DungeonConfig) Due(t time.Time, times map[int32]Schedule, a *ActiveDung
 }
 
 type DungeonPlan struct {
+	exitOnly    bool
 	Count       int
 	Positions   [4]int
 	Special     [9]int
@@ -118,6 +119,10 @@ type DecorationGroup struct {
 }
 
 func (c *DungeonConfig) Plan(t Tiles, maps Maps, check func(Location, int, int) bool, r Random) (DungeonPlan, bool) {
+	return c.plan(t, maps, check, r, nil)
+}
+
+func (c *DungeonConfig) plan(t Tiles, maps Maps, check func(Location, int, int) bool, r Random, warps map[Point]Point) (DungeonPlan, bool) {
 	var p DungeonPlan
 	if r == nil || check == nil {
 		return p, false
@@ -158,15 +163,22 @@ func (c *DungeonConfig) Plan(t Tiles, maps Maps, check func(Location, int, int) 
 			break
 		}
 		loc := Location{int(f[j]), uint32(f[j+1])}
+		m := maps[loc]
+		if m == nil {
+			return DungeonPlan{}, false
+		}
 		ok := false
 		for range 100 {
 			x, y := r(int(f[j+2]), int(f[j+4])), r(int(f[j+3]), int(f[j+5]))
-			if !check(loc, x, y) {
+			if x < 0 || y < 0 || x >= m.Width || y >= m.Height {
 				continue
 			}
-			m := maps[loc]
-			if m == nil || x < 0 || y < 0 || x >= m.Width || y >= m.Height {
-				return DungeonPlan{}, false
+			if !check(loc, x, y) {
+				to, used := warps[Point{loc, x, y}]
+				if i != 1 || f[94] != 0 || f[j+2] != f[j+4] || f[j+3] != f[j+5] || !used || to.Group == 1 {
+					continue
+				}
+				p.exitOnly = true
 			}
 			p.Positions[i*2], p.Positions[i*2+1] = x, y
 			ok = true

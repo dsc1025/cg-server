@@ -35,7 +35,9 @@ func (p DungeonPlan) OrdinaryWarps(c *DungeonConfig, index, floor int, stairs [4
 	}
 	result := []DungeonWarp{link}
 	if index == p.Count-1 && f[12] != 0 && f[94] == 0 {
-		result = append(result, DungeonWarp{Point{loc, stairs[2], stairs[3]}, p.outside(c, 1), imageID(f[30]), imageID(f[29]), f[114], f[52], true})
+		end := p.outside(c, 1)
+		bothWays := !p.exitOnly && end != p.outside(c, 0)
+		result = append(result, DungeonWarp{Point{loc, stairs[2], stairs[3]}, end, imageID(f[30]), imageID(f[29]), f[114], f[52], bothWays})
 	}
 	return result
 }
