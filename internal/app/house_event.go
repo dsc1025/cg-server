@@ -2,6 +2,7 @@ package app
 
 import (
 	"strings"
+	"time"
 
 	"github.com/dsc1025/cg-server/internal/character"
 	"github.com/dsc1025/cg-server/internal/game"
@@ -56,19 +57,28 @@ func (s *server) receiveHouseEvent(q request) (outcome, []byte) {
 		return handled, nil
 	}
 	s.verifyWalk(p, v, n(3), n(4))
+	v.walk.commands = ""
 	c := cell(p)
 	if d := n(5); d >= 0 && d < 8 {
 		c.X += offsets[d][0]
 		c.Y += offsets[d][1]
 	}
 	var success int32
-	if to, ok := s.houseDestination(v, c, event, q.now.Unix()); ok && s.transferPlayers(p, point(to), q.now, false, nil) {
+	if s.useHouseDoor(p, v, c, event, q.now) {
 		success = 1
-		if event == 11 {
-			s.world.RestoreHouse(v.presence, &v.login, int32(q.now.Unix()), s.cfg.primary, s.fieldPetNotice)
-		}
 	}
 	return handled, []byte(Numbers("EZ", n(2), success))
+}
+
+func (s *server) useHouseDoor(p *link, v *player, c game.Cell, event int32, now time.Time) bool {
+	to, ok := s.houseDestination(v, c, event, now.Unix())
+	if !ok || !s.transferPlayers(p, point(to), now, false, nil) {
+		return false
+	}
+	if event == 11 {
+		s.world.RestoreHouse(v.presence, &v.login, int32(now.Unix()), s.cfg.primary, s.fieldPetNotice)
+	}
+	return true
 }
 
 func (s *server) houseDestination(v *player, c game.Cell, event int32, now int64) (game.Cell, bool) {
@@ -96,6 +106,12 @@ func (s *server) houseDestination(v *player, c game.Cell, event int32, now int64
 			}
 			required, _, _ := eventNumber(strings.TrimSpace(first))
 			id, _, _ = eventNumber(strings.TrimSpace(second))
+			for _, room := range s.cfg.data.Rooms {
+				if room[0] == id && room[1] == 0 && required == 0 {
+					required = 1
+					break
+				}
+			}
 			if required != 0 && (required != 1 || !s.world.HouseEntryAllowed(&v.login.State, id, now)) {
 				return game.Cell{}, false
 			}

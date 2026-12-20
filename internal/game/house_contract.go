@@ -1,7 +1,9 @@
 package game
 
 import (
+	"log"
 	"math"
+	"os"
 	"strconv"
 	"strings"
 
@@ -46,18 +48,44 @@ func (h *houseSign) store(c resource.HouseContract) bool {
 	return true
 }
 
-func (h *houseSign) canSign(a *character.State, now int64, duration int32) bool {
-	return h.dir != "" && duration > 0 && now >= 0 && now <= math.MaxInt32-int64(duration) && h.contract.Identifier == "" && int64(a.HouseLimit) <= now
+func (h *houseSign) canSign(now int64, duration int32) bool {
+	return h.dir != "" && duration > 0 && now >= 0 && now <= math.MaxInt32-int64(duration) && h.contract.Identifier == ""
 }
 
-func (h *houseSign) sign(a *character.State, now int64, duration int32) bool {
-	if !h.canSign(a, now, duration) {
+func (h *houseSign) sign(a *character.State, now int64, duration int32, previous *houseSign) bool {
+	if !h.canSign(now, duration) {
 		return false
+	}
+	dest := h.cells[1]
+	if previous != nil {
+		if !previous.owns(a) || previous.room == h.room {
+			return false
+		}
+		src := previous.cells[1]
+		old, err := resource.LoadContract(previous.dir, int(src.Floor), int(src.X), int(src.Y))
+		if err != nil || old != previous.contract {
+			return false
+		}
+		if _, err := resource.LoadContract(h.dir, int(dest.Floor), int(dest.X), int(dest.Y)); !os.IsNotExist(err) {
+			return false
+		}
 	}
 	c := resource.HouseContract{Account: a.CDKey, Registration: a.Registration, Character: a.Name, Identifier: a.CDKey + "_" + strconv.FormatInt(now, 10), Expires: int32(now) + duration}
-	if !h.store(c) {
+	if c.Store(h.dir, int(dest.Floor), int(dest.X), int(dest.Y)) != nil {
 		return false
 	}
+	if previous != nil {
+		src := previous.cells[1]
+		if err := resource.RemoveContract(previous.dir, int(src.Floor), int(src.X), int(src.Y)); err != nil {
+			if undo := resource.RemoveContract(h.dir, int(dest.Floor), int(dest.X), int(dest.Y)); undo != nil {
+				log.Printf("[房屋] 换房回滚失败 source=%d target=%d err=%v rollback=%v", previous.room, h.room, err, undo)
+			}
+			return false
+		}
+		previous.contract = resource.HouseContract{}
+		previous.active = 0
+	}
+	h.contract = c
 	a.HouseID, a.HouseLimit = h.room, c.Expires
 	h.active = 1
 	return true

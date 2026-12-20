@@ -243,6 +243,15 @@ func (r *eventRun) action(line string) bool {
 		return ok && rest == "" || text == "" || text == "+" || text == "-"
 	case strings.HasPrefix(line, "sethouselimit"):
 		return r.world.SetHouseLimit(a, r.now.Unix(), line[13:])
+	case strings.HasPrefix(line, "sethouse"):
+		room, duration, found := strings.Cut(line[8:], ",")
+		id, ok := eventInt(room)
+		days, valid := eventInt(duration)
+		expires := r.now.Unix() + int64(days)*86400
+		if !found || !ok || !valid || days <= 0 || expires < 0 || expires > 2147483647 || r.v.presence == nil {
+			return false
+		}
+		return r.world.SetGMRoom(r.v.presence, &r.v.login, id, int32(expires), r.cfg.messages)
 	case strings.HasPrefix(line, "setvisitor"):
 		value, ok := eventInt(line[10:])
 		if !ok {

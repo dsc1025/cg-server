@@ -126,7 +126,7 @@ func (s *server) dropPet(p *link, v *player, slot int, now int32) string {
 	} else {
 		c, _, _ = s.dropCell(p, v, 0, true)
 	}
-	if c.Map == 3 {
+	if c.Map == 3 && !s.world.CanPlaceHouse(v.presence, &v.login, c, now, pet) {
 		return textPacket("Zd", s.cfg.messages[530])
 	}
 	battle := v.login.State.DefaultPet == int32(slot)
@@ -160,7 +160,7 @@ func (s *server) dropItem(p *link, v *player, slot int, now int32, bury bool) st
 	c := cell(p)
 	deleted := item.Fields[53] == 1
 	if !deleted {
-		if c.Map == 3 {
+		if c.Map == 3 && (bury || !s.world.CanPlaceHouse(v.presence, l, c, now, nil)) {
 			return textPacket("Zd", s.cfg.messages[529])
 		}
 		if bury {

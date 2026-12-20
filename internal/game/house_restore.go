@@ -3,7 +3,6 @@ package game
 import (
 	"github.com/dsc1025/cg-server/internal/character"
 	"github.com/dsc1025/cg-server/internal/config"
-	"github.com/dsc1025/cg-server/internal/resource"
 )
 
 func (w *World) restoreFloor(p *Presence, l *character.Login, now int64) int32 {
@@ -31,21 +30,16 @@ func (w *World) restoreFloor(p *Presence, l *character.Login, now int64) int32 {
 	if !ok || !w.Objects.contains(c) || w.HouseSaving(c) {
 		return 0
 	}
-	for _, item := range l.House {
-		if !w.Objects.contains(Cell{3, c.Floor, item.Fields[75], item.Fields[76]}) {
-			item.Fields[75], item.Fields[76] = c.X, c.Y
-		}
+	var migration houseMigration
+	if !w.planHouseLayout(&migration.layout, c, l, nil, false) {
+		return 0
 	}
-	for _, pet := range l.HousePets {
-		if !w.Objects.data.Walkable(resource.Location{Group: 3, Floor: uint32(c.Floor)}, int(pet.Fields[71]), int(pet.Fields[72])) {
-			pet.Fields[71], pet.Fields[72] = c.X, c.Y
-		}
-	}
+	w.commitHouse(&migration, l)
 	a.HouseID, a.HouseLimit = 1, 0
 	return c.Floor
 }
 
-func (w *World) restoreHousePet(l *character.Login, src *character.Pet, floor, now int32, cfg config.Primary) (Handle[Object], bool) {
+func (w *World) restoreHousePet(l *character.Login, src *character.Pet, c Cell, now int32, cfg config.Primary) (Handle[Object], bool) {
 	var zero Handle[Object]
 	pet := *src
 	for i, item := range pet.Equipment {
@@ -55,10 +49,8 @@ func (w *World) restoreHousePet(l *character.Login, src *character.Pet, floor, n
 		}
 	}
 	f := &pet.Fields
-	f[3], f[4], f[5], f[6] = 3, floor, f[71], f[72]
-	if !w.Objects.data.Walkable(resource.Location{Group: 3, Floor: uint32(floor)}, int(f[5]), int(f[6])) {
-		return zero, false
-	}
+	f[3], f[4], f[5], f[6] = 3, c.Floor, c.X, c.Y
+	f[71], f[72] = c.X, c.Y
 	owner := *l
 	owner.Pets = map[int]*character.Pet{0: &pet}
 	if owner.RecalculatePet(0, w.Objects.data, cfg) != nil {
@@ -69,7 +61,7 @@ func (w *World) restoreHousePet(l *character.Login, src *character.Pet, floor, n
 	if !w.editAssets([]assetOwner{{ground: true, presence: &g.presence, login: &g.login}}, func() bool { return true }) {
 		return zero, false
 	}
-	h, ok := w.Objects.Add(Object{Fields: [12]int32{1, int32(g.presence.Pets[0].Number()), 3, f[5], f[6], floor, 10: now, 11: now >> 31}})
+	h, ok := w.Objects.Add(Object{Fields: [12]int32{1, int32(g.presence.Pets[0].Number()), 3, f[5], f[6], c.Floor, 10: now, 11: now >> 31}})
 	if !ok {
 		for _, i := range g.presence.Items {
 			w.items.Release(i)
@@ -93,6 +85,12 @@ func (w *World) RestoreHouse(p *Presence, l *character.Login, now int32, cfg con
 	if floor <= 0 || w.houseSaves[floor] != nil {
 		return false
 	}
+	room := w.houseRoom(l.State.HouseID)
+	entrance := Cell{3, floor, room[7], room[8]}
+	var layout houseLayout
+	if !w.planHouseLayout(&layout, entrance, l, nil, false) {
+		return false
+	}
 	ok := true
 	for _, pets := range []bool{false, true} {
 		var placed []Handle[Object]
@@ -108,13 +106,21 @@ func (w *World) RestoreHouse(p *Presence, l *character.Login, now int32, cfg con
 				if pet == nil {
 					continue
 				}
-				h, success = w.restoreHousePet(l, pet, floor, now, cfg)
+				if !w.Objects.contains(Cell{3, floor, pet.Fields[71], pet.Fields[72]}) {
+					success = false
+					break
+				}
+				h, success = w.restoreHousePet(l, pet, layout.pets[i], now, cfg)
 			} else {
 				item := l.House[i]
 				if item == nil {
 					continue
 				}
-				h, success = w.PlaceBox(Cell{3, floor, item.Fields[75], item.Fields[76]}, item, now)
+				if !w.Objects.contains(Cell{3, floor, item.Fields[75], item.Fields[76]}) {
+					success = false
+					break
+				}
+				h, success = w.PlaceBox(layout.items[i], item, now)
 			}
 			if !success {
 				break

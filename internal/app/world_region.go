@@ -32,20 +32,14 @@ func (s *server) readRegion(bounds [6]int32, project bool) (mapRegion, error) {
 	x, y = max(0, x), max(0, y)
 	right, bottom = min(right, int32(m.Width)), min(bottom, int32(m.Height))
 	r.bounds = [6]int32{group, floor, x, y, right, bottom}
-	pendingEvent := uint16(0)
 	for row := y; row < bottom; row++ {
 		for col := x; col < right; col++ {
 			idx := int(row)*m.Width + int(col)
-			raw := pendingEvent
-			pendingEvent = 0
+			var raw uint16
 			if m.Extension != nil {
 				raw |= m.Collision[idx]
 			}
 			if group == 3 && m.Tiles[idx] == 0x735 {
-				if project {
-					pendingEvent = 10
-					break
-				}
 				raw |= 10
 			} else if _, ok := s.cfg.data.Warps[point(game.Cell{Map: group, Floor: floor, X: col, Y: row})]; ok {
 				raw |= 10
@@ -84,9 +78,6 @@ func (s *server) readRegion(bounds [6]int32, project bool) (mapRegion, error) {
 			}
 			r.layers[2] = append(r.layers[2], raw)
 		}
-	}
-	if pendingEvent != 0 {
-		r.layers[2] = append(r.layers[2], pendingEvent)
 	}
 	return r, nil
 }

@@ -41,7 +41,7 @@ func (s *server) objectRecord(h game.Handle[game.Object]) (string, error) {
 		var name, title, extra string
 		var flags int
 		if npc := view.NPC; npc != nil {
-			if npc.BaseImageNumber == 0 {
+			if npc.BaseImageNumber == 0 && npc.WhichType != 45 {
 				return "", nil
 			}
 			kind, dir, image, name = 1, npc.Dir, npc.BaseImageNumber, npc.Name

@@ -36,6 +36,35 @@ func (w *World) houseFloor(p *Presence, a *character.State, now int64, expired b
 	return 0
 }
 
+func (w *World) CanPlaceHouse(p *Presence, l *character.Login, c Cell, now int32, pet *character.Pet) bool {
+	a := &l.State
+	if c.Map != 3 || c.Floor <= 0 || a.HouseLimit <= now || w.HouseSaving(c) || w.houseFloor(p, a, int64(now), false) != c.Floor {
+		return false
+	}
+	actor, ok := w.players.Lookup(p.Actor)
+	if !ok || w.byKey[actor.Key] != p || actor.Key.Registration != a.Registration || string(actor.Key.Account) != a.CDKey {
+		return false
+	}
+	r := w.houseRoom(a.HouseID)
+	left := min(20, int(r[9])) - len(l.House)
+	if pet != nil {
+		if pet.Fields[0] != 3 || pet.Fields[56] != 0 || pet.Text[3] != "" && pet.Text[3] != a.CDKey {
+			return false
+		}
+		left = min(5, int(r[10])) - len(l.HousePets)
+	}
+	for h := range w.ground {
+		o, ok := w.Objects.Get(h)
+		if !ok || o.Fields[2] != 3 || o.Fields[5] != c.Floor {
+			continue
+		}
+		if pet == nil && o.Fields[0] == 2 || pet != nil && o.Fields[0] == 1 && w.housePet(h, a.CDKey) != nil {
+			left--
+		}
+	}
+	return left > 0
+}
+
 func (w *World) HouseSnapshot(p *Presence, l *character.Login, now int64, freeze bool) (*character.Login, *HouseSave, bool) {
 	floor := w.houseFloor(p, &l.State, now, true)
 	if floor == 0 {

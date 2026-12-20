@@ -30,6 +30,8 @@ func TestHouseSaveRetry(t *testing.T) {
 	d := s.cfg.data
 	d.Rooms = [][18]int32{{0: 1, 7: 1, 8: 1, 15: 20, 16: 35}}
 	m := &resource.Map{Width: 10, Height: 10, HouseRoom: 1}
+	m.SetWalkable(1, 2, 1)
+	m.SetWalkable(2, 2, 1)
 	m.SetWalkable(2, 3, 1)
 	d.Maps[resource.Location{Group: 3, Floor: 21}] = m
 	a := &v.login.State
@@ -118,12 +120,59 @@ func TestHouseSaveRetry(t *testing.T) {
 	}
 }
 
+func TestHouseMoveWallRecovery(t *testing.T) {
+	s, v, _ := cardFixture(t, "")
+	d := s.cfg.data
+	d.Rooms = [][18]int32{
+		{0: 1, 7: 5, 8: 6, 15: 20, 16: 21},
+		{0: 2, 7: 4, 8: 8, 15: 30, 16: 31},
+	}
+	for _, room := range d.Rooms {
+		m := &resource.Map{Width: 10, Height: 10, HouseRoom: room[0], Extension: []byte{1}}
+		if room[0] == 1 {
+			m.SetWalkable(3, 7, -1)
+		}
+		d.Maps[resource.Location{Group: 3, Floor: uint32(room[16])}] = m
+	}
+	l := &v.login
+	l.State.HouseID = 2
+	l.House = map[int]*character.Item{0: {Fields: [79]int32{0: 200, 75: 3, 76: 7}}}
+	l.HousePets = map[int]*character.Pet{0: {Fields: [73]int32{0: 3, 71: 3, 72: 7}, UUID: "room"}}
+	restore := func() bool { return s.world.RestoreHouse(v.presence, l, 50, s.cfg.primary, nil) }
+	if !restore() {
+		t.Fatal("source restore")
+	}
+	l.House[1] = &character.Item{Fields: [79]int32{0: 201, 75: 4, 76: 4}}
+	if !s.world.SetGMRoom(v.presence, l, 1, 100, s.cfg.messages) {
+		t.Fatal("move")
+	}
+	door := game.Cell{Map: 3, Floor: 21, X: 5, Y: 6}
+	if len(s.world.Objects.At(door)) != 0 || !restore() || len(s.world.Objects.At(game.Cell{Map: 3, Floor: 21, X: 4, Y: 4})) != 1 {
+		t.Fatal("move must relocate blocked assets and preserve walkable positions")
+	}
+	snapshot, save, ok := s.world.HouseSnapshot(v.presence, l, 50, true)
+	if !ok || len(snapshot.House) != 2 || len(snapshot.HousePets) != 1 {
+		t.Fatal("snapshot")
+	}
+	save.Finish(true, nil)
+	l.House, l.HousePets = snapshot.House, snapshot.HousePets
+	for _, item := range l.House {
+		item.Fields[75], item.Fields[76] = 3, 7
+	}
+	l.HousePets[0].Fields[71], l.HousePets[0].Fields[72] = 3, 7
+	if !restore() || !restore() || len(s.world.Objects.At(door)) != 0 || len(s.world.GroundObjects()) != 3 {
+		t.Fatal("recover old wall coordinates exactly once")
+	}
+}
+
 func TestHouseEmptyAndExpired(t *testing.T) {
 	s, v, _ := cardFixture(t, "")
 	d := s.cfg.data
 	d.Rooms = [][18]int32{{0: 1, 7: 1, 8: 1, 15: 20, 16: 35}, {0: 7, 1: 1, 15: 40, 16: 40}}
 	m := &resource.Map{Width: 10, Height: 10, HouseRoom: 1}
 	m.SetWalkable(1, 1, 1)
+	m.SetWalkable(2, 1, 1)
+	m.SetWalkable(3, 1, 1)
 	d.Maps[resource.Location{Group: 3, Floor: 21}] = m
 	v.login.State.HouseID = 1
 	c := game.Cell{Map: 3, Floor: 21, X: 1, Y: 1}
@@ -138,7 +187,7 @@ func TestHouseEmptyAndExpired(t *testing.T) {
 	v.login.State.HouseID, v.login.State.HouseLimit = 7, 50
 	v.login.House = map[int]*character.Item{0: {Fields: [79]int32{75: 20, 76: 2}}}
 	v.login.HousePets = map[int]*character.Pet{0: {Fields: [73]int32{0: 3, 71: 20, 72: 2}}}
-	if !s.world.RestoreHouse(v.presence, &v.login, 50, s.cfg.primary, nil) || v.login.State.HouseID != 1 || v.login.State.HouseLimit != 0 || len(s.world.Objects.At(c)) != 2 {
+	if !s.world.RestoreHouse(v.presence, &v.login, 50, s.cfg.primary, nil) || v.login.State.HouseID != 1 || v.login.State.HouseLimit != 0 || len(s.world.Objects.At(c)) != 0 || len(s.world.Objects.At(game.Cell{Map: 3, Floor: 21, X: 3, Y: 1})) != 2 {
 		t.Fatal("expired recovery")
 	}
 }

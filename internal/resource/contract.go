@@ -55,6 +55,9 @@ func (c HouseContract) Store(dir string, floor, x, y int) error {
 	if err != nil || !c.valid() {
 		return os.ErrInvalid
 	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
 	return replaceFile(p, []byte(fmt.Sprintf("%s\n%d\n%s\n%d\n%s\n", c.Account, c.Registration, c.Character, c.Expires, c.Identifier)))
 }
 func LoadContract(dir string, floor, x, y int) (HouseContract, error) {

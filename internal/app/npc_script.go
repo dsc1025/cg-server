@@ -94,6 +94,23 @@ func (r *eventRun) execute(e *eventScript, resume int) string {
 	return r.out.String()
 }
 
+func (e *eventScript) houseAction() (string, int) {
+	for i := e.pc; i < len(e.lines); i++ {
+		next, valid := eventLine(e.lines[i])
+		if !valid {
+			break
+		}
+		if next == "" {
+			continue
+		}
+		if strings.HasPrefix(next, "sethouse") {
+			return next, i + 1
+		}
+		break
+	}
+	return "", e.pc
+}
+
 func (r *eventRun) run(e *eventScript, resume int) {
 	target := e.labels[resume]
 	replay := resume == 16 && target == ""
@@ -245,6 +262,19 @@ func (r *eventRun) run(e *eventScript, resume int) {
 			r.window(e, line, replay)
 			return
 		default:
+			if strings.HasPrefix(line, "addgold-") {
+				if next, pc := e.houseAction(); next != "" {
+					gold := r.v.login.State.Gold
+					charge := eventRun{server: r.server, v: r.v, now: r.now}
+					if !charge.action(line) || !r.action(next) {
+						r.v.login.State.Gold = gold
+						return
+					}
+					r.out.WriteString(charge.out.String())
+					e.pc = pc
+					continue
+				}
+			}
 			if !r.action(line) {
 				return
 			}

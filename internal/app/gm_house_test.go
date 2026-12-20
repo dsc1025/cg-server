@@ -38,7 +38,7 @@ func TestGMRooms(t *testing.T) {
 	}
 	v.login.House = map[int]*character.Item{0: {Fields: [79]int32{75: 2, 76: 3}}}
 	check("roomset 7 60", gmChat("roomset 7 OK", 0)+gmChat("    Rest 0:00:60", 0))
-	if v.login.House[0].Fields[75] != 15 || v.login.House[0].Fields[76] != 16 {
+	if v.login.House[0].Fields[75] != 15 || v.login.House[0].Fields[76] != 14 {
 		t.Fatal("migration")
 	}
 	check("roomset 7 0", gmChat("roomset 7 OK", 0)+gmChat("    Rest 0:00:00", 0))

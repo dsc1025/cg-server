@@ -15,6 +15,61 @@ func checkHouseRecovery(t *testing.T, cfg settings) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Run("MoveClearOfDoor", func(t *testing.T) {
+		w, err := game.NewWorld(d, game.Capacity{Connections: 1, Items: 20, Pets: 5, Objects: 26, Battles: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		link := s.links[0]
+		l := &character.Login{State: s.observer(link).login.State}
+		l.State.Floor, l.State.X, l.State.Y = 1000, 187, 17
+		l.State.HouseID = 1
+		p, ok := w.Enter(link.entry.ID, link.owner, l)
+		if !ok {
+			t.Fatal("enter")
+		}
+		defer w.Leave(p)
+		for _, id := range []int32{2, 3, 1, 1800} {
+			door, ok := w.HouseInstance(id, p.Actor.Number())
+			if !ok {
+				t.Fatal("room", id)
+			}
+			l.House = make(map[int]*character.Item)
+			l.HousePets = make(map[int]*character.Pet)
+			for _, room := range d.Rooms {
+				if room[0] != id {
+					continue
+				}
+				for i := range int(room[9]) {
+					l.House[i] = &character.Item{Fields: [79]int32{75: door.X, 76: door.Y}}
+				}
+				for i := range int(room[10]) {
+					l.HousePets[i] = &character.Pet{Fields: [73]int32{71: door.X, 72: door.Y}}
+				}
+			}
+			if !w.SetGMRoom(p, l, id, 500, nil) {
+				t.Fatal("move", id)
+			}
+			spots := make(map[[2]int32]bool)
+			check := func(x, y int32) {
+				dx, dy := x-door.X, y-door.Y
+				if dx >= -1 && dx <= 1 && dy >= -1 && dy <= 1 || !d.Walkable(point(door).Location, int(x), int(y)) {
+					t.Fatal("unsafe spot", id, x, y)
+				}
+				spots[[2]int32{x, y}] = true
+			}
+			for _, item := range l.House {
+				check(item.Fields[75], item.Fields[76])
+			}
+			for _, pet := range l.HousePets {
+				check(pet.Fields[71], pet.Fields[72])
+			}
+			t.Logf("room %d, %d assets, %d distinct spots", id, len(l.House)+len(l.HousePets), len(spots))
+			if len(spots) != len(l.House)+len(l.HousePets) {
+				t.Fatal("unexpected stacking", id)
+			}
+		}
+	})
 	var cells [2]game.Cell
 	for i := range cells {
 		c, ok := w.HouseInstance(1, i)

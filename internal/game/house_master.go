@@ -76,13 +76,13 @@ func (w *World) HouseStatus(n *NPC, l *character.Login, now int64, duration int3
 	if h == nil {
 		return resource.HouseContract{}, false, false
 	}
-	offer := h.canSign(&l.State, now, duration) && h.deedSlot(l) >= 0
+	offer := h.canSign(now, duration) && h.deedSlot(l) >= 0
 	return h.contract, offer, offer && w.houseOccupied(h.room)
 }
 
 func (w *World) SignHouse(n *NPC, p *Presence, l *character.Login, now int64, duration int32, notify func(NPCChange)) int {
 	h := n.house
-	if h == nil || w.NPC(n.Object) != n || !h.canSign(&l.State, now, duration) || w.houseOccupied(h.room) {
+	if h == nil || w.NPC(n.Object) != n || !h.canSign(now, duration) || w.houseOccupied(h.room) {
 		return -1
 	}
 	slot := h.deedSlot(l)
@@ -100,9 +100,25 @@ func (w *World) SignHouse(n *NPC, p *Presence, l *character.Login, now int64, du
 		}
 		source := l.State.HouseID
 		var migration houseMigration
+		var previous *NPC
 		if source != 0 {
 			r := w.houseRoom(source)
-			if r == nil || r[1] != 0 || !w.planHouseMove(&migration, p, l, source, h.room) {
+			if r == nil || source == h.room {
+				return -1
+			}
+			if r[1] != 0 {
+				for _, entry := range w.npcs.entries {
+					candidate := entry.value
+					if candidate != nil && candidate.house != nil && candidate.house.owns(&l.State) {
+						previous = candidate
+						break
+					}
+				}
+				if previous == nil || previous.State.WhichType != 45 || w.NPC(previous.Object) != previous {
+					return -1
+				}
+			}
+			if !w.planHouseMove(&migration, p, l, source, h.room) {
 				return -1
 			}
 		}
@@ -110,28 +126,46 @@ func (w *World) SignHouse(n *NPC, p *Presence, l *character.Login, now int64, du
 		if !ok || !w.Objects.Move(n.Object, h.cells[1]) {
 			return -1
 		}
-		if !w.moveHouseContents(&migration) || !h.sign(&l.State, now, duration) {
+		var prior *houseSign
+		if previous != nil {
+			prior = previous.house
+			if !w.Objects.Move(previous.Object, prior.cells[0]) {
+				w.Objects.Move(n.Object, old.Cell())
+				return -1
+			}
+		}
+		if !w.moveHouseContents(&migration) || !h.sign(&l.State, now, duration, prior) {
 			w.rollbackHouse(&migration)
+			if previous != nil {
+				w.Objects.Move(previous.Object, prior.cells[prior.active])
+			}
 			w.Objects.Move(n.Object, old.Cell())
 			return -1
 		}
 		l.Items[slot] = nil
 		p.Items = slices.Delete(p.Items, idx, idx+1)
 		w.items.Release(handle)
+		if previous != nil {
+			w.applySign(previous, prior)
+		}
 		w.applySign(n, h)
 		w.commitHouse(&migration, l)
-		h.refresh(notify)
+		if previous != nil {
+			prior.refresh(previous.Object, notify)
+		}
+		h.refresh(n.Object, notify)
 		return slot
 	}
 	return -1
 }
 
-func (h *houseSign) refresh(notify func(NPCChange)) {
-	for i, c := range h.cells {
-		if h.markers[i] < 100000 && notify != nil {
-			notify(NPCChange{Cell: c, Region: true})
-		}
+func (h *houseSign) refresh(object Handle[Object], notify func(NPCChange)) {
+	if notify == nil {
+		return
 	}
+	old := 1 - h.active
+	notify(NPCChange{Object: object, Cell: h.cells[old], Remove: true, Region: h.markers[old] < 100000})
+	notify(NPCChange{Object: object, Cell: h.cells[h.active], Show: true, Region: h.markers[h.active] < 100000})
 }
 
 func (w *World) ExpireHouses(now int64, owner func(int32, resource.HouseContract) (*Presence, *character.Login, bool), exit func(int32, Cell), notify func(NPCChange)) {
@@ -178,6 +212,6 @@ func (w *World) ExpireHouses(now int64, owner func(int32, resource.HouseContract
 			}
 		}
 		w.applySign(n, h)
-		h.refresh(notify)
+		h.refresh(n.Object, notify)
 	}
 }

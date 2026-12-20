@@ -11,7 +11,7 @@ import (
 )
 
 func TestHouseContractLifecycle(t *testing.T) {
-	dir := t.TempDir()
+	dir := filepath.Join(t.TempDir(), "house")
 	h := &houseSign{dir: dir, room: 9, cells: [2]Cell{1: {0, 22, 3, 4}}}
 	a := character.State{CDKey: "a", Registration: 5, Name: "甲", HouseLimit: 100}
 	pool, _ := NewSlots[NPC](0, 1)
@@ -24,10 +24,10 @@ func TestHouseContractLifecycle(t *testing.T) {
 			t.Fatal(got, err, h.contract, a.HouseLimit)
 		}
 	}
-	if h.sign(&a, 99, 10) || h.sign(&a, 100, 0) || h.sign(&a, math.MaxInt32, 1) || !h.canSign(&a, math.MaxInt32-1, 1) {
+	if h.sign(&a, -1, 10, nil) || h.sign(&a, 100, 0, nil) || h.sign(&a, math.MaxInt32, 1, nil) || !h.canSign(math.MaxInt32-1, 1) {
 		t.Fatal("sign bounds")
 	}
-	if !h.sign(&a, 100, 10) || a.HouseID != 9 || h.active != 1 || h.sign(&a, 111, 10) {
+	if !h.sign(&a, 100, 10, nil) || a.HouseID != 9 || h.active != 1 || h.sign(&a, 111, 10, nil) {
 		t.Fatal("sign")
 	}
 	c := resource.HouseContract{Account: "a", Character: "甲", Registration: 5, Identifier: "a_100", Expires: 110}
