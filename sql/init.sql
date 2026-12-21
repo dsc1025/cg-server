@@ -1,3 +1,5 @@
+USE cgmsv_go;
+
 SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 CREATE TABLE `tbl_addressbook` (
@@ -2169,3 +2171,10 @@ CREATE TABLE `tbl_user` (
   `ExpFlg` tinyint NOT NULL DEFAULT '0',
   PRIMARY KEY (`CdKey`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `tbl_registration_quota` (
+  `source_ip` varchar(45) CHARACTER SET ascii NOT NULL,
+  `last_success` bigint NOT NULL DEFAULT 0,
+  `daily_count` int NOT NULL DEFAULT 0,
+  PRIMARY KEY (`source_ip`)
+) ENGINE=InnoDB;

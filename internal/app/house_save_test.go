@@ -67,29 +67,48 @@ func TestHouseSaveRetry(t *testing.T) {
 		}
 		removed[h]++
 	}
+	other := s.observer(s.links[1])
+	other.login.State.MapID, other.login.State.Floor = 3, 21
+	other.login.State.ItemLimit = 28
+	other.login.Items = make([]*character.Item, 28)
+	checkFrozen := func() {
+		t.Helper()
+		for _, h := range objects {
+			o, ok := s.world.Objects.Get(h)
+			if !ok || !s.world.FrozenGround(h) || s.world.ReleaseGround(h) {
+				t.Fatal("asset not frozen", h)
+			}
+			slot := 8
+			if o.Fields[0] == 1 {
+				slot = 0
+			}
+			if _, ok := s.world.PickAsset(other.presence, &other.login, h, slot, func() bool {
+				t.Fatal("pickup while saving", h)
+				return true
+			}); ok {
+				t.Fatal("pickup", h)
+			}
+		}
+	}
 	if !s.logout(p.entry.ID, p.owner) {
 		t.Fatal("logout")
 	}
+	checkFrozen()
 	drainUntil(t, q, func() bool { return len(q.pending) == 1 && q.pending[0].phase == retryable })
 	if !s.world.HouseSaving(c) || db.saves != 0 {
 		t.Fatal("failed save lost freeze")
 	}
 	s.watchTime = 100000
 	s.watchArea(c, nil, nil, 0)
-	for _, h := range objects {
-		if !s.world.GroundActive(h) || s.world.ReleaseGround(h) {
-			t.Fatal("release while saving")
-		}
+	checkFrozen()
+	if err := s.saves.results(game.Tick{}); err != nil {
+		t.Fatal(err)
 	}
-	other := s.observer(s.links[1])
-	other.login.State.MapID, other.login.State.Floor = 3, 21
-	if _, ok := s.world.PickAsset(other.presence, &other.login, objects[0], 8, func() bool { t.Fatal("pickup while saving"); return true }); ok {
-		t.Fatal("pickup")
-	}
-	if !q.retry(q.pending[0]) {
-		t.Fatal("retry")
-	}
+	checkFrozen()
 	drainUntil(t, q, func() bool { return len(q.pending) == 0 })
+	if s.world.HouseSaving(c) || len(s.world.GroundObjects()) != 0 {
+		t.Fatal("automatic retry did not release room")
+	}
 	v.houseSave.Finish(true, s.saves.houseNotice)
 	for _, h := range objects {
 		if removed[h] != 1 {
