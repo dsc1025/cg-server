@@ -74,7 +74,7 @@ func (s *server) interactNPC(p *link, v *player, text string, radius int32, quie
 				}
 			case 25:
 				if n.State.BaseImageNumber != 0 {
-					out.WriteString(s.shopMenu(p, v, n, 3))
+					out.WriteString(s.shopMenu(p, v, n, 3, 0))
 				}
 			}
 			if turning {
@@ -91,21 +91,27 @@ func npcWindow(p *link, v *player, n *game.NPC, kind, mask, seq, cancel int32, t
 		return ""
 	}
 	v.dialogue = npcDialogue{object: n.Object, sequence: seq}
+	if seq >= 333 && seq <= 335 {
+		text = fmt.Sprintf("%d|%s", p.entry.ShopSerial(), text)
+	}
 	return strings.TrimSuffix(Numbers("BZ", kind, mask, seq, object), "\n") + protocol.Escape(text) + " \n"
 }
 
-func (s *server) shopMenu(p *link, v *player, n *game.NPC, field int) string {
+func (s *server) shopMenu(p *link, v *player, n *game.NPC, field int, parent uint64) string {
 	args := shopFields(n)
 	msg, ok := s.cfg.data.Messages[args[field]]
-	if !ok || args[2] < 0 || args[field] < 0 {
+	if args[2] < 0 || (field != 8 && (!ok || args[field] < 0)) {
 		return ""
 	}
-	return shopPrompt(p, v, n, msg, args[2])
+	return shopPrompt(p, v, n, msg, args[2], field == 8, parent)
 }
 
-func shopPrompt(p *link, v *player, n *game.NPC, msg string, mode int32) string {
-	text := fmt.Sprintf("%d|%s|%s|%d", n.State.BaseImageNumber, n.State.Name, msg, mode)
-	if len(text) >= 1024 {
+func shopPrompt(p *link, v *player, n *game.NPC, msg string, mode int32, refresh bool, parent uint64) string {
+	text := fmt.Sprintf("%d|%d|%s|%s|%d", parent, n.State.BaseImageNumber, n.State.Name, msg, mode)
+	if refresh {
+		text += "|refresh"
+	}
+	if len(text)+21 >= 1024 {
 		return ""
 	}
 	return npcWindow(p, v, n, 5, 0, 333, 2, text, 0)
@@ -161,18 +167,16 @@ func (s *server) receiveNPCWindow(q request) (outcome, []byte) {
 	if n.State.WhichType != 25 || n.State.BaseImageNumber == 0 || seq < 333 {
 		return handled, nil
 	}
+	parent := p.entry.ShopSerial()
 	if button == 2 && seq != 333 {
-		return handled, []byte(s.shopMenu(p, v, n, 3))
+		return handled, []byte(s.shopMenu(p, v, n, 3, parent))
 	}
-	for len(q.fields) > 6 && q.fields[len(q.fields)-1] == "" {
-		q.fields = q.fields[:len(q.fields)-1]
-	}
-	if button != 0 || len(q.fields) != 7 {
+	if button != 0 || len(q.fields) != 8 {
 		return handled, nil
 	}
-	reply := protocol.Unescape(q.fields[6])
-	if seq == 333 && len(reply) != 0 && (reply[0] == '1' || reply[0] == '2') {
-		return handled, []byte(s.shopList(p, v, n, reply[0] == '1', int32(q.now.Unix())))
+	reply := protocol.Unescape(q.fields[7])
+	if seq == 333 && (reply == "1" || reply == "2") {
+		return handled, []byte(s.shopList(p, v, n, reply == "1", int32(q.now.Unix())))
 	}
 	if seq == 334 || seq == 335 {
 		now := int32(q.now.Unix())
@@ -186,9 +190,9 @@ func (s *server) receiveNPCWindow(q request) (outcome, []byte) {
 			if updates != "" {
 				reason = "部分成交。" + reason
 			}
-			return handled, []byte(updates + shopPrompt(p, v, n, reason, shopFields(n)[2]))
+			return handled, []byte(updates + shopPrompt(p, v, n, reason, shopFields(n)[2], false, parent))
 		}
-		return handled, []byte(updates + s.shopMenu(p, v, n, 8))
+		return handled, []byte(updates + s.shopMenu(p, v, n, 8, parent))
 	}
 	return handled, nil
 }

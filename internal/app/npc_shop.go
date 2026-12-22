@@ -62,7 +62,7 @@ func (s *server) shopList(p *link, v *player, n *game.NPC, buy bool, now int32) 
 	args := shopFields(n)
 	view := inventoryView{s.cfg, &v.login, now}
 	var b strings.Builder
-	fmt.Fprintf(&b, "%d|%s|", n.State.BaseImageNumber, n.State.Name)
+	fmt.Fprintf(&b, "%d|%d|%s|", p.entry.ShopSerial(), n.State.BaseImageNumber, n.State.Name)
 	start, end, kind, seq := 7, 8, int32(7), int32(334)
 	if buy {
 		start, end, kind, seq = 4, 7, 6, 335
@@ -124,7 +124,7 @@ func (s *server) shopList(p *link, v *player, n *game.NPC, buy bool, now int32) 
 				shopNumber(price, price < 0), wire, flags, prepared(item.Text[2], 63), prepared(effects, 1023), available, unit)
 		}
 	}
-	if b.Len() >= 32768 {
+	if b.Len()+21 >= 32768 {
 		return ""
 	}
 	return npcWindow(p, v, n, kind, 0, seq, -1, strings.TrimSuffix(b.String(), "|"), 0, 2)

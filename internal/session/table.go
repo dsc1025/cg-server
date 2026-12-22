@@ -19,6 +19,7 @@ type Entry struct {
 	Last           uint32
 	errors         uint32
 	limit          int32
+	shopSerial     uint64
 }
 type Table struct {
 	capacity int

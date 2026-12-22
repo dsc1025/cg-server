@@ -22,10 +22,17 @@ func (e *Entry) OpenWindow(object, sequence, cancel int32, buttons ...int32) boo
 	if e.phase != Online || e.Closing {
 		return false
 	}
+	if sequence >= 333 && sequence <= 335 {
+		if e.shopSerial == ^uint64(0) {
+			return false
+		}
+		e.shopSerial++
+	}
 	e.window = &window{e.ID, e.owner, e.scene, object, sequence, cancel, slices.Clone(buttons)}
 	return true
 }
-func (e *Entry) CloseWindow() { e.window = nil }
+func (e *Entry) ShopSerial() uint64 { return e.shopSerial }
+func (e *Entry) CloseWindow()       { e.window = nil }
 func (e *Entry) HasWindow(object, sequence int32) bool {
 	w := e.window
 	return w != nil && !e.Closing && e.ID == w.session && e.Owns(w.owner) && e.scene == w.scene && object == w.object && sequence == w.sequence

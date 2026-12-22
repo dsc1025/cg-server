@@ -5,6 +5,7 @@ import (
 	"github.com/dsc1025/cg-server/internal/protocol"
 	"github.com/dsc1025/cg-server/internal/resource"
 	"github.com/dsc1025/cg-server/internal/session"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -41,8 +42,16 @@ func shopStockFixture(t *testing.T, products string) (*server, *player, *game.NP
 
 func shopReply(t *testing.T, s *server, p *link, seq, object, button int32, text string) string {
 	t.Helper()
+	return shopReplySerial(t, s, p, seq, object, button, text, p.entry.ShopSerial())
+}
+
+func shopReplySerial(t *testing.T, s *server, p *link, seq, object, button int32, text string, serial uint64) string {
+	t.Helper()
 	r := gameplayRouter(s)
 	line := strings.TrimSuffix(Numbers("xD", p.recipient.X, p.recipient.Y, seq, object, button), "\n")
+	if seq >= 333 && seq <= 335 {
+		line += strconv.FormatUint(serial, 10) + " "
+	}
 	if text != "" {
 		line += protocol.Escape(text) + " "
 	}
@@ -51,6 +60,61 @@ func shopReply(t *testing.T, s *server, p *link, seq, object, button int32, text
 		t.Fatal(result, line)
 	}
 	return string(reply)
+}
+
+func TestShopSerial(t *testing.T) {
+	s, v, n, send := shopFixture(t)
+	p := s.links[0]
+	obj := int32(n.Object.Number())
+	v.login.State.Gold = 500
+	v.login.State.ItemLimit = 28
+	menu := send("hi")
+	first := p.entry.ShopSerial()
+	check := func(out string, parent uint64) {
+		t.Helper()
+		current := p.entry.ShopSerial()
+		prefix := " " + strconv.FormatUint(current, 10) + "|" + strconv.FormatUint(parent, 10) + "|"
+		if current <= parent || !strings.Contains(out, prefix) {
+			t.Fatal(current, parent, out)
+		}
+	}
+	check(menu, 0)
+	if shopReply(t, s, p, 333, obj, 0, "") != "" || !p.entry.HasWindow(obj, 333) {
+		t.Fatal("truncated request consumed menu")
+	}
+	check(shopReply(t, s, p, 333, obj, 0, "1"), first)
+	order := p.entry.ShopSerial()
+	result := shopReply(t, s, p, 335, obj, 0, "0|1")
+	check(result, order)
+	if !strings.Contains(result, "|refresh") || v.login.State.Gold != 440 {
+		t.Fatal(result)
+	}
+	refresh := p.entry.ShopSerial()
+	if shopReplySerial(t, s, p, 333, obj, 0, "1", first) != "" || !p.entry.HasWindow(obj, 333) {
+		t.Fatal("old menu consumed refresh")
+	}
+	check(shopReply(t, s, p, 333, obj, 0, "1"), refresh)
+	next := p.entry.ShopSerial()
+	for _, serial := range []uint64{0, order, next + 1} {
+		if shopReplySerial(t, s, p, 335, obj, 0, "0|1", serial) != "" || !p.entry.HasWindow(obj, 335) || v.login.State.Gold != 440 {
+			t.Fatal("stale purchase", serial)
+		}
+	}
+	check(shopReply(t, s, p, 335, obj, 2, ""), next)
+	menuID := p.entry.ShopSerial()
+	check(shopReply(t, s, p, 333, obj, 0, "2"), menuID)
+	sale := p.entry.ShopSerial()
+	send("hi")
+	shopReply(t, s, p, 333, obj, 0, "2")
+	if shopReplySerial(t, s, p, 334, obj, 0, "9|1", sale) != "" || !p.entry.HasWindow(obj, 334) || v.login.State.Gold != 440 {
+		t.Fatal("old sale consumed reopened window")
+	}
+	current := p.entry.ShopSerial()
+	rejected := shopReply(t, s, p, 334, obj, 0, "27|1")
+	check(rejected, current)
+	if strings.Contains(rejected, "|refresh") || v.login.State.Gold != 440 {
+		t.Fatal("rejected sale", rejected)
+	}
 }
 
 func TestNPCDialogue(t *testing.T) {

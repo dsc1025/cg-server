@@ -5,6 +5,7 @@ import (
 	"github.com/dsc1025/cg-server/internal/character"
 	"github.com/dsc1025/cg-server/internal/protocol"
 	"github.com/dsc1025/cg-server/internal/session"
+	"strconv"
 	"time"
 )
 
@@ -235,7 +236,18 @@ func (r router) routeAt(e *session.Entry, owner character.Key, line []byte, wall
 			if len(f) < 6 {
 				return failed, nil
 			}
-			if !e.Confirm(protocol.Integer(f[4]), protocol.Integer(f[3]), protocol.Integer(f[5])) {
+			seq, button := protocol.Integer(f[3]), protocol.Integer(f[5])
+			if seq >= 333 && seq <= 335 {
+				for len(f) > 6 && f[len(f)-1] == "" {
+					f = f[:len(f)-1]
+				}
+				if protocol.Field(f, 6) != strconv.FormatUint(e.ShopSerial(), 10) ||
+					(button == 0 && len(f) != 8) || (button != 0 && len(f) != 7) {
+					return handled, nil
+				}
+				req.fields = f
+			}
+			if !e.Confirm(protocol.Integer(f[4]), seq, button) {
 				return handled, nil
 			}
 		}

@@ -2,6 +2,7 @@ package app
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -53,7 +54,11 @@ func TestGameplayWindows(t *testing.T) {
 			}
 			submit := func(object int32) {
 				t.Helper()
-				status, _ := s.route.route(p.entry, p.owner, []byte(Numbers("xD", 40, 30, tc.seq, object, 0)), time.Unix(100, 0))
+				line := Numbers("xD", 40, 30, tc.seq, object, 0)
+				if tc.seq >= 333 && tc.seq <= 335 {
+					line = strings.TrimSuffix(line, "\n") + strconv.FormatUint(p.entry.ShopSerial(), 10) + " 1 \n"
+				}
+				status, _ := s.route.route(p.entry, p.owner, []byte(line), time.Unix(100, 0))
 				if status != handled {
 					t.Fatal(tc.seq, status, calls)
 				}
