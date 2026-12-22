@@ -36,7 +36,7 @@ func (s *server) useIncense(p *link, v *player, view inventoryView, slot int, in
 			}
 		}
 		item := l.Items[slot]
-		if inverse && item.Fields[45] != 8 || !inverse && item.Fields[45] != 7 {
+		if !validIncense(item, inverse) {
 			return "", true
 		}
 		name := item.Text[0]

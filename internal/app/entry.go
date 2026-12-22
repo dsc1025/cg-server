@@ -77,7 +77,11 @@ func (s *server) enter(p *link, selected storage.Selected, options [2]int32) boo
 		s.world.Leave(presence)
 		return false
 	}
+	v.shortcuts.items = selected.Shortcuts
 	s.sendSelection(p, packets)
+	if !e.Closing {
+		s.sendSelection(p, s.shortcutPacket(v, -1, 0))
+	}
 	if e.Closing || !s.table.Loaded(id, key, true) {
 		s.world.Leave(presence)
 		return false

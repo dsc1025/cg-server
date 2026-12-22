@@ -23,6 +23,7 @@ type settings struct {
 	events   eventLog
 	data     *resource.Data
 	store    *storage.Store
+	shortcut *storage.Store
 	primary  config.Primary
 	setup    config.Setup
 	runtime  config.Runtime
@@ -119,6 +120,12 @@ func serve(cfg settings, stdout io.Writer) error {
 		}
 		cfg.events.print("[数据库] 必要表和字段检查通过，耗时 %s", elapsed(begin))
 		cfg.store = pool
+		shortcuts, err := storage.OpenShortcuts(db)
+		if err != nil {
+			return fmt.Errorf("快捷栏数据库配置失败：%w", err)
+		}
+		l.own(func() (bool, error) { return true, shortcuts.Close() })
+		cfg.shortcut = shortcuts
 		return runServer(ctx, cfg, c, stdout)
 	}, time.Sleep)
 	if err == nil {

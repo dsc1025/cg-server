@@ -46,19 +46,19 @@ func (s *Store) Transfer(ctx context.Context, from character.Key, to character.A
 		if e != nil {
 			return e
 		}
+		var found int
+		e = tx.QueryRowContext(ctx, "SELECT 1 FROM tbl_character_shortcut"+byKey+" LIMIT 1 FOR UPDATE", to, next).Scan(&found)
+		if e == nil {
+			return ErrConflict
+		}
+		if e != sql.ErrNoRows {
+			return e
+		}
 		if e = one(ctx, tx, "UPDATE tbl_character SET CdKey=?,RegistNumber=?,DataPlaceNumber=? WHERE CdKey=? AND RegistNumber=?", to, next, slot, from.Account, from.Registration); e != nil {
 			return e
 		}
-		for _, table := range []string{"tbl_item", "tbl_pet", "tbl_skill", "tbl_addressbook"} {
-			args := []any{to, next}
-			fields := "CdKey=?,RegistNumber=?"
-			if table == "tbl_pet" {
-				fields += ",NamedCdKey=?,OwnerCdKey=?"
-				args = append(args, to, to)
-			}
-			if _, e = tx.ExecContext(ctx, "UPDATE "+table+" SET "+fields+" WHERE CdKey=? AND RegistNumber=?", append(args, from.Account, from.Registration)...); e != nil {
-				return e
-			}
+		if e = moveRelations(ctx, tx, from, to, next); e != nil {
+			return e
 		}
 		for _, k := range keys {
 			if e := one(ctx, tx, "DELETE FROM tbl_lock WHERE CdKey=? AND ServerName='movechar' AND RegistNumber=-1 AND LoginTime=0", k); e != nil {
@@ -72,6 +72,22 @@ func (s *Store) Transfer(ctx context.Context, from character.Key, to character.A
 	}
 	return next, nil
 }
+
+func moveRelations(ctx context.Context, tx *sql.Tx, from character.Key, to character.AccountID, next int32) error {
+	for _, table := range []string{"tbl_item", "tbl_pet", "tbl_skill", "tbl_addressbook", "tbl_character_shortcut"} {
+		args := []any{to, next}
+		fields := "CdKey=?,RegistNumber=?"
+		if table == "tbl_pet" {
+			fields += ",NamedCdKey=?,OwnerCdKey=?"
+			args = append(args, to, to)
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE "+table+" SET "+fields+byKey, append(args, from.Account, from.Registration)...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func freePlace(p sql.NullInt32) (int32, error) {
 	if !p.Valid {
 		return 0, nil

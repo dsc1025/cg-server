@@ -16,6 +16,7 @@ type writer interface {
 	Save(context.Context, storage.Lock, storage.Snapshot, storage.Limits) error
 }
 type player struct {
+	shortcuts            shortcutState
 	following, companion partyCandidate
 	guildInvite          *guildInvitation
 	guildTargets         []partyCandidate

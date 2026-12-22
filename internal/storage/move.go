@@ -53,7 +53,7 @@ func (s *Store) MoveCharacter(ctx context.Context, k character.Key, to character
 		if err = rows.Err(); err != nil {
 			return err
 		}
-		for _, table := range []string{"tbl_character", "tbl_item", "tbl_pet", "tbl_skill", "tbl_addressbook"} {
+		for _, table := range []string{"tbl_character", "tbl_item", "tbl_pet", "tbl_skill", "tbl_addressbook", "tbl_character_shortcut"} {
 			var found int
 			err = tx.QueryRowContext(ctx, "SELECT 1 FROM "+table+byKey+" LIMIT 1 FOR UPDATE", to, next).Scan(&found)
 			if err == nil {
@@ -69,16 +69,8 @@ func (s *Store) MoveCharacter(ctx context.Context, k character.Key, to character
 		if err = one(ctx, tx, "UPDATE tbl_character SET CdKey=?,RegistNumber=?,DataPlaceNumber=?"+byKey, to, next, place, k.Account, k.Registration); err != nil {
 			return err
 		}
-		for _, table := range []string{"tbl_item", "tbl_pet", "tbl_skill", "tbl_addressbook"} {
-			q := "UPDATE " + table + " SET CdKey=?,RegistNumber=?"
-			args := []any{to, next}
-			if table == "tbl_pet" {
-				q += ",NamedCdKey=?,OwnerCdKey=?"
-				args = append(args, to, to)
-			}
-			if _, err = tx.ExecContext(ctx, q+byKey, append(args, k.Account, k.Registration)...); err != nil {
-				return err
-			}
+		if err = moveRelations(ctx, tx, k, to, next); err != nil {
+			return err
 		}
 		for _, id := range accounts {
 			if err = one(ctx, tx, releaseMove, id); err != nil {

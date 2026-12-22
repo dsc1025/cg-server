@@ -8,6 +8,8 @@ import (
 )
 
 type Selected struct {
+	Shortcuts Shortcuts
+
 	Lock   Lock
 	Trial  int32
 	Bundle Bundle
@@ -66,7 +68,8 @@ func (s *Store) SelectCharacter(ctx context.Context, l Lock, ip string, limit in
 			return err
 		}
 		out.Bundle = b
-		return nil
+		out.Shortcuts, err = l.loadShortcuts(ctx, tx)
+		return err
 	})
 	if err != nil {
 		return Selected{}, err

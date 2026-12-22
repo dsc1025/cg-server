@@ -19,6 +19,14 @@ type MySQL struct {
 }
 
 func (c MySQL) connector() (driver.Connector, error) {
+	cfg, err := c.driverConfig()
+	if err != nil {
+		return nil, err
+	}
+	return mysql.NewConnector(cfg)
+}
+
+func (c MySQL) driverConfig() (*mysql.Config, error) {
 	if c.Host == "" || c.User == "" || c.Database == "" || c.Charset == "" || c.Port > 65535 || strings.Trim(c.Charset, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != "" {
 		return nil, errors.New("invalid MySQL configuration")
 	}
@@ -39,7 +47,7 @@ func (c MySQL) connector() (driver.Connector, error) {
 	if err := cfg.Apply(mysql.Charset(c.Charset, "")); err != nil {
 		return nil, err
 	}
-	return mysql.NewConnector(cfg)
+	return cfg, nil
 }
 
 type Store struct{ db *sql.DB }

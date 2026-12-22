@@ -132,6 +132,7 @@ func runServer(ctx context.Context, cfg settings, c network.Config, out io.Write
 		s.boxes.roll = rng.Selection.Between
 		s.gmStore = cfg.store
 		s.registerGameplay()
+		s.route.handlers["shortcut"] = s.shortcutHandler(cfg.shortcut.SetShortcut, cfg.shortcut.ReadShortcuts)
 		s.route.handlers["select"] = s.selectCharacter(cfg.store, s.enter)
 		s.route.handlers["logout"] = reports(&s.policy, cfg.messages[1382], s.logout)["logout"]
 		s.itemRoll = func(a, b int) int { return int(rng.Battle.Between(int32(a), int32(b))) }

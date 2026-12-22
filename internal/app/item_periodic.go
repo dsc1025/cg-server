@@ -32,7 +32,7 @@ func (s *server) enablePeriodic(p *link, v *player, slot int) (outcome, []byte) 
 	return s.commitItem(p, v, func(l *character.Login) (string, bool) {
 		item := l.Items[slot]
 		switch {
-		case item.Fields[45] != 22:
+		case !fieldUsePeriodic.configured(item):
 			return "", true
 		case item.Fields[47] != 0:
 			return textPacket("Zd", s.cfg.messages[1360]), true

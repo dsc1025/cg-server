@@ -26,3 +26,12 @@ CREATE TABLE IF NOT EXISTS `tbl_registration_quota` (
   `daily_count` int NOT NULL DEFAULT 0,
   PRIMARY KEY (`source_ip`)
 ) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS `tbl_character_shortcut` (
+  `CdKey` char(32) NOT NULL,
+  `RegistNumber` int NOT NULL,
+  `Slot` tinyint unsigned NOT NULL,
+  `Type` tinyint unsigned NOT NULL,
+  `ItemId` int NOT NULL,
+  PRIMARY KEY (`CdKey`,`RegistNumber`,`Slot`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

@@ -5,6 +5,7 @@ import (
 	"github.com/dsc1025/cg-server/internal/character"
 	"github.com/dsc1025/cg-server/internal/game"
 	"github.com/dsc1025/cg-server/internal/protocol"
+	"strings"
 )
 
 func (s *server) expireInventory(p *link, v *player, now int32) {
@@ -12,7 +13,7 @@ func (s *server) expireInventory(p *link, v *player, now int32) {
 	var expired []int
 	for slot := 0; slot < limit; slot++ {
 		item := v.login.Items[slot]
-		if item != nil && item.Fields[68] == 1 && item.Fields[69] < now {
+		if item != nil && itemExpired(item, now) {
 			expired = append(expired, slot)
 		}
 	}
@@ -45,6 +46,130 @@ func (s *server) expireInventory(p *link, v *player, now int32) {
 	}
 }
 
+type fieldUse uint8
+
+const (
+	fieldUseUnknown fieldUse = iota
+	fieldUseKey
+	fieldUseBombAttack
+	fieldUseMasterKey
+	fieldUseMap
+	fieldUseIncense
+	fieldUseShovel
+	fieldUseWarp
+	fieldUseExchange
+	fieldUseProfile
+	fieldUseShowWindow
+	fieldUseLotteryGold
+	fieldUseLotteryPet
+	fieldUseLotteryItem
+	fieldUseSkillExperience
+	fieldUseFame
+	fieldUseAttributes
+	fieldUseImage
+	fieldUseMystery
+	fieldUsePeriodic
+	fieldUseRecovery
+	fieldUseCard
+	fieldUsePassive
+)
+
+func fieldUseFor(handler string) fieldUse {
+	switch handler {
+	case "ITEMBOX_useKey", "IBuK":
+		return fieldUseKey
+	case "IuBA":
+		return fieldUseBombAttack
+	case "ITEM_useMasterKey", "IuMK":
+		return fieldUseMasterKey
+	case "ITEM_useMap", "IuMp":
+		return fieldUseMap
+	case "ITEM_useTohelos", "IuTh", "ITEM_useInverseTohelos", "IuIT", "ITEM_useCashTohelos", "ITEM_useCashInTohelos":
+		return fieldUseIncense
+	case "ITEM_useShovel", "IuSh":
+		return fieldUseShovel
+	case "ITEM_useWarp", "IuWr":
+		return fieldUseWarp
+	case "ChangeItem", "ChIt":
+		return fieldUseExchange
+	case "ITEM_useProfileCard", "IuPC":
+		return fieldUseProfile
+	case "UseShowWindow", "USWn":
+		return fieldUseShowWindow
+	case "ITEM_useLotteryGold", "IuLG":
+		return fieldUseLotteryGold
+	case "ITEM_useLotteryPet", "IuLP":
+		return fieldUseLotteryPet
+	case "ITEM_useLotteryItem", "IuLI":
+		return fieldUseLotteryItem
+	case "ITEM_useSkillExpUp", "IuSE":
+		return fieldUseSkillExperience
+	case "ITEM_useFame", "IuFA":
+		return fieldUseFame
+	case "ITEM_useChangeStatus", "IuCS", "ITEM_useChangePetStatus", "IuCP":
+		return fieldUseAttributes
+	case "ITEM_useChangeImage", "ITEM_useMetamorphosis", "IuCM":
+		return fieldUseImage
+	case "ITEM_useMystery", "IuMs":
+		return fieldUseMystery
+	case "IuPE":
+		return fieldUsePeriodic
+	case "ITEM_useRecovery", "IuRc":
+		return fieldUseRecovery
+	case "ITEM_useTimecard", "IuFT", "ITEM_useResetStatus", "IuCA":
+		return fieldUseCard
+	case "ITEM_useSeal", "IuSl", "ITEM_useMagicAttack", "IuMA", "ITEM_useBomb", "IuBb", "ITEM_guildmon", "IuGM", "ITEMBOX_usefunc", "IBuf":
+		return fieldUsePassive
+	}
+	return fieldUseUnknown
+}
+
+func (action fieldUse) configured(item *character.Item) bool {
+	switch action {
+	case fieldUseUnknown, fieldUsePassive, fieldUseMystery:
+		return false
+	case fieldUseKey:
+		return item.Fields[3] == 28 && item.ArgumentValid()
+	case fieldUseMasterKey:
+		return item.Fields[70] > 0 && item.ArgumentValid()
+	case fieldUseIncense:
+		return validIncense(item, inverseIncense(item.Text[7]))
+	case fieldUsePeriodic:
+		return item.Fields[45] == 22
+	case fieldUseRecovery:
+		return item.RecoveryMode() >= 0
+	case fieldUseWarp:
+		return item.ArgumentValid() && strings.Count(item.Text[3], "|") >= 3
+	case fieldUseExchange:
+		if !item.ArgumentValid() {
+			return false
+		}
+		_, _, ok := exchangeChoices(item.Text[3])
+		return ok
+	case fieldUseSkillExperience, fieldUseAttributes:
+		return item.ArgumentValid()
+	case fieldUseImage:
+		return item.Text[7] == "ITEM_useChangeImage" || item.ArgumentValid()
+	}
+	return true
+}
+
+func inverseIncense(handler string) bool {
+	return handler == "ITEM_useInverseTohelos" || handler == "IuIT" || handler == "ITEM_useCashInTohelos"
+}
+
+func validIncense(item *character.Item, inverse bool) bool {
+	return inverse && item.Fields[45] == 8 || !inverse && item.Fields[45] == 7
+}
+
+func itemExpired(item *character.Item, now int32) bool {
+	return item.Fields[68] == 1 && item.Fields[69] < now
+}
+
+func fieldItemAvailable(item *character.Item, now int32) bool {
+	return item.Fields[6]&1 != 0 && !itemExpired(item, now)
+}
+
 func (s *server) receiveItem(q request) (outcome, []byte) {
 	p := s.links[q.entry.ID.Slot]
 	v := s.observer(p)
@@ -64,13 +189,14 @@ func (s *server) receiveItem(q request) (outcome, []byte) {
 		return handled, nil
 	}
 	item := l.Items[slot]
-	if item == nil || item.Fields[6]&1 == 0 || item.Fields[68] == 1 && item.Fields[69] < now {
+	if item == nil || !fieldItemAvailable(item, now) {
 		return handled, nil
 	}
 	view := inventoryView{s.cfg, l, now}
 	handler := item.Text[7]
+	action := fieldUseFor(handler)
 	if q.fields[0] == "iVfo" {
-		if slot < 8 || index < 0 || index >= len(v.targets) || item.Fields[63] == 0 || v.targetItem != nil && v.targetItem != item || handler != "ITEM_useRecovery" && handler != "IuRc" {
+		if slot < 8 || index < 0 || index >= len(v.targets) || item.Fields[63] == 0 || v.targetItem != nil && v.targetItem != item || action != fieldUseRecovery {
 			return handled, nil
 		}
 		ref := v.targets[index]
@@ -127,54 +253,54 @@ func (s *server) receiveItem(q request) (outcome, []byte) {
 	if item.Fields[63] == 0 {
 		return handled, []byte(textPacket("Zd", s.cfg.messages[524]))
 	}
-	switch handler {
-	case "ITEMBOX_useKey", "IBuK":
+	switch action {
+	case fieldUseKey:
 		return s.useKey(p, v, q.now, slot)
-	case "IuBA":
+	case fieldUseBombAttack:
 		if s.itemEncounter == nil {
 			return failed, nil
 		}
 		s.bombAttack(p, v, item, q.now)
-	case "ITEM_useMasterKey", "IuMK":
+	case fieldUseMasterKey:
 		return s.masterKey(p, v, view, slot)
-	case "ITEM_useMap", "IuMp":
+	case fieldUseMap:
 		return s.useMap(p, v, view, slot)
-	case "ITEM_useTohelos", "IuTh", "ITEM_useInverseTohelos", "IuIT", "ITEM_useCashTohelos", "ITEM_useCashInTohelos":
-		inverse := handler == "ITEM_useInverseTohelos" || handler == "IuIT" || handler == "ITEM_useCashInTohelos"
+	case fieldUseIncense:
+		inverse := inverseIncense(handler)
 		return s.useIncense(p, v, view, slot, inverse, handler == "ITEM_useCashTohelos" || handler == "ITEM_useCashInTohelos")
-	case "ITEM_useShovel", "IuSh":
+	case fieldUseShovel:
 		return s.useShovel(p, v, slot, q.now)
-	case "ITEM_useWarp", "IuWr":
+	case fieldUseWarp:
 		return s.useWarpItem(p, v, view, slot, q.now)
-	case "ChangeItem", "ChIt":
+	case fieldUseExchange:
 		return s.exchangeItem(p, v, view, slot)
-	case "ITEM_useProfileCard", "IuPC":
+	case fieldUseProfile:
 		return s.openProfileCard(p, v, item)
-	case "UseShowWindow", "USWn":
+	case fieldUseShowWindow:
 		return s.commitItem(p, v, func(l *character.Login) (string, bool) {
 			item.Text[3] = l.State.CDKey
 			item.Fields[70], item.Fields[71], item.Fields[72] = l.State.Registration, 7, item.Fields[1]
 			return "", true
 		})
-	case "ITEM_useLotteryGold", "IuLG":
+	case fieldUseLotteryGold:
 		return s.useLottery(p, v, view, slot, 0)
-	case "ITEM_useLotteryPet", "IuLP":
+	case fieldUseLotteryPet:
 		return s.useLottery(p, v, view, slot, 1)
-	case "ITEM_useLotteryItem", "IuLI":
+	case fieldUseLotteryItem:
 		return s.useLottery(p, v, view, slot, 2)
-	case "ITEM_useSkillExpUp", "IuSE":
+	case fieldUseSkillExperience:
 		return s.useSkillExperience(p, v, view, slot)
-	case "ITEM_useFame", "IuFA":
+	case fieldUseFame:
 		return s.useFame(p, v, view, slot)
-	case "ITEM_useChangeStatus", "IuCS", "ITEM_useChangePetStatus", "IuCP":
+	case fieldUseAttributes:
 		return s.useAttributes(p, v, view, slot, handler == "IuCP" || handler == "ITEM_useChangePetStatus")
-	case "ITEM_useChangeImage", "ITEM_useMetamorphosis", "IuCM":
+	case fieldUseImage:
 		return s.useImage(p, v, view, slot, handler != "ITEM_useChangeImage")
-	case "ITEM_useMystery", "IuMs":
+	case fieldUseMystery:
 		return failed, nil
-	case "IuPE":
+	case fieldUsePeriodic:
 		return s.enablePeriodic(p, v, slot)
-	case "ITEM_useRecovery", "IuRc":
+	case fieldUseRecovery:
 		if !item.ArgumentValid() {
 			return failed, nil
 		}
@@ -191,9 +317,9 @@ func (s *server) receiveItem(q request) (outcome, []byte) {
 		} else if mode == 0 && t != nil {
 			return s.useRecovery(p, v, view, slot, target, t, pet, true)
 		}
-	case "ITEM_useTimecard", "IuFT", "ITEM_useResetStatus", "IuCA":
+	case fieldUseCard:
 		return s.useCard(p, v, view, slot, handler == "IuFT" || handler == "ITEM_useTimecard")
-	case "ITEM_useSeal", "IuSl", "ITEM_useMagicAttack", "IuMA", "ITEM_useBomb", "IuBb", "ITEM_guildmon", "IuGM", "ITEMBOX_usefunc", "IBuf":
+	case fieldUsePassive:
 	default:
 		return handled, []byte(textPacket("Zd", s.cfg.messages[523]))
 	}

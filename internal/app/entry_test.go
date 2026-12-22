@@ -25,7 +25,7 @@ type entryStore struct {
 
 func (db *entryStore) SelectCharacter(_ context.Context, k storage.Lock, _ string, _ int32, n int) (storage.Selected, error) {
 	db.locked = k
-	return storage.Selected{Trial: 8, Lock: k, Bundle: db.data, Limits: storage.Limits{Skills: n, Bag: 28, BankPets: 5, BankItems: 20}}, nil
+	return storage.Selected{Shortcuts: storage.Shortcuts{-1, -1, -1}, Trial: 8, Lock: k, Bundle: db.data, Limits: storage.Limits{Skills: n, Bag: 28, BankPets: 5, BankItems: 20}}, nil
 }
 func (db *entryStore) Save(_ context.Context, k storage.Lock, s storage.Snapshot, _ storage.Limits) error {
 	if k != db.locked {
@@ -121,6 +121,7 @@ func checkEntry(t *testing.T, cfg settings) {
 				read(textPacket("Zd", cfg.messages[id]))
 			}
 		}
+		read(Numbers("HKSync", -1, 0, -1, -1, -1, -1, -1, -1))
 		if v == nil || !e.Owns(p.owner) || p.recipient.Scene.Floor == 0 || v.login.State.LoginCount != int32(i) || v.options != [2]int32{10, 11} || v.login.Items[7] == nil {
 			t.Fatal("entry", i)
 		}

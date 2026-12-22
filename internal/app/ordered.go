@@ -12,6 +12,7 @@ import (
 type operation func(context.Context) error
 
 const jobGuildChange jobKind = jobREGISTER + 1
+const jobShortcut jobKind = jobGuildChange + 1
 
 type orderedJob struct {
 	accounts   []character.AccountID
@@ -56,7 +57,7 @@ func newOrdered(ctx context.Context, count, limit int) (*ordered, error) {
 }
 func (q *ordered) submit(j orderedJob) *pendingJob {
 	switch j.kind {
-	case jobGuildChange, jobGUILD_DISSOLVE, jobGUILD_REVIEW:
+	case jobShortcut, jobGuildChange, jobGUILD_DISSOLVE, jobGUILD_REVIEW:
 	case jobAUTH, jobREGISTER, jobREGISTER_INFO:
 		if j.ip == "" {
 			return nil

@@ -49,7 +49,7 @@ func (s *Store) DeleteCharacter(ctx context.Context, k character.Key) error {
 		if err = one(ctx, tx, "DELETE FROM tbl_character"+byKey, k.Account, k.Registration); err != nil {
 			return err
 		}
-		for _, table := range []string{"tbl_skill", "tbl_addressbook", "tbl_item", "tbl_pet"} {
+		for _, table := range []string{"tbl_skill", "tbl_addressbook", "tbl_item", "tbl_pet", "tbl_character_shortcut"} {
 			if _, err = tx.ExecContext(ctx, "DELETE FROM "+table+byKey, k.Account, k.Registration); err != nil {
 				return err
 			}

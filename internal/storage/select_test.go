@@ -20,6 +20,7 @@ func TestSelectionLock(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := &script{owned: tc.held, ipCount: tc.count, fail: tc.fail, data: b, flags: Rows{{value(8), value(0)}}}
+			s.selection = map[string]Rows{shortcutSQL: {{value(2), value(123)}, {value(0), value(0)}}}
 			conn := &probe{script: s}
 			db := &Store{sql.OpenDB(conn)}
 			defer db.Close()
@@ -31,7 +32,7 @@ func TestSelectionLock(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || got.Lock != lock || got.Limits != l || got.Trial != 8 || !reflect.DeepEqual(got.Bundle, b) || conn.commits != 1 {
+			if err != nil || got.Shortcuts != (Shortcuts{0, -1, 123}) || got.Lock != lock || got.Limits != l || got.Trial != 8 || !reflect.DeepEqual(got.Bundle, b) || conn.commits != 1 {
 				t.Fatal(err, s.calls, got.Limits)
 			}
 			s.missUnlock = true

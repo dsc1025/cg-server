@@ -22,14 +22,14 @@ func itemNumber(text string) int32 {
 	return int32(n)
 }
 
-func exchangeTarget(text string, roll func(int, int) int) (int32, bool) {
+func exchangeChoices(text string) ([][2]int32, int32, bool) {
 	var choices [][2]int32
 	var total int32
 	for _, part := range strings.Split(text, ",") {
 		key, value, ok := strings.Cut(part, ":")
 		weight := itemNumber(key)
 		if weight <= 0 || len(choices) == 64 {
-			return 0, false
+			return nil, 0, false
 		}
 		total += weight
 		if !ok {
@@ -37,7 +37,12 @@ func exchangeTarget(text string, roll func(int, int) int) (int32, bool) {
 		}
 		choices = append(choices, [2]int32{weight, itemNumber(value)})
 	}
-	if len(choices) == 0 {
+	return choices, total, len(choices) != 0
+}
+
+func exchangeTarget(text string, roll func(int, int) int) (int32, bool) {
+	choices, total, ok := exchangeChoices(text)
+	if !ok {
 		return 0, false
 	}
 	n := int32(roll(1, int(total)))

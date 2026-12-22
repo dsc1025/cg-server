@@ -10,7 +10,7 @@ import (
 
 func TestDeleteTransaction(t *testing.T) {
 	k := character.Key{Account: "alice", Registration: 62}
-	for fail := 0; fail <= 12; fail++ {
+	for fail := 0; fail <= 13; fail++ {
 		s := &script{fail: fail, selection: map[string]Rows{deleteTargetSQL: {{value(1)}}}}
 		conn := &probe{script: s}
 		db := &Store{sql.OpenDB(conn)}
@@ -22,7 +22,7 @@ func TestDeleteTransaction(t *testing.T) {
 			}
 			continue
 		}
-		if err != nil || len(s.calls) != 12 || conn.commits != 1 {
+		if err != nil || len(s.calls) != 13 || conn.commits != 1 {
 			t.Fatal(err, s.calls)
 		}
 		for i, table := range []string{"character", "item", "pet", "skill", "addressbook"} {
@@ -30,7 +30,7 @@ func TestDeleteTransaction(t *testing.T) {
 				t.Fatal(s.calls)
 			}
 		}
-		for i, table := range []string{"character", "skill", "addressbook", "item", "pet"} {
+		for i, table := range []string{"character", "skill", "addressbook", "item", "pet", "character_shortcut"} {
 			if s.calls[i+7] != "DELETE FROM tbl_"+table+byKey {
 				t.Fatal(s.calls)
 			}

@@ -12,6 +12,7 @@ func (s *Store) CheckSchema(ctx context.Context) error {
 	defer cancel()
 	tables := []struct{ name, fields string }{
 		{"tbl_character", mainColumns},
+		{"tbl_character_shortcut", "CdKey,RegistNumber,Slot,Type,ItemId"},
 		{"tbl_user", "CdKey,AccountID,AccountPassWord,EnableFlg,UseFlg,BadMsg"},
 		{"tbl_lock", "CdKey,ServerName,RegistNumber,LoginTime"},
 		{"tbl_lock2", "CdKey,IP"},

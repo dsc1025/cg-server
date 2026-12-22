@@ -84,7 +84,9 @@ func (c *testConn) QueryContext(_ context.Context, q string, args []driver.Named
 	}
 	if rows, ok := s.selection[q]; ok {
 		width := 1
-		if q == byCDKey {
+		if q == shortcutSQL {
+			width = 2
+		} else if q == byCDKey {
 			width = 16
 		} else if q == byAccount {
 			width = 9
@@ -201,7 +203,7 @@ func TestRelations(t *testing.T) {
 }
 
 func TestReadiness(t *testing.T) {
-	for i := 0; i <= 8; i++ {
+	for i := 0; i <= 9; i++ {
 		p := &probe{script: &script{fail: i}}
 		s, e := openPool(t.Context(), p)
 		if e != nil {
@@ -209,7 +211,7 @@ func TestReadiness(t *testing.T) {
 		}
 		e = s.CheckSchema(t.Context())
 		s.Close()
-		if (e == nil) != (i == 0) || len(p.script.writes) != 0 || i == 0 && len(p.script.calls) != 8 {
+		if (e == nil) != (i == 0) || len(p.script.writes) != 0 || i == 0 && len(p.script.calls) != 9 {
 			t.Fatal(i, e)
 		}
 	}
