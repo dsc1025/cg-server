@@ -7,18 +7,6 @@
 - [服务端架构重构需求拆分.csv](服务端架构重构需求拆分.csv) 记录执行顺序、前置依赖和验收结果。
 - [handoff.md](handoff.md) 说明换机迁移、Codex 技能、逆向工具及 SQL 管理工具专用的 SSH 隧道配置。
 
-## 许可证与授权范围 / License and scope
-
-Copyright (c) 2026 dsc1025
-
-本项目对下列原创内容采用 [MIT + NO CLAUDE License（MITNC-1.0）](LICENSE)。授权仅涵盖 dsc1025 有权许可的原创 Go 服务端代码（`cmd/`、`internal/`）、自研工具及项目文档。遵守许可证条款的个人和企业可使用、修改、分发和销售这些内容。第 2 节定义的排除方（包括 Anthropic）不获得授权。再分发时须保留规定的声明，衍生作品也须遵守第 2 节。
-
-授权范围不含旧版 C 源码（`src/`）、原版游戏资源和数据（包括 `data/` 中的游戏数据）、第三方代码及依赖，也不含任何权属未明确的逆向重建内容。上述排除适用于所有目录。第三方内容遵循各自的许可条款。
-
-[MITNC-1.0](LICENSE) covers only the original Go server code in `cmd/` and `internal/`, project tools, and documentation that dsc1025 has the right to license. It permits commercial use subject to its terms. Section 2 excludes Anthropic and the other parties defined there. Redistributors must retain the required notices. Section 2 also applies to derivative works.
-
-Excluded throughout the repository are the legacy C source in `src/`, original game assets and data (including game data in `data/`), third-party code and dependencies, and any reverse-engineered material with unresolved rights. Third-party materials remain subject to their respective licenses.
-
 ## 1. Windows 本地开发
 
 使用 Windows amd64 和 Go 1.27.0 或更高版本，当前开发机为 Go 1.27.3。依赖由 [go.mod](go.mod) 和 [go.sum](go.sum) 管理。常规构建无需安装 C 编译器、Make、MySQL 开发包或 SQLite。
@@ -179,3 +167,15 @@ ss -ltnp 'sport = :19033'
 | 能启动但无法注册 | `tbl_registration_quota`、`register_enable`、注册间隔与次数限制 |
 | 客户端连接失败 | 实际监听地址与端口、端口冲突、客户端目标和防火墙 |
 | 中文乱码 | `utf8mb4`、客户端编码和原始资源编码，修改连接字符集不会修复已损坏的数据 |
+
+## 许可证与授权范围 / License and scope
+
+Copyright (c) 2026 dsc1025
+
+本项目对下列原创内容采用 [MIT + NO CLAUDE License（MITNC-1.0）](LICENSE)。授权仅涵盖 dsc1025 有权许可的原创 Go 服务端代码（`cmd/`、`internal/`）、自研工具及项目文档。遵守许可证条款的个人和企业可使用、修改、分发和销售这些内容。第 2 节定义的排除方（包括 Anthropic）不获得授权。再分发时须保留规定的声明，衍生作品也须遵守第 2 节。
+
+授权范围不含旧版 C 源码（`src/`）、原版游戏资源和数据（包括 `data/` 中的游戏数据）、第三方代码及依赖，也不含任何权属未明确的逆向重建内容。上述排除适用于所有目录。第三方内容遵循各自的许可条款。
+
+[MITNC-1.0](LICENSE) covers only the original Go server code in `cmd/` and `internal/`, project tools, and documentation that dsc1025 has the right to license. It permits commercial use subject to its terms. Section 2 excludes Anthropic and the other parties defined there. Redistributors must retain the required notices. Section 2 also applies to derivative works.
+
+Excluded throughout the repository are the legacy C source in `src/`, original game assets and data (including game data in `data/`), third-party code and dependencies, and any reverse-engineered material with unresolved rights. Third-party materials remain subject to their respective licenses.
