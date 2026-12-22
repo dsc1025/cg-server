@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"github.com/dsc1025/cg-server/internal/character"
 	"github.com/dsc1025/cg-server/internal/game"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -17,11 +18,22 @@ func shopFields(n *game.NPC) [57]int32 {
 	return fields
 }
 
+func shopPrice(base, rate int32) int32 {
+	price := int64(base) * int64(rate) / 100
+	if base < 0 || rate < 0 || price > math.MaxInt32 {
+		return -1
+	}
+	return int32(price)
+}
+
 func sellQuote(i *character.Item, args [57]int32) (int32, int32) {
 	f := &i.Fields
-	price := f[2] * args[1] / 100
+	price := shopPrice(f[2], args[1])
 	if f[63] == 0 {
 		price = 1
+	}
+	if f[2] < 0 || args[1] < 0 || price < 0 {
+		return -1, 0
 	}
 	kind := f[3]
 	if kind == 55 {
@@ -76,8 +88,9 @@ func (s *server) shopList(p *link, v *player, n *game.NPC, buy bool, now int32) 
 			if f[3] >= 23 || item.Usable(&v.login, nil, s.cfg.data.Skills) {
 				allowed = 1
 			}
+			price := shopPrice(f[2], args[0])
 			fmt.Fprintf(&b, "%s|%s|%s|%s|%d|%d|", prepared(item.Text[1], 63), shopNumber(f[1], f[1] == -1),
-				shopNumber(f[2]*args[0]/100, f[2] == -1), prepared(view.effects(item, true), 1023), allowed, stack)
+				shopNumber(price, price < 0), prepared(view.effects(item, true), 1023), allowed, stack)
 		}
 	} else {
 		for wire := 8; wire < 28; wire++ {
@@ -108,7 +121,7 @@ func (s *server) shopList(p *link, v *player, n *game.NPC, buy bool, now int32) 
 				flags = 512
 			}
 			fmt.Fprintf(&b, "%s|%d|%s|%s|%d|%d|%s|%s|%d|%d|", prepared(name, 63), qty, shopNumber(image, image == -1),
-				shopNumber(price, f[2] == -1), wire, flags, prepared(item.Text[2], 63), prepared(effects, 1023), available, unit)
+				shopNumber(price, price < 0), wire, flags, prepared(item.Text[2], 63), prepared(effects, 1023), available, unit)
 		}
 	}
 	if b.Len() >= 32768 {

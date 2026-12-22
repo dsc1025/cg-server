@@ -100,7 +100,11 @@ func (s *server) shopMenu(p *link, v *player, n *game.NPC, field int) string {
 	if !ok || args[2] < 0 || args[field] < 0 {
 		return ""
 	}
-	text := fmt.Sprintf("%d|%s|%s|%d", n.State.BaseImageNumber, n.State.Name, msg, args[2])
+	return shopPrompt(p, v, n, msg, args[2])
+}
+
+func shopPrompt(p *link, v *player, n *game.NPC, msg string, mode int32) string {
+	text := fmt.Sprintf("%d|%s|%s|%d", n.State.BaseImageNumber, n.State.Name, msg, mode)
 	if len(text) >= 1024 {
 		return ""
 	}
@@ -171,12 +175,20 @@ func (s *server) receiveNPCWindow(q request) (outcome, []byte) {
 		return handled, []byte(s.shopList(p, v, n, reply[0] == '1', int32(q.now.Unix())))
 	}
 	if seq == 334 || seq == 335 {
-		menu := s.shopMenu(p, v, n, 8)
 		now := int32(q.now.Unix())
+		var updates, reason string
 		if seq == 335 {
-			return handled, []byte(menu + s.shopBuy(v, n, reply, now))
+			updates, reason = s.shopBuy(v, n, reply, now)
+		} else {
+			updates, reason = s.shopSell(v, n, reply, now)
 		}
-		return handled, []byte(menu + s.shopSell(v, n, reply, now))
+		if reason != "" {
+			if updates != "" {
+				reason = "部分成交。" + reason
+			}
+			return handled, []byte(updates + shopPrompt(p, v, n, reason, shopFields(n)[2]))
+		}
+		return handled, []byte(updates + s.shopMenu(p, v, n, 8))
 	}
 	return handled, nil
 }

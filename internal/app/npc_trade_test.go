@@ -20,18 +20,17 @@ func TestNPCShopBuy(t *testing.T) {
 	a.Gold = 119
 	first := s.world.Product(n, 0)
 	for _, bad := range []string{"0|2", "0|1|", "0|1|1|1", "0|0", "0|2147483648", "0|-1"} {
-		if result := order(bad); !strings.Contains(result, "again") || a.Gold != 119 || v.login.Items[9] != nil || s.world.Product(n, 0) != first {
+		if result := order(bad); !strings.Contains(result, "BZ ") || strings.Contains(result, "again") || a.Gold != 119 || v.login.Items[9] != nil || s.world.Product(n, 0) != first {
 			t.Fatal(bad, result)
 		}
 	}
 	a.ItemLimit = 9
-	order("0|1")
-	if a.Gold != 119 || v.login.Items[9] != nil {
+	if result := order("0|1"); !strings.Contains(result, "背包空间不足") || a.Gold != 119 || v.login.Items[9] != nil {
 		t.Fatal("full bag")
 	}
 	a.Gold, a.ItemLimit = 500, 28
 	out := order("0|3")
-	if !strings.Contains(out, "aPc ") || !strings.Contains(out, "rU ") || a.Gold != 320 || v.login.Items[9] != first || first.Fields[9] != 3 {
+	if !strings.Contains(out, "again") || !strings.Contains(out, "aPc ") || !strings.Contains(out, "rU ") || a.Gold != 320 || v.login.Items[9] != first || first.Fields[9] != 3 {
 		t.Fatal(out, a.Gold)
 	}
 	second := s.world.Product(n, 0)
@@ -52,7 +51,7 @@ func TestNPCShopBuy(t *testing.T) {
 	if other.login.Items[8] != second || other.login.State.Gold != 80 || s.world.Product(n, 0) != nil {
 		t.Fatal("second buyer or exhausted pool", other.login.Items[8] == second, other.login.State.Gold, s.world.Usage(), q.entry.Closing, q.recipient)
 	}
-	if s.shopBuy(v, n, "0|1", 103) != "" || a.Gold != 320 {
+	if updates, reason := s.shopBuy(v, n, "0|1", 103); updates != "" || reason == "" || a.Gold != 320 {
 		t.Fatal("empty stock")
 	}
 }
@@ -75,17 +74,18 @@ func TestNPCShopSell(t *testing.T) {
 	if shopReply(t, s, p, 334, obj, 0, "9|1") != "" || a.Gold != 285 || i.Fields[9] != 2 {
 		t.Fatal("duplicate")
 	}
-	out = s.shopSell(v, n, "9|1|10|1", 103)
-	if !strings.Contains(out, "rU ") || strings.Contains(out, "aPc ") || v.login.Items[9] != nil || a.Gold != 285 {
+	shopReply(t, s, p, 333, obj, 0, "2")
+	out = shopReply(t, s, p, 334, obj, 0, "9|1|10|1")
+	if !strings.Contains(out, "部分成交") || !strings.Contains(out, "rU ") || !strings.Contains(out, "aPc ") || v.login.Items[9] != nil || a.Gold != 310 {
 		t.Fatal("partial sale", out, a.Gold)
 	}
-	if l := reloadShopLogin(t, v); l.State.Gold != 285 || l.Items[9] != nil || l.Items[8] == nil {
+	if l := reloadShopLogin(t, v); l.State.Gold != 310 || l.Items[9] != nil || l.Items[8] == nil {
 		t.Fatal("partial sale reload")
 	}
 	i = v.login.Items[8]
 	i.Fields[56], i.Fields[63], i.Fields[66] = 1, 0, 1
 	s.shopSell(v, n, "8|2", 104)
-	if a.Gold != 286 || v.login.Items[8] != nil {
+	if a.Gold != 311 || v.login.Items[8] != nil {
 		t.Fatal("unidentified")
 	}
 }
@@ -136,11 +136,11 @@ func TestNPCShopPartialRefill(t *testing.T) {
 		t.Fatal("buy list")
 	}
 	out := shopReply(t, s, p, 335, obj, 0, "0|5|1|2")
-	if !strings.Contains(out, "aPc ") || strings.Count(out, "rU ") != 2 || v.login.State.Gold != 80 || v.login.Items[9] != first || v.login.Items[10] != second || v.login.Items[11] != nil || first.Fields[9] != 4 || second.Fields[9] != 2 || s.world.Product(n, 0) != nil || s.world.Product(n, 1) != nil {
+	if !strings.Contains(out, "部分成交") || !strings.Contains(out, "aPc ") || strings.Count(out, "rU ") != 2 || v.login.State.Gold != 140 || v.login.Items[9] != first || v.login.Items[10] != second || v.login.Items[11] != nil || first.Fields[9] != 4 || second.Fields[9] != 2 || s.world.Product(n, 0) != nil || s.world.Product(n, 1) != nil {
 		t.Fatal("partial delivery", out, v.login.State.Gold)
 	}
 	l := reloadShopLogin(t, v)
-	if l.State.Gold != 80 || l.Items[9] == nil || l.Items[10] == nil || l.Items[9].Fields[9] != 4 || l.Items[10].Fields[9] != 2 || l.Items[11] != nil {
+	if l.State.Gold != 140 || l.Items[9] == nil || l.Items[10] == nil || l.Items[9].Fields[9] != 4 || l.Items[10].Fields[9] != 2 || l.Items[11] != nil {
 		t.Fatal("partial buy reload")
 	}
 }
@@ -149,7 +149,7 @@ func TestNPCShopStackSplit(t *testing.T) {
 	s, v, n, _ := shopFixture(t)
 	v.login.State.Gold = 500
 	v.login.State.ItemLimit = 10
-	if s.shopBuy(v, n, "0|5", 100) != "" || v.login.State.Gold != 500 || v.login.Items[9] != nil {
+	if updates, reason := s.shopBuy(v, n, "0|5", 100); updates != "" || reason == "" || v.login.State.Gold != 500 || v.login.Items[9] != nil {
 		t.Fatal("stack preflight")
 	}
 	v.login.State.ItemLimit = 28
