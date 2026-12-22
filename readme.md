@@ -67,14 +67,6 @@ go run ./cmd/cg-server
 
 使用独立配置时运行 `go run ./cmd/cg-server -f setup.home.cf`。本地客户端连接 `127.0.0.1:19032`。
 
-如需从 Windows 访问 Debian 上的独立测试库，可另开 PowerShell 窗口建立 SSH 隧道并保持运行：
-
-```powershell
-ssh -N -L 127.0.0.1:13306:127.0.0.1:3306 cg@local
-```
-
-将 `cg@local` 换成实际 SSH 目标。Windows 服务配置使用 `dbservname=127.0.0.1`、`dbport=13306`。Debian 服务端与 MySQL 同机时直接使用 `127.0.0.1:3306`。
-
 ## Debian 13 部署
 
 ### 1. 在 Windows 构建 Linux 产物
