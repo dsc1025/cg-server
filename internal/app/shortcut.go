@@ -76,11 +76,12 @@ func (s *server) canBindShortcut(v *player, item *character.Item, now int32) boo
 }
 
 type shortcutRequest struct {
-	slot, id int32
+	slot, id   int32
+	to, source int32
 }
 
 func (s *server) parseShortcut(v *player, q request) (shortcutRequest, bool) {
-	req := shortcutRequest{slot: -1, id: -1}
+	req := shortcutRequest{slot: -1, id: -1, to: -1}
 	if q.fields[0] == "HKGet" {
 		return req, len(q.fields) == 1 || len(q.fields) == 2 && q.fields[1] == ""
 	}
@@ -89,6 +90,13 @@ func (s *server) parseShortcut(v *player, q request) (shortcutRequest, bool) {
 		return req, false
 	}
 	req.slot, req.id = slot, id
+	if q.fields[0] == "HKSwap" {
+		if wire < 0 || wire >= storage.ShortcutCount || wire == slot || id < 0 {
+			return req, false
+		}
+		req.to, req.source, req.id = wire, id, v.shortcuts.items[wire]
+		return req, true
+	}
 	if wire == -1 && id == -1 {
 		return req, true
 	}
@@ -108,16 +116,22 @@ func (c *shortcutState) immediate(req shortcutRequest) (int32, bool) {
 		return shortcutOK, !c.stale
 	}
 	switch {
-	case c.pending[req.slot]:
+	case c.pending[req.slot] || req.to >= 0 && c.pending[req.to]:
 		return shortcutBusy, true
 	case c.stale:
 		return shortcutUnknown, true
+	case req.to >= 0 && c.items[req.slot] != req.source:
+		return shortcutInvalid, true
 	default:
 		return shortcutOK, c.items[req.slot] == req.id
 	}
 }
 
-func (c *shortcutState) setPending(slot int32, pending bool) {
+func (c *shortcutState) setPending(req shortcutRequest, pending bool) {
+	slot := req.slot
+	if req.to >= 0 {
+		c.pending[req.to] = pending
+	}
 	if slot < 0 {
 		c.reading = pending
 	} else {
@@ -150,14 +164,14 @@ func (req shortcutRequest) execute(ctx context.Context, lock storage.Lock, save 
 		return shortcutResult{status: shortcutUnknown}, nil
 	}
 	result := shortcutResult{snapshot: &items}
-	if req.slot >= 0 && items[req.slot] != req.id {
+	if req.slot >= 0 && (items[req.slot] != req.id || req.to >= 0 && items[req.to] != req.source) {
 		result.status = shortcutFailed
 	}
 	return result, nil
 }
 
 func (c *shortcutState) finish(req shortcutRequest, result shortcutResult, err error) int32 {
-	c.setPending(req.slot, false)
+	c.setPending(req, false)
 	switch {
 	case err != nil:
 		return shortcutFailed
@@ -167,6 +181,9 @@ func (c *shortcutState) finish(req shortcutRequest, result shortcutResult, err e
 		c.stale = true
 	case req.slot >= 0:
 		c.items[req.slot] = req.id
+		if req.to >= 0 {
+			c.items[req.to] = req.source
+		}
 	}
 	return result.status
 }
@@ -186,11 +203,17 @@ func (s *server) shortcutHandler(save shortcutSave, read shortcutRead) handler {
 		if status, done := v.shortcuts.immediate(req); done {
 			return handled, s.shortcutPacket(v, req.slot, status)
 		}
+		write := save
+		if req.to >= 0 {
+			write = func(ctx context.Context, lock storage.Lock, slot, id int32) error {
+				return s.cfg.shortcut.SwapShortcuts(ctx, lock, slot, req.to, req.source, id)
+			}
+		}
 		lock := v.lock
 		var result shortcutResult
 		j := orderedJob{kind: jobShortcut, key: lock.Key, work: func(ctx context.Context) error {
 			var err error
-			result, err = req.execute(ctx, lock, save, read)
+			result, err = req.execute(ctx, lock, write, read)
 			return err
 		}, done: func(err error) {
 			if s.saves.players[entry.ID] != v || s.links[entry.ID.Slot] != p || p.entry != entry || s.table.Find(entry.ID) != entry || entry.Closing || !entry.Owns(lock.Key) {
@@ -202,7 +225,7 @@ func (s *server) shortcutHandler(save shortcutSave, read shortcutRead) handler {
 		if s.draining || s.saves.queue == nil || s.saves.queue.submit(j) == nil {
 			return handled, s.shortcutPacket(v, req.slot, shortcutBusy)
 		}
-		v.shortcuts.setPending(req.slot, true)
+		v.shortcuts.setPending(req, true)
 		return handled, nil
 	}
 }

@@ -175,7 +175,7 @@ func candidates(op string) []string {
 		return []string{"chat"}
 	case "yi":
 		return []string{"inventory"}
-	case "HKSet", "HKGet":
+	case "HKSet", "HKGet", "HKSwap":
 		return []string{"shortcut"}
 	case "SWITM":
 		return []string{"inventory"}

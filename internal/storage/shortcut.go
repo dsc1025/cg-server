@@ -85,11 +85,37 @@ func (s *Store) SetShortcut(ctx context.Context, l Lock, slot, id int32) error {
 		if err := l.lockShortcuts(ctx, tx); err != nil {
 			return err
 		}
-		if id == -1 {
-			_, err := tx.ExecContext(ctx, "DELETE FROM tbl_character_shortcut"+byKey+" AND Slot=?", l.Key.Account, l.Key.Registration, slot)
+		return l.writeShortcut(ctx, tx, slot, id)
+	})
+}
+
+func (s *Store) SwapShortcuts(ctx context.Context, l Lock, from, to, source, target int32) error {
+	if l.Key.Account == "" || from < 0 || from >= ShortcutCount || to < 0 || to >= ShortcutCount || from == to || source < 0 || target < -1 {
+		return ErrConflict
+	}
+	return s.transaction(ctx, func(tx *sql.Tx) error {
+		if err := l.lockShortcuts(ctx, tx); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, "INSERT INTO tbl_character_shortcut (CdKey,RegistNumber,Slot,Type,ItemId) VALUES (?,?,?,1,?) ON DUPLICATE KEY UPDATE Type=1,ItemId=?", l.Key.Account, l.Key.Registration, slot, id, id)
-		return err
+		items, err := l.loadShortcuts(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if items[from] != source || items[to] != target {
+			return ErrConflict
+		}
+		if err := l.writeShortcut(ctx, tx, from, target); err != nil {
+			return err
+		}
+		return l.writeShortcut(ctx, tx, to, source)
 	})
+}
+
+func (l Lock) writeShortcut(ctx context.Context, tx *sql.Tx, slot, id int32) error {
+	if id == -1 {
+		_, err := tx.ExecContext(ctx, "DELETE FROM tbl_character_shortcut"+byKey+" AND Slot=?", l.Key.Account, l.Key.Registration, slot)
+		return err
+	}
+	_, err := tx.ExecContext(ctx, "INSERT INTO tbl_character_shortcut (CdKey,RegistNumber,Slot,Type,ItemId) VALUES (?,?,?,1,?) ON DUPLICATE KEY UPDATE Type=1,ItemId=?", l.Key.Account, l.Key.Registration, slot, id, id)
+	return err
 }
