@@ -74,12 +74,15 @@ func (s *server) shopList(p *link, v *player, n *game.NPC, buy bool, now int32) 
 		}
 		b.WriteString(msg + "|")
 	}
+	var products []int
 	if buy {
+		products = make([]int, 0, len(n.Stock))
 		for j := range n.Stock {
 			item := s.world.Product(n, j)
 			if item == nil {
-				break
+				continue
 			}
+			products = append(products, j)
 			f := &item.Fields
 			allowed, stack := 0, f[10]
 			if stack == -1 {
@@ -127,5 +130,9 @@ func (s *server) shopList(p *link, v *player, n *game.NPC, buy bool, now int32) 
 	if b.Len()+21 >= 32768 {
 		return ""
 	}
-	return npcWindow(p, v, n, kind, 0, seq, -1, strings.TrimSuffix(b.String(), "|"), 0, 2)
+	out := npcWindow(p, v, n, kind, 0, seq, -1, strings.TrimSuffix(b.String(), "|"), 0, 2)
+	if out != "" && buy {
+		v.dialogue.products = products
+	}
+	return out
 }

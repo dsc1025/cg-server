@@ -12,6 +12,7 @@ type npcDialogue struct {
 	object   game.Handle[game.Object]
 	sequence int32
 	script   *eventScript
+	products []int
 }
 
 func (s *server) talkNPC(p *link, v *player, text string, radius int32, quiet bool, now time.Time) string {
@@ -182,7 +183,7 @@ func (s *server) receiveNPCWindow(q request) (outcome, []byte) {
 		now := int32(q.now.Unix())
 		var updates, reason string
 		if seq == 335 {
-			updates, reason = s.shopBuy(v, n, reply, now)
+			updates, reason = s.shopBuy(v, n, d.products, reply, now)
 		} else {
 			updates, reason = s.shopSell(v, n, reply, now)
 		}

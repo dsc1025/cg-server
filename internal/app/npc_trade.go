@@ -18,7 +18,7 @@ func shopPair(text string) (int, int32, string, bool, bool) {
 	return int(slot), int32(qty), tail, more, e1 == nil && e2 == nil && qty > 0
 }
 
-func (s *server) shopBuy(v *player, n *game.NPC, text string, now int32) (string, string) {
+func (s *server) shopBuy(v *player, n *game.NPC, products []int, text string, now int32) (string, string) {
 	l := &v.login
 	limit := min(len(l.Items), int(l.State.ItemLimit))
 	rate := shopFields(n)[0]
@@ -40,11 +40,12 @@ func (s *server) shopBuy(v *player, n *game.NPC, text string, now int32) (string
 	var orders []purchase
 	gold := int64(l.State.Gold)
 	for {
-		index, qty, tail, more, ok := shopPair(text)
-		item := s.world.Product(n, index)
-		if !ok {
+		row, qty, tail, more, ok := shopPair(text)
+		if !ok || row >= len(products) {
 			return "", "购买数量或商品编号无效。"
 		}
+		index := products[row]
+		item := s.world.Product(n, index)
 		if item == nil || item.Fields[2] < 0 {
 			return "", "商品已下架或缺货。"
 		}

@@ -51,7 +51,7 @@ func TestNPCShopBuy(t *testing.T) {
 	if other.login.Items[8] != second || other.login.State.Gold != 80 || s.world.Product(n, 0) != nil {
 		t.Fatal("second buyer or exhausted pool", other.login.Items[8] == second, other.login.State.Gold, s.world.Usage(), q.entry.Closing, q.recipient)
 	}
-	if updates, reason := s.shopBuy(v, n, "0|1", 103); updates != "" || reason == "" || a.Gold != 320 {
+	if updates, reason := s.shopBuy(v, n, []int{0}, "0|1", 103); updates != "" || reason == "" || a.Gold != 320 {
 		t.Fatal("empty stock")
 	}
 }
@@ -62,7 +62,7 @@ func TestNPCShopSell(t *testing.T) {
 	obj := int32(n.Object.Number())
 	a := &v.login.State
 	a.Gold = 500
-	s.shopBuy(v, n, "0|4", 100)
+	s.shopBuy(v, n, []int{0}, "0|4", 100)
 	i := v.login.Items[9]
 	i.Fields[66] = 2
 	send("hi")
@@ -93,7 +93,7 @@ func TestNPCShopSell(t *testing.T) {
 func TestNPCShopReload(t *testing.T) {
 	s, v, n, _ := shopFixture(t)
 	v.login.State.Gold = 500
-	s.shopBuy(v, n, "0|2", 100)
+	s.shopBuy(v, n, []int{0}, "0|2", 100)
 	l := reloadShopLogin(t, v)
 	if l.State.Gold != 380 || l.Items[9] == nil || l.Items[9].Fields[0] != 100 || l.Items[9].Fields[9] != 2 {
 		t.Fatal("reload")
@@ -116,6 +116,28 @@ func reloadShopLogin(t *testing.T, v *player) *character.Login {
 		t.Fatal(err)
 	}
 	return l
+}
+
+func TestNPCShopStockGap(t *testing.T) {
+	s, v, n, send := shopStockFixture(t, "100|100|-1")
+	v.login.State.Gold = 500
+	p := s.links[0]
+	obj := int32(n.Object.Number())
+	second := s.world.Product(n, 1)
+	send("hi")
+	shopReply(t, s, p, 333, obj, 0, "1")
+	shopReply(t, s, p, 335, obj, 0, "0|1")
+	if second == nil || s.world.Product(n, 0) != nil || v.login.State.Gold != 440 {
+		t.Fatal("first product not exhausted")
+	}
+	list := s.shopList(p, v, n, true, 102)
+	if strings.Count(list, "药") != 1 {
+		t.Fatal("remaining product missing", list)
+	}
+	shopReply(t, s, p, 335, obj, 0, "0|1")
+	if v.login.Items[10] != second || v.login.State.Gold != 380 {
+		t.Fatal("wrong product or price after stock gap")
+	}
 }
 
 func TestNPCShopPartialRefill(t *testing.T) {
@@ -149,11 +171,11 @@ func TestNPCShopStackSplit(t *testing.T) {
 	s, v, n, _ := shopFixture(t)
 	v.login.State.Gold = 500
 	v.login.State.ItemLimit = 10
-	if updates, reason := s.shopBuy(v, n, "0|5", 100); updates != "" || reason == "" || v.login.State.Gold != 500 || v.login.Items[9] != nil {
+	if updates, reason := s.shopBuy(v, n, []int{0}, "0|5", 100); updates != "" || reason == "" || v.login.State.Gold != 500 || v.login.Items[9] != nil {
 		t.Fatal("stack preflight")
 	}
 	v.login.State.ItemLimit = 28
-	s.shopBuy(v, n, "0|5", 100)
+	s.shopBuy(v, n, []int{0}, "0|5", 100)
 	if v.login.State.Gold != 200 || v.login.Items[9] == nil || v.login.Items[10] == nil || v.login.Items[9].Fields[9] != 4 || v.login.Items[10].Fields[9] != 1 {
 		t.Fatal("stack split")
 	}
